@@ -156,6 +156,10 @@ def run(binary, artifacts, native=False):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         env = dict(os.environ, NEXSSH_DATA_DIR=str(profile), SLINT_BACKEND="headless", SLINT_MCP_PORT=str(port))
+        if os.name == "nt":
+            drag_target = directory / "shell-drop"
+            drag_target.mkdir()
+            env["NEXSSH_DRAG_INTO"] = str(drag_target)
         if native:
             env.pop("SLINT_BACKEND", None)
         with (directory / "app.log").open("w", encoding="utf-8") as log:
@@ -220,6 +224,18 @@ def run(binary, artifacts, native=False):
                 snap("files-en")
                 assert prop(row("docs"))["size"]["height"] == 28
                 assert abs(prop(row("logs"))["absolutePosition"]["y"] - prop(row("docs"))["absolutePosition"]["y"]) == 28
+                if os.name == "nt":
+                    for name, result, contents in [
+                        ("readme.txt", "readme.txt", "fixture README"),
+                        ("docs", "docs/notes.txt", "unchanged fixture"),
+                    ]:
+                        bounds = prop(row(name))["absolutePosition"]
+                        ui.call("drag_element", {"elementHandle": row(name), "target": {
+                            "x": bounds["x"] - 30, "y": bounds["y"] + 14}})
+                        wait_for(lambda: (drag_target / result).is_file()
+                                 and (drag_target / result).read_text() == contents,
+                                 f"Dragging {name} did not copy it through the Windows shell")
+                        wait_for(lambda: not ui.find("Cancel"), "Shell transfer did not finish")
                 snap("files-en")
                 ui.call("click_element", {"elementHandle": row("readme.txt"), "button": "Right"})
                 snap("file-menu")

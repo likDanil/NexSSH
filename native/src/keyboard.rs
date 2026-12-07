@@ -14,6 +14,8 @@ use slint::winit_030::{
 #[derive(Default)]
 pub struct Shortcuts {
     windows: HashMap<WindowId, WindowKeys>,
+    #[cfg(windows)]
+    pub file_drops: Option<std::sync::mpsc::Sender<crate::drag::LocalDrop>>,
 }
 
 #[derive(Default)]
@@ -123,6 +125,19 @@ impl CustomApplicationHandler for Shortcuts {
         event: &WindowEvent,
     ) -> EventResult {
         match event {
+            #[cfg(windows)]
+            WindowEvent::DroppedFile(path) => {
+                if let (Some(sender), Some(window), Some(slint_window)) =
+                    (&self.file_drops, _winit_window, slint_window)
+                    && let Some((x, y)) = crate::drag::cursor(window, slint_window.scale_factor())
+                {
+                    let _ = sender.send(crate::drag::LocalDrop {
+                        path: path.clone(),
+                        x,
+                        y,
+                    });
+                }
+            }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.windows.entry(window_id).or_default().modifiers = modifiers.state()
             }

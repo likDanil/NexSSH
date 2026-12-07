@@ -26,6 +26,7 @@ pub enum ServiceEvent {
     Preference(&'static str, String),
     Clipboard(String),
     AgentToken(String),
+    TunnelKey(i32, Result<Option<zeroize::Zeroizing<String>>, String>),
 }
 
 pub struct Services {

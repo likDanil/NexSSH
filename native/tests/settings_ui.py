@@ -125,6 +125,9 @@ def run(binary):
             assert ui.find("General","Tab"),"Closing a colour popup must keep Settings open"
             for label in ["Files", "Keyboard", "AI agents", "Backup", "About"]:
                 ui.press(label, "Tab")
+                if label == "AI agents":
+                    assert ui.find("Install client"), "Missing Secure MCP Tunnel installer"
+                    assert ui.find("Use existing client"), "Missing external tunnel-client selection"
             ui.call("dispatch_key_event",{"windowHandle":ui.window,"text":"\x1b"})
             ui.press("Hide sidebar")
             reveal=wait_for(lambda:ui.find("Show sidebar"),"Missing button to reopen sidebar")[0]

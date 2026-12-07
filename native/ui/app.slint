@@ -3,6 +3,7 @@ import { Theme, Icon, Action, IconButton, Input, NavLink, Toggle } from "control
 import { ThemeCatalog } from "theme.slint";
 import "../assets/fonts/JetBrainsMono.ttf";
 import { SettingsDialog, SettingRow, AssociationRow, Choice, I18n,ColorTools,ColorValue,ColorSwatch } from "settings.slint";
+import { TunnelStatus } from "secure-tunnel.slint";
 import { FilesDrawer,FileRow,EditRow } from "files.slint";
 import { ServerEditor,ServerForm,ForwardRow } from "server-editor.slint";
 import { ServerMenu } from "server-menu.slint";
@@ -68,6 +69,13 @@ export component AppWindow inherits Window {
     in property <[Choice]> settings-share-options;
     in property <[Choice]> settings-snippets;
     in property <bool> settings-agents-enabled;
+    in property <TunnelStatus> settings-tunnel;
+    in property <bool> settings-tunnel-auto-start;
+    in-out property <bool> settings-tunnel-key-visible;
+    property <string> settings-tunnel-preview;
+    property <int> tunnel-key-request;
+    callback tunnel-reveal-key(int, string);
+    callback tunnel-connect(string, string);
     in-out property <string> settings-agent-token;
     callback settings-save-color(string,bool);
     callback open-settings();
@@ -79,6 +87,9 @@ export component AppWindow inherits Window {
     in-out property <float> files-width:380;
     in-out property <string> files-path;
     in property <[FileRow]> file-entries;
+    in property <bool> file-drag-out-enabled;
+    in property <bool> file-transfer-reveal;
+    property <length> file-scroll-y;
     in property <[EditRow]> file-edits;
     in property <bool> files-loading;
     in property <string> files-error;
@@ -201,11 +212,46 @@ export component AppWindow inherits Window {
         copy-timer.restart();
     }
     public function show-quick-connect() { root.palette-text = ""; root.palette-index = 0; root.palette-query(""); root.overlay = "quick"; }
+    public function file-drop-target(x: float, y: float) -> string {
+        if root.files-size <= 0px || root.active-state != 2 || root.files-loading || root.files-error != ""
+            || root.overlay != "" || root.prompt-visible || root.file-transfer-active
+            || x * 1px < root.width - root.files-size || x * 1px >= root.width
+            || y < 40 || y * 1px >= root.height - root.status-height {
+            return "";
+        }
+        let edits-height = root.file-edits.length > 0 ? min((root.height - 40px - root.status-height) * 0.35, 30px + root.file-edits.length * 28px) : 0px;
+        let transfer-height = root.file-transfer == "" ? 0px : 58px;
+        if y >= 140 && y * 1px < root.height - root.status-height - edits-height - transfer-height {
+            let row = floor((y * 1px - 140px - root.file-scroll-y) / 28px);
+            if row >= 0 && row < root.file-entries.length && root.file-entries[row].folder {
+                return root.file-entries[row].path;
+            }
+        }
+        return root.files-path;
+    }
     public function close-overlay() { if root.overlay=="server" && root.server-busy {return;}root.server-form.password="";root.server-form.jump-password="";root.settings-agent-token="";root.overlay = ""; root.focus-terminal(); }
     public function add-server() {root.server-action("new","");}
     forward-focus: shortcuts;
     init => { Theme.variant = root.resolved-theme; }
     changed resolved-theme => { Theme.variant = root.resolved-theme; }
+    changed settings-tunnel-key-visible => {
+        root.settings-tunnel-preview = "";
+        root.tunnel-key-request += 1;
+        if root.settings-tunnel-key-visible && root.overlay == "settings"
+            && root.settings-section == "agents" && !root.prompt-visible {
+            root.tunnel-reveal-key(root.tunnel-key-request, root.settings-tunnel.id);
+        }
+    }
+    changed settings-section => { root.settings-tunnel-key-visible = false; }
+    changed overlay => { root.settings-tunnel-key-visible = false; }
+    changed prompt-visible => { root.settings-tunnel-key-visible = false; }
+    public function show-tunnel-key(request: int, key: string) {
+        if request == root.tunnel-key-request && root.settings-tunnel-key-visible
+            && root.overlay == "settings" && root.settings-section == "agents" && !root.prompt-visible {
+            root.settings-tunnel-preview = key;
+            if key == "" { root.settings-tunnel-key-visible = false; }
+        }
+    }
     changed active-tab => {if root.overlay=="" && !root.prompt-visible {root.focus-terminal();}}
 
     metrics := Text {width:0px;height:0px;text:"MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";font-family:root.resolved-font;font-size:root.font-size*1px;font-weight:400;visible:false;}
@@ -475,6 +521,9 @@ export component AppWindow inherits Window {
             x:root.width - root.files-size;y:40px;width:root.files-size;height:max(0px,root.height - 40px - root.status-height);
             entries:root.file-entries;edits:root.file-edits;path:root.files-path;host:root.tabs[root.active-tab].title;connected:root.active-state==2;
             loading:root.files-loading;error:root.files-error;hidden:root.files-hidden;start-folder:root.files-start-folder;
+            drag-out-enabled:root.file-drag-out-enabled;
+            transfer-reveal:root.file-transfer-reveal;
+            scroll-y <=> root.file-scroll-y;
             sort:root.files-sort;sort-descending:root.files-sort-descending;editor-label:root.file-editor-label;
             transfer:root.file-transfer;transfer-name:root.file-transfer-name;transfer-pace:root.file-transfer-pace;transfer-active:root.file-transfer-active;transfer-failed:root.file-transfer-failed;transfer-down:root.file-transfer-down;transfer-progress:root.file-transfer-progress;
             action(key,value)=>{root.file-action(key,value);}
@@ -497,6 +546,11 @@ export component AppWindow inherits Window {
         select-section(section) => { root.settings-select(section); }
         patch(key,value) => { root.settings-update(key,value); }
         action(key,value) => { root.settings-action(key,value); }
+        tunnel: root.settings-tunnel;
+        tunnel-auto-start: root.settings-tunnel-auto-start;
+        tunnel-saved-key: root.settings-tunnel-preview;
+        tunnel-key-visible <=> root.settings-tunnel-key-visible;
+        tunnel-connect(id, key) => { root.tunnel-connect(id, key); }
         association(index,extensions,editor,command) => { root.settings-association(index,extensions,editor,command); }
         close => { root.close-overlay(); }
     }

@@ -1,0 +1,212 @@
+import { Action, IconButton, Input, Theme, Toggle } from "controls.slint";
+import { I18n } from "i18n.slint";
+
+export struct TunnelStatus {
+    source: int,
+    version: string,
+    id: string,
+    phase: string,
+    error: string,
+}
+
+export component SecureTunnel inherits VerticalLayout {
+    in property <TunnelStatus> state;
+    in property <bool> agents-enabled;
+    in property <bool> auto-start;
+    in property <string> saved-key;
+    in-out property <bool> show-saved-key;
+    callback action(string);
+    callback auto-start-changed(bool);
+    callback connect(string, string);
+    property <string> saved-id;
+    property <string> tunnel-id;
+    property <string> api-key;
+    property <bool> show-id;
+    property <bool> show-draft-key;
+    property <bool> busy: root.state.phase == "tunnel.working";
+    property <bool> running: root.state.phase != "" && !root.busy;
+
+    init => { root.saved-id = root.state.id; root.tunnel-id = root.state.id; }
+
+    changed state => {
+        if root.state.version == "" || root.busy {
+            root.show-draft-key = false;
+            root.show-saved-key = false;
+        }
+        if root.saved-id != root.state.id {
+            root.show-id = false;
+            root.show-draft-key = false;
+            root.show-saved-key = false;
+            root.saved-id = root.state.id;
+            root.tunnel-id = root.state.id;
+        }
+    }
+
+    spacing: 8px;
+    padding-top: 16px;
+    padding-bottom: 12px;
+    Text {
+        text: "OpenAI Secure MCP Tunnel";
+        color: Theme.text;
+        font-size: 15px;
+    }
+    Text {
+        text: root.state.source == 0 ? I18n.tr("tunnel.missing") :
+            I18n.tr(root.state.source == 1 ? "tunnel.managed" : "tunnel.external")
+                + (root.state.version == "" ? "" : " · " + root.state.version);
+        color: Theme.text-2;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        if root.state.source != 2: Action {
+            text: I18n.tr(root.state.source == 0 ? "tunnel.install" : "tunnel.update");
+            enabled: !root.busy && !root.running;
+            clicked => { root.action("tunnel-install"); }
+        }
+        Action {
+            text: I18n.tr(root.state.source == 2 ? "tunnel.changePath" : "tunnel.browse");
+            enabled: !root.busy && !root.running;
+            clicked => { root.action("tunnel-browse"); }
+        }
+        if root.state.source != 0: Action {
+            text: I18n.tr(root.state.source == 1 ? "tunnel.remove" : "tunnel.unlink");
+            enabled: !root.busy;
+            clicked => { root.action("tunnel-remove"); }
+        }
+    }
+    if root.state.version != "": VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: I18n.tr("tunnel.autoStart");
+                color: Theme.text;
+                font-size: 13px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Toggle {
+                checked: root.auto-start;
+                label: I18n.tr("tunnel.autoStart");
+                toggled(enabled) => { root.auto-start-changed(enabled); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Input {
+                    text <=> root.tunnel-id;
+                    label: "Tunnel ID";
+                    placeholder: "tunnel_…";
+                    monospace: true;
+                    input-type: root.show-id ? text : password;
+                    read-only: root.busy || root.running;
+                    edited(value) => { root.show-saved-key = false; }
+                }
+                IconButton {
+                    icon: root.show-id ? "eyeOff" : "eye";
+                    label: I18n.tr(root.show-id ? "tunnel.hideId" : "tunnel.showId");
+                    enabled: root.tunnel-id != "";
+                    clicked => { root.show-id = !root.show-id; }
+                }
+            }
+            key-field := HorizontalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                property <bool> has-saved-key: root.tunnel-id == root.state.id && root.state.id != "";
+                property <bool> show-key: root.show-saved-key || root.show-draft-key;
+                if !root.show-saved-key: Input {
+                    text <=> root.api-key;
+                    label: I18n.tr("tunnel.key");
+                    placeholder: I18n.tr(key-field.has-saved-key ? "tunnel.savedKey" : "tunnel.key");
+                    input-type: root.show-draft-key ? text : password;
+                    read-only: root.busy || root.running;
+                }
+                if root.show-saved-key: Input {
+                    text: root.saved-key;
+                    label: I18n.tr("tunnel.key");
+                    read-only: true;
+                }
+                IconButton {
+                    icon: key-field.show-key ? "eyeOff" : "eye";
+                    label: I18n.tr(key-field.show-key ? "tunnel.hideKey" : "tunnel.showKey");
+                    enabled: !root.busy && (root.api-key != "" || key-field.has-saved-key || key-field.show-key);
+                    clicked => {
+                        if key-field.show-key {
+                            root.show-draft-key = false;
+                            root.show-saved-key = false;
+                        } else if root.api-key != "" {
+                            root.show-draft-key = true;
+                        } else {
+                            root.show-saved-key = true;
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Action {
+                text: I18n.tr(root.running ? "tunnel.disconnect" : "tunnel.connect");
+                primary: !root.running;
+                enabled: !root.busy && (root.running || (root.agents-enabled && root.tunnel-id != ""
+                    && (root.api-key != "" || root.tunnel-id == root.state.id)));
+                clicked => {
+                    if root.running {
+                        root.action("tunnel-stop");
+                    } else {
+                        root.connect(root.tunnel-id, root.api-key);
+                        root.api-key = "";
+                        root.show-draft-key = false;
+                        root.show-saved-key = false;
+                    }
+                }
+            }
+            if root.state.id != "": Action {
+                text: I18n.tr("tunnel.forget");
+                enabled: !root.busy;
+                clicked => {
+                    root.api-key = "";
+                    root.show-draft-key = false;
+                    root.show-saved-key = false;
+                    root.action("tunnel-forget");
+                }
+            }
+            Action {
+                text: I18n.tr("tunnel.openPlatform");
+                ghost: true;
+                clicked => { root.action("tunnel-platform"); }
+            }
+        }
+        if !root.agents-enabled: Text {
+            text: I18n.tr("tunnel.enableAgents");
+            color: Theme.text-2;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    if root.state.version == "" && root.state.id != "": Action {
+        text: I18n.tr("tunnel.forget");
+        enabled: !root.busy;
+        clicked => { root.action("tunnel-forget"); }
+    }
+    if root.state.phase != "" || root.state.error != "": Text {
+        text: I18n.tr(root.state.error == "" ? root.state.phase : root.state.error);
+        color: root.state.error != "" || root.state.phase == "tunnel.waiting" ? Theme.amber :
+            root.state.phase == "tunnel.ready" ? Theme.green : Theme.text-2;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if root.state.phase == "tunnel.ready": Text {
+        text: I18n.tr("tunnel.chatgpt");
+        color: Theme.text-2;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+}

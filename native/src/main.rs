@@ -2,8 +2,11 @@
 
 mod agents;
 mod agents_ui;
+mod secure_tunnel;
 mod app;
 mod colors;
+#[cfg(windows)]
+mod drag;
 mod editor;
 mod explorer;
 mod files;

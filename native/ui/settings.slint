@@ -7,6 +7,7 @@ export { ColorTools,ColorValue,ColorSwatch } from "color-picker.slint";
 import { Select, Choice } from "select.slint";
 import { ThemeCatalog } from "theme.slint";
 import { I18n } from "i18n.slint";
+import { SecureTunnel, TunnelStatus } from "secure-tunnel.slint";
 export { Choice } from "select.slint";
 export { I18n } from "i18n.slint";
 
@@ -137,6 +138,11 @@ export component SettingsDialog inherits Rectangle {
     in property <[Choice]> share-options;
     in property <[Choice]> snippets;
     in property <bool> agents-enabled;
+    in property <TunnelStatus> tunnel;
+    in property <bool> tunnel-auto-start;
+    in property <string> tunnel-saved-key;
+    in-out property <bool> tunnel-key-visible;
+    callback tunnel-connect(string, string);
     callback save-color(string,bool);
     callback select-section(string);
     callback patch(string,string);
@@ -249,6 +255,16 @@ export component SettingsDialog inherits Rectangle {
                 }
                 if root.section=="agents": VerticalLayout {spacing:0px;
                     Row {label:I18n.tr("agents.enable");hint:I18n.tr("agents.enableHint");status:root.agents-enabled ? root.agents-summary:"";status-color:root.agents-error ? Theme.amber:Theme.green;controls-width:34px;Toggle {label:I18n.tr("agents.enable");checked:root.agents-enabled;toggled(value)=>{root.patch("agentsEnabled",value ? "true":"false");}}}
+                    SecureTunnel {
+                        state: root.tunnel;
+                        auto-start: root.tunnel-auto-start;
+                        saved-key: root.tunnel-saved-key;
+                        show-saved-key <=> root.tunnel-key-visible;
+                        agents-enabled: root.agents-enabled;
+                        auto-start-changed(enabled) => { root.patch("tunnelAutoStart", enabled ? "true" : "false"); }
+                        action(name) => { root.action(name, ""); }
+                        connect(id, key) => { root.tunnel-connect(id, key); }
+                    }
                     if root.agents-enabled: VerticalLayout {spacing:0px;
                         Rectangle {height:54px;
                             Text {x:0px;y:20px;text:I18n.tr("agents.connect");font-size:11.5px;color:Theme.text-2;}

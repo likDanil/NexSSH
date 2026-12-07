@@ -7,11 +7,13 @@ use std::{
 };
 
 pub fn defaults() -> Value {
-    serde_json::from_str(include_str!(concat!(
+    let mut defaults: Value = serde_json::from_str(include_str!(concat!(
         env!("OUT_DIR"),
         "/settings_defaults.json"
     )))
-    .expect("generated defaults")
+    .expect("generated defaults");
+    defaults["tunnelAutoStart"] = false.into();
+    defaults
 }
 
 pub struct Settings {

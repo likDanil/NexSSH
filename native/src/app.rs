@@ -13,6 +13,7 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use crate::{
     AppWindow, ServerRow, TabRow, i18n, prompts,
+    secure_tunnel::{self, Action as TunnelAction},
     services::{self, ServiceEvent},
     settings::Settings,
     settings_schema,
@@ -97,6 +98,7 @@ struct App {
     settings: Settings,
     services: services::Services,
     agents: crate::agents_ui::AgentUi,
+    tunnel: secure_tunnel::Tunnel,
     files: crate::files::Files,
     metrics: crate::metrics::Monitor,
     server_editor: crate::server_editor::Editor,
@@ -526,15 +528,33 @@ impl App {
                     );
                 }
             }
+            #[cfg(windows)]
+            "drag-out" => {
+                if !self.files.transferring
+                    && self.files.entries.iter().any(|entry| {
+                        nexssh_core::sftp::join(&self.files.path, &entry.name) == path
+                    })
+                {
+                    match self.files.drag_out(
+                        ui,
+                        Arc::clone(&self.core),
+                        &self.runtime,
+                        path.into(),
+                    ) {
+                        Ok(()) => {
+                            self.prepare_file_transfer(ui, true, nexssh_core::sftp::base_name(path))
+                        }
+                        Err(error) => ui.set_notice(error.into()),
+                    }
+                }
+            }
             "download" | "upload" | "upload-folder" => {
                 if self.files.transferring {
                     return;
                 }
-                ui.set_file_transfer("".into());
-                ui.set_file_transfer_active(true);
-                ui.set_file_transfer_failed(false);
-                ui.set_file_transfer_down(key == "download");
-                ui.set_file_transfer_name(
+                self.prepare_file_transfer(
+                    ui,
+                    key == "download",
                     if key == "download" {
                         nexssh_core::sftp::base_name(path)
                     } else {
@@ -546,11 +566,8 @@ impl App {
                             },
                             &ui.global::<crate::I18n>().get_language(),
                         )
-                    }
-                    .into(),
+                    },
                 );
-                ui.set_file_transfer_progress(-1.0);
-                ui.set_file_transfer_pace("".into());
                 if key == "download" {
                     self.files
                         .download(Arc::clone(&self.core), &self.runtime, path.into());
@@ -608,6 +625,42 @@ impl App {
             _ => {}
         }
     }
+    fn prepare_file_transfer(&self, ui: &AppWindow, download: bool, name: String) {
+        ui.set_file_transfer("".into());
+        ui.set_file_transfer_active(true);
+        ui.set_file_transfer_failed(false);
+        ui.set_file_transfer_down(download);
+        ui.set_file_transfer_reveal(false);
+        ui.set_file_transfer_name(name.into());
+        ui.set_file_transfer_progress(-1.0);
+        ui.set_file_transfer_pace("".into());
+    }
+
+    #[cfg(windows)]
+    fn drop_local_files(&mut self, ui: &AppWindow, drops: &mpsc::Receiver<crate::drag::LocalDrop>) {
+        let mut batch = drops.try_iter();
+        let Some(first) = batch.next() else {
+            return;
+        };
+        // Winit emits one DroppedFile event per item in a shell drop.
+        let paths = std::iter::once(first.path)
+            .chain(batch.map(|drop| drop.path))
+            .collect();
+        let dir = ui.invoke_file_drop_target(first.x, first.y);
+        if dir.is_empty()
+            || self.files.transferring
+            || !self.active().is_some_and(|tab| {
+                !tab.local && tab.id == self.files.session && tab.status == SessionStatus::Connected
+            })
+        {
+            return;
+        }
+        let name = i18n::tr("files.uploadFiles", &ui.global::<crate::I18n>().get_language());
+        self.prepare_file_transfer(ui, false, name);
+        self.files
+            .upload_dropped(Arc::clone(&self.core), &self.runtime, dir.into(), paths);
+    }
+
     fn file_prompt(&mut self, ui: &AppWindow, session: SessionId, action: &str, path: &str) {
         if self.dialog.is_some() {
             return;
@@ -766,6 +819,7 @@ impl App {
                     session,
                     result,
                     cancelled,
+                    copy_out,
                 } => {
                     self.files.transferring = false;
                     ui.set_file_transfer_active(false);
@@ -774,8 +828,9 @@ impl App {
                         Ok(path) if path.is_empty() => ui.set_file_transfer("".into()),
                         Ok(path) => {
                             ui.set_file_transfer(i18n::tr("files.done", &lang).into());
-                            if ui.get_file_transfer_down() {
+                            if ui.get_file_transfer_down() && !copy_out {
                                 self.files.transfer_local = Some(path.into());
+                                ui.set_file_transfer_reveal(true);
                             }
                         }
                         Err(error) => {
@@ -1253,6 +1308,7 @@ impl App {
                 .collect::<Vec<_>>(),
         )));
         ui.set_settings_agents_enabled(self.settings.boolean("agentsEnabled"));
+        ui.set_settings_tunnel_auto_start(self.settings.boolean("tunnelAutoStart"));
         ui.set_settings_snippets(ModelRc::new(VecModel::from(
             ["claude", "codex", "json", "http"]
                 .into_iter()
@@ -1287,6 +1343,9 @@ impl App {
             return;
         }
         self.settings.apply(ui);
+        if (key == "tunnelAutoStart" || key == "agentsEnabled") && value == "false" {
+            self.tunnel.send(TunnelAction::CancelStartup);
+        }
         if enabling_gpu {
             ui.set_notice(
                 i18n::tr(
@@ -1312,6 +1371,7 @@ impl App {
             "editor",
             "highlightKeywords",
             "agentsEnabled",
+            "tunnelAutoStart",
         ]
         .contains(&key)
         {
@@ -1371,9 +1431,28 @@ impl App {
         self.refresh_settings(ui);
     }
 
+    fn tunnel_action(&self, ui: &AppWindow, action: TunnelAction) {
+        let mut status = ui.get_settings_tunnel();
+        if status.phase == "tunnel.working" {
+            return;
+        }
+        status.phase = "tunnel.working".into();
+        status.error = "".into();
+        ui.set_settings_tunnel(status);
+        self.tunnel.send(action);
+    }
+
     fn setting_action(&mut self, ui: &AppWindow, key: &str, value: &str) {
         self.settings.capture(ui);
         match key {
+            "tunnel-install" => self.tunnel_action(ui, TunnelAction::Install),
+            "tunnel-browse" => self.tunnel_action(ui, TunnelAction::Browse),
+            "tunnel-remove" => self.tunnel_action(ui, TunnelAction::Remove),
+            "tunnel-stop" => self.tunnel_action(ui, TunnelAction::Stop),
+            "tunnel-forget" => self.tunnel_action(ui, TunnelAction::Forget),
+            "tunnel-platform" => self
+                .services
+                .url("https://platform.openai.com/settings/organization/tunnels"),
             "font-smaller" | "font-larger" => {
                 let next = (self.settings.number("fontSize")
                     + if key == "font-smaller" { -1.0 } else { 1.0 })
@@ -1481,6 +1560,16 @@ impl App {
                         ui.set_settings_agent_token(token.into());
                     }
                 }
+                ServiceEvent::TunnelKey(request, result) => match result {
+                    Ok(key) => ui.invoke_show_tunnel_key(
+                        request,
+                        key.as_ref().map_or("", |value| value.as_str()).into(),
+                    ),
+                    Err(error) => {
+                        ui.invoke_show_tunnel_key(request, "".into());
+                        ui.set_notice(error.into());
+                    }
+                },
                 ServiceEvent::Clipboard(text) => self.write_clipboard(ui, &text, "agents.copied"),
                 ServiceEvent::Fonts(fonts) => {
                     self.services.fonts = Some(fonts);
@@ -1843,6 +1932,15 @@ impl App {
     fn tick(&mut self, ui: &AppWindow) {
         self.server_editor_events(ui);
         self.service_events(ui);
+        if let Some(status) = self.tunnel.status() {
+            ui.set_settings_tunnel(crate::TunnelStatus {
+                source: status.source,
+                version: status.version.into(),
+                id: status.id.into(),
+                phase: status.phase.into(),
+                error: status.error.into(),
+            });
+        }
         let font = crate::fonts::resolve(
             self.services.fonts.as_deref(),
             self.settings.text("fontFamily"),
@@ -2220,6 +2318,7 @@ impl App {
             }
             Some(Dialog::Agent { id }) => self.agents.controller.answer(id, accept, false),
             Some(Dialog::RenewToken) if accept => {
+                self.tunnel.send(TunnelAction::Stop);
                 let agents = Arc::clone(&self.agents.controller);
                 let core = Arc::clone(&self.core);
                 self.services.job(move || {
@@ -2383,10 +2482,19 @@ pub fn run(
 ) -> Result<(), Box<dyn std::error::Error>> {
     crate::logger::init();
     let settings = Settings::load(&data_dir)?;
+    #[cfg(windows)]
+    let (drop_sender, local_drops) = mpsc::channel();
     // The inspector installs its own headless backend when the first window is made.
     if std::env::var("SLINT_BACKEND").as_deref() != Ok("headless") {
+        let shortcuts = crate::keyboard::Shortcuts::default();
+        #[cfg(windows)]
+        let shortcuts = {
+            let mut shortcuts = shortcuts;
+            shortcuts.file_drops = Some(drop_sender);
+            shortcuts
+        };
         let mut backend = slint::BackendSelector::new()
-            .with_winit_custom_application_handler(crate::keyboard::Shortcuts::default());
+            .with_winit_custom_application_handler(shortcuts);
         #[cfg(windows)]
         {
             backend = backend.with_winit_window_attributes_hook(|attributes| {
@@ -2408,6 +2516,7 @@ pub fn run(
         backend.select()?;
     }
     let ui = AppWindow::new()?;
+    ui.set_file_drag_out_enabled(cfg!(windows));
     i18n::init(&ui, settings.text("language"));
     crate::colors::init(&ui);
     settings.apply(&ui);
@@ -2429,6 +2538,11 @@ pub fn run(
     let agents = crate::agents_ui::AgentUi::new(Arc::clone(&core), &runtime, &settings.value);
     let app = Rc::new(RefCell::new(App {
         startup_cwd: None,
+        tunnel: secure_tunnel::Tunnel::new(
+            Arc::clone(&core),
+            Arc::clone(&agents.controller),
+            settings.boolean("tunnelAutoStart") && settings.boolean("agentsEnabled"),
+        ),
         files: crate::files::Files::new(&core),
         metrics: crate::metrics::Monitor::default(),
         core,
@@ -2521,6 +2635,21 @@ pub fn run(
     });
     bind!(on_settings_action, |state, window, key, value| {
         state.setting_action(&window, &key, &value);
+    });
+    bind!(on_tunnel_connect, |state, window, id, key| {
+        state.tunnel_action(
+            &window,
+            TunnelAction::Link(id.to_string(), zeroize::Zeroizing::new(key.to_string())),
+        );
+    });
+    bind!(on_tunnel_reveal_key, |state, _window, request, id| {
+        let core = Arc::clone(&state.core);
+        state.services.job(move || {
+            Ok(Some(ServiceEvent::TunnelKey(
+                request,
+                secure_tunnel::saved_key(&core, &id).map_err(|error| error.to_string()),
+            )))
+        });
     });
     bind!(
         on_settings_association,
@@ -2749,12 +2878,15 @@ pub fn run(
                 open_launch_folders(&mut app, &ui, launch);
             }
             app.tick(&ui);
+            #[cfg(windows)]
+            app.drop_local_files(&ui, &local_drops);
         }
     });
     let result = ui.run();
     timer.stop();
     primary.stop_accepting();
     let mut app = app.borrow_mut();
+    app.tunnel.shutdown();
     app.metrics.stop();
     app.files.cancel();
     app.files.edits.stop_all();
@@ -2842,6 +2974,7 @@ mod tests {
                 session: 1,
                 result: Ok("C:/fixture/report.txt".into()),
                 cancelled: false,
+                copy_out: false,
             })
             .unwrap();
         app.file_events(&ui);
@@ -2904,6 +3037,25 @@ mod tests {
     }
 
     #[test]
+    fn file_drop_targets_connected_drawer_and_visible_folder() {
+        let (ui, _app, _dir) = setup();
+        ui.set_tabs(ModelRc::new(VecModel::from(vec![TabRow::default()])));
+        ui.set_active_tab(0);
+        ui.set_active_state(2);
+        ui.set_files_open(true);
+        ui.set_files_path("/home".into());
+        ui.set_file_entries(ModelRc::new(VecModel::from(vec![
+            crate::FileRow { path: "/home/docs".into(), folder: true, ..Default::default() },
+            crate::FileRow { path: "/home/readme".into(), ..Default::default() },
+        ])));
+        assert_eq!(ui.invoke_file_drop_target(950., 145.), "/home/docs");
+        assert_eq!(ui.invoke_file_drop_target(950., 172.), "/home");
+        assert_eq!(ui.invoke_file_drop_target(450., 145.), "");
+        ui.set_files_loading(true);
+        assert_eq!(ui.invoke_file_drop_target(950., 145.), "");
+    }
+
+    #[test]
     fn file_preferences_control_hidden_entries_and_keep_folders_first_when_descending() {
         let (ui, mut app, _dir) = setup();
         let entry = |name: &str, kind, size| nexssh_core::sftp::Entry {
@@ -2962,6 +3114,7 @@ mod tests {
             &serde_json::json!({"agentsEnabled":false}),
         );
         let app = App {
+            tunnel: secure_tunnel::Tunnel::new(Arc::clone(&core), Arc::clone(&agents.controller), false),
             agents,
             files: crate::files::Files::new(&core),
             metrics: crate::metrics::Monitor::default(),

@@ -1,7 +1,7 @@
 # NexSSH 2.0 — Slint preview
 
 Experimental native client on branch `codex/2.0.0-slint`. This is the first migration
-slice, version **2.0.0-alpha.2** (local development), not a replacement for the 1.x release yet.
+slice, version **2.0.0-alpha.3** (local development), not a replacement for the 1.x release yet.
 It renders with Slint/FemtoVG and uses `nexssh-core` directly, without Tauri or a WebView.
 
 ## Run

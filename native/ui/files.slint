@@ -51,9 +51,12 @@ export component FilesDrawer inherits Rectangle {
     in property <string> path;in property <string> host;in property <bool> connected;
     in property <bool> loading;in property <string> error;in property <bool> hidden;
     in property <bool> start-folder;in property <string> sort:"name";in property <bool> sort-descending;
+    in property <bool> drag-out-enabled;
+    in-out property <length> scroll-y <=> viewport.content-y;
     in property <string> editor-label;
     in property <string> transfer;in property <string> transfer-name;in property <string> transfer-pace;
     in property <bool> transfer-active;in property <bool> transfer-failed;in property <bool> transfer-down;
+    in property <bool> transfer-reveal;
     in property <float> transfer-progress:-1;
     callback action(string,string);callback resize(float);callback show-hidden(bool);
     property <string> path-input:root.path;
@@ -111,9 +114,22 @@ export component FilesDrawer inherits Rectangle {
                 Text {x:root.size-x;y:0px;width:62px;height:28px;text:entry.size;color:Theme.text-2;font-size:11.5px;vertical-alignment:center;horizontal-alignment:right;overflow:elide;}
                 if root.dates: Text {x:parent.width - 120px;y:0px;width:112px;height:28px;text:entry.modified;color:Theme.text-2;font-size:11.5px;vertical-alignment:center;horizontal-alignment:right;overflow:elide;}
                 area:=TouchArea {
+                    property <bool> dragging;
                     clicked=>{root.selected=entry.path;root.cursor=index;list-focus.focus();}
                     double-clicked=>{root.action("open",entry.path);}
-                    pointer-event(event)=>{if event.button==PointerEventButton.right && event.kind==PointerEventKind.up {root.selected=entry.path;root.cursor=index;root.menu(1,entry.path,entry.folder,100px+parent.y+self.mouse-y+viewport.content-y);}}
+                    pointer-event(event)=>{
+                        if event.button==PointerEventButton.left && event.kind==PointerEventKind.down {self.dragging=false;}
+                        if event.button==PointerEventButton.right && event.kind==PointerEventKind.up {root.selected=entry.path;root.cursor=index;root.menu(1,entry.path,entry.folder,100px+parent.y+self.mouse-y+viewport.content-y);}
+                    }
+                    moved=>{
+                        if root.drag-out-enabled && !root.transfer-active && !root.loading && self.pressed
+                            && !self.dragging && (abs(self.mouse-x - self.pressed-x) >= 6px || abs(self.mouse-y - self.pressed-y) >= 6px) {
+                            self.dragging=true;
+                            root.selected=entry.path;
+                            root.cursor=index;
+                            root.action("drag-out",entry.path);
+                        }
+                    }
                 }
             }
         }
@@ -173,7 +189,7 @@ export component FilesDrawer inherits Rectangle {
         Text {x:34px;y:26px;width:max(0px,parent.width - transfer-state.width - 74px);height:28px;text:root.transfer-name;color:Theme.text;font-size:12px;vertical-alignment:center;overflow:elide;}
         transfer-state:=Text {x:parent.width - self.width - 38px;y:26px;width:min(self.preferred-width,parent.width*0.35);height:28px;text:root.transfer;color:root.transfer-failed ? Theme.red:Theme.text-2;font-size:11.5px;vertical-alignment:center;overflow:elide;}
         if root.transfer-active: Tool {x:parent.width - 34px;y:29px;icon:"x";icon-size:12px;label:I18n.tr("common.cancel");clicked=>{root.action("cancel","");}}
-        if !root.transfer-active && root.transfer-down && !root.transfer-failed: Tool {x:parent.width - 34px;y:29px;icon:"folder";icon-size:13px;label:I18n.tr("files.reveal");clicked=>{root.action("reveal-transfer","");}}
+        if !root.transfer-active && root.transfer-reveal && !root.transfer-failed: Tool {x:parent.width - 34px;y:29px;icon:"folder";icon-size:13px;label:I18n.tr("files.reveal");clicked=>{root.action("reveal-transfer","");}}
         if root.transfer-active: Rectangle {x:34px;y:54px;width:parent.width - 72px;height:3px;border-radius:2px;background:Theme.border-soft;Rectangle {width:parent.width*(root.transfer-progress<0 ? 0.3:min(1,max(0,root.transfer-progress)));height:3px;border-radius:2px;background:Theme.green;}}
         if root.transfer-active: Text {x:34px;y:59px;width:parent.width - 48px;height:14px;text:root.transfer-pace;color:Theme.text-3;font-size:11px;horizontal-alignment:right;overflow:elide;}
     }

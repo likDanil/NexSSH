@@ -30,12 +30,20 @@ pub enum Event {
         session: SessionId,
         result: Result<String, String>,
         cancelled: bool,
+        copy_out: bool,
     },
     Changed {
         session: SessionId,
         result: Result<(), String>,
     },
     Edits(Vec<EditInfo>),
+}
+enum UploadSource {
+    Picker {
+        folder: bool,
+    },
+    #[cfg(windows)]
+    Dropped(Vec<PathBuf>),
 }
 pub struct Files {
     pub session: SessionId,
@@ -158,32 +166,59 @@ impl Files {
                 session,
                 result,
                 cancelled: cancel.load(Ordering::Relaxed),
+                copy_out: false,
             });
         });
     }
     pub fn upload(&mut self, core: Arc<Core>, runtime: &tokio::runtime::Runtime, folder: bool) {
+        self.upload_from(
+            core,
+            runtime,
+            self.path.clone(),
+            UploadSource::Picker { folder },
+        );
+    }
+
+    #[cfg(windows)]
+    pub fn upload_dropped(
+        &mut self,
+        core: Arc<Core>,
+        runtime: &tokio::runtime::Runtime,
+        dir: String,
+        paths: Vec<PathBuf>,
+    ) {
+        self.upload_from(core, runtime, dir, UploadSource::Dropped(paths));
+    }
+
+    fn upload_from(
+        &mut self,
+        core: Arc<Core>,
+        runtime: &tokio::runtime::Runtime,
+        dir: String,
+        source: UploadSource,
+    ) {
         if self.transferring {
             return;
         }
         self.transferring = true;
         self.cancel = Arc::new(AtomicBool::new(false));
-        let (sender, session, cancel, dir) = (
-            self.sender.clone(),
-            self.session,
-            Arc::clone(&self.cancel),
-            self.path.clone(),
-        );
+        let (sender, session, cancel) =
+            (self.sender.clone(), self.session, Arc::clone(&self.cancel));
         runtime.spawn(async move {
             let result = async {
-                let selected = tokio::task::spawn_blocking(move || {
-                    if folder {
-                        rfd::FileDialog::new().pick_folder().map(|p| vec![p])
-                    } else {
-                        rfd::FileDialog::new().pick_files()
-                    }
-                })
-                .await
-                .map_err(|e| e.to_string())?;
+                let selected = match source {
+                    UploadSource::Picker { folder } => tokio::task::spawn_blocking(move || {
+                        if folder {
+                            rfd::FileDialog::new().pick_folder().map(|p| vec![p])
+                        } else {
+                            rfd::FileDialog::new().pick_files()
+                        }
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?,
+                    #[cfg(windows)]
+                    UploadSource::Dropped(paths) => Some(paths),
+                };
                 let Some(paths) = selected else {
                     return Ok(String::new());
                 };
@@ -247,11 +282,37 @@ impl Files {
                 session,
                 result,
                 cancelled: cancel.load(Ordering::Relaxed),
+                copy_out: false,
             });
         });
     }
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(windows)]
+    pub fn drag_out(
+        &mut self,
+        ui: &crate::AppWindow,
+        core: Arc<Core>,
+        runtime: &tokio::runtime::Runtime,
+        path: String,
+    ) -> Result<(), String> {
+        if self.transferring {
+            return Ok(());
+        }
+        self.cancel = Arc::new(AtomicBool::new(false));
+        crate::drag::start(
+            ui,
+            core,
+            runtime.handle(),
+            self.session,
+            path,
+            Arc::clone(&self.cancel),
+            self.sender.clone(),
+        )?;
+        self.transferring = true;
+        Ok(())
     }
     pub fn change(
         &self,
