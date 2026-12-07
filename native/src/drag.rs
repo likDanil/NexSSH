@@ -295,12 +295,12 @@ impl Progress {
     fn read(&self, bytes: u64) {
         self.done.fetch_add(bytes, Ordering::Relaxed);
         let now = self.start.elapsed().as_millis() as u64;
-        if self
-            .next
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                (now >= next).then_some(now + 100)
-            })
-            .is_ok()
+        let next = self.next.load(Ordering::Relaxed);
+        if now >= next
+            && self
+                .next
+                .compare_exchange(next, now + 100, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
         {
             let _ = self.events.send(Event::Transfer {
                 done: self.done.load(Ordering::Relaxed),
