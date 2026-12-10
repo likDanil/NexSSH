@@ -71,7 +71,9 @@ export component FilesDrawer inherits Rectangle {
     property <length> size-x:root.table-width - 70px - root.date-width;
     property <int> menu-kind;property <string> menu-path;property <bool> menu-folder;property <length> menu-y;
     property <string> pending-action;property <bool> action-pending;property <string> resolve-id;
-    background:Theme.bg;
+    background: Theme.surface;
+    border-radius: 10px; border-width: 1px; border-color: Theme.border;
+    clip: true;
     accessible-role:groupbox;accessible-label:I18n.tr("files.title");
     changed connected=>{if !root.connected {context.close();}}
     changed path=>{root.path-input=root.path;root.selected="";root.cursor=-1;context.close();}
@@ -79,7 +81,6 @@ export component FilesDrawer inherits Rectangle {
     // Close the popup before a callback replaces its listing/component.
     function choose(key:string) {root.pending-action=key;root.action-pending=true;context.close();}
     Timer {interval:1ms;running:root.action-pending;triggered=>{root.action-pending=false;if root.pending-action=="hidden" {root.show-hidden(!root.hidden);} else {root.action(root.pending-action,root.menu-path);}}}
-    Rectangle {x:0px;y:0px;width:1px;height:parent.height;background:Theme.border-soft;}
     Rectangle {x:0px;y:0px;width:parent.width;height:72px;
         title:=Text {x:12px;y:8px;width:self.preferred-width;height:22px;text:I18n.tr("files.title");color:Theme.text;font-weight:Typography.semibold;vertical-alignment:center;}
         Text {x:title.x+title.width+8px;y:8px;width:max(0px,parent.width - self.x - 108px);height:22px;text:root.host;color:Theme.text-2;font-size:12px;vertical-alignment:center;overflow:elide;}
@@ -228,7 +229,7 @@ export component FilesDrawer inherits Rectangle {
             VerticalLayout {padding:5px;MenuItem {text:I18n.tr("edit.overwrite");chosen=>{resolve.close();root.action("edit-overwrite",root.resolve-id);}}MenuItem {text:I18n.tr("edit.takeTheirs");chosen=>{resolve.close();root.action("edit-reload",root.resolve-id);}}}
         }
     }
-    Rectangle {x:-3px;width:6px;height:parent.height;background:resizer.has-hover || resizer.pressed ? Theme.text-2.with-alpha(0.18):transparent;
+    Rectangle {x:0px;width:6px;height:parent.height;background:resizer.has-hover || resizer.pressed ? Theme.text-2.with-alpha(0.18):transparent;
         resizer:=TouchArea {mouse-cursor:col-resize;property <float> initial-width;
             pointer-event(event)=>{if event.kind==PointerEventKind.down {self.initial-width=root.width/1px;}}
             moved=>{if self.pressed {root.resize(self.initial-width - (self.mouse-x - self.pressed-x)/1px);}}

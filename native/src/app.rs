@@ -531,9 +531,11 @@ impl App {
             #[cfg(windows)]
             "drag-out" => {
                 if !self.files.transferring
-                    && self.files.entries.iter().any(|entry| {
-                        nexssh_core::sftp::join(&self.files.path, &entry.name) == path
-                    })
+                    && self
+                        .files
+                        .entries
+                        .iter()
+                        .any(|entry| nexssh_core::sftp::join(&self.files.path, &entry.name) == path)
                 {
                     match self.files.drag_out(
                         ui,
@@ -655,7 +657,10 @@ impl App {
         {
             return;
         }
-        let name = i18n::tr("files.uploadFiles", &ui.global::<crate::I18n>().get_language());
+        let name = i18n::tr(
+            "files.uploadFiles",
+            &ui.global::<crate::I18n>().get_language(),
+        );
         self.prepare_file_transfer(ui, false, name);
         self.files
             .upload_dropped(Arc::clone(&self.core), &self.runtime, dir.into(), paths);
@@ -1890,6 +1895,12 @@ impl App {
         // A paste belongs to its original session. Changing tabs cancels that confirmation.
         self.dialog = None;
         prompts::clear(ui);
+        if self.active != Some(index) && ui.get_find_open() {
+            if let Some(tab) = self.active() {
+                tab.terminal.lock().unwrap().end_find();
+            }
+            ui.set_find_open(false);
+        }
         self.active = Some(index);
         if self.files.session != self.tabs[index].id {
             ui.set_file_entries(ModelRc::default());
@@ -1906,6 +1917,9 @@ impl App {
     fn close(&mut self, ui: &AppWindow, index: usize) {
         if index >= self.tabs.len() {
             return;
+        }
+        if self.active == Some(index) {
+            ui.set_find_open(false);
         }
         let tab = self.tabs.remove(index);
         self.files.edits.stop_session(tab.id);
@@ -2079,6 +2093,9 @@ impl App {
         let size = size(ui);
         if terminal.resize(size.rows as u16, size.cols as u16) {
             let _ = self.core.sessions.resize(tab.id, size);
+        }
+        if ui.get_find_open() {
+            ui.set_find_status(terminal.find_status());
         }
         if terminal.dirty {
             terminal::present(ui, terminal.frame());
@@ -2475,6 +2492,44 @@ fn open_launch_folders(app: &mut App, ui: &AppWindow, launch: crate::instance::L
     }
 }
 
+fn bind_terminal_search(ui: &AppWindow, app: &Rc<RefCell<App>>) {
+    let weak = ui.as_weak();
+    let state = Rc::clone(app);
+    ui.on_terminal_find(move |query, case, word, regex, direction| {
+        if let Some(window) = weak.upgrade()
+            && let Some(tab) = state.borrow().active()
+        {
+            let mut terminal = tab.terminal.lock().unwrap();
+            terminal.find(&query, case, word, regex, direction);
+            window.set_find_status(terminal.find_status());
+        }
+    });
+    let state = Rc::clone(app);
+    ui.on_terminal_find_seed(move || {
+        state
+            .borrow()
+            .active()
+            .map_or_else(Default::default, |tab| {
+                let selected = tab.terminal.lock().unwrap().selected();
+                if selected.contains(['\n', '\r']) {
+                    Default::default()
+                } else {
+                    selected.into()
+                }
+            })
+    });
+    let state = Rc::clone(app);
+    let weak = ui.as_weak();
+    ui.on_terminal_find_close(move || {
+        if let Some(tab) = state.borrow().active() {
+            tab.terminal.lock().unwrap().end_find();
+        }
+        if let Some(window) = weak.upgrade() {
+            window.set_find_status(Default::default());
+        }
+    });
+}
+
 pub fn run(
     data_dir: std::path::PathBuf,
     mut primary: crate::instance::Primary,
@@ -2493,8 +2548,8 @@ pub fn run(
             shortcuts.file_drops = Some(drop_sender);
             shortcuts
         };
-        let mut backend = slint::BackendSelector::new()
-            .with_winit_custom_application_handler(shortcuts);
+        let mut backend =
+            slint::BackendSelector::new().with_winit_custom_application_handler(shortcuts);
         #[cfg(windows)]
         {
             backend = backend.with_winit_window_attributes_hook(|attributes| {
@@ -2516,6 +2571,7 @@ pub fn run(
         backend.select()?;
     }
     let ui = AppWindow::new()?;
+    ui.set_find_command_shift(!cfg!(target_os = "macos"));
     ui.set_file_drag_out_enabled(cfg!(windows));
     i18n::init(&ui, settings.text("language"));
     crate::colors::init(&ui);
@@ -2588,13 +2644,7 @@ pub fn run(
             });
         }};
     }
-    bind!(on_terminal_find, |state, window, query, previous| {
-        if let Some(tab) = state.active()
-            && !tab.terminal.lock().unwrap().find(&query, previous)
-        {
-            window.set_notice("Не найдено / No matches".into());
-        }
-    });
+    bind_terminal_search(&ui, &app);
     bind!(on_file_action, |state, window, key, path| {
         state.file_action(&window, &key, &path);
     });
@@ -2790,6 +2840,16 @@ pub fn run(
             state.copy(&window);
         }
     });
+    {
+        let weak = ui.as_weak();
+        ui.on_terminal_link_at(move |row, col| {
+            weak.upgrade()
+                .map_or_else(Default::default, |ui| terminal::link_at(&ui, row, col))
+        });
+    }
+    bind!(on_terminal_open_link, |state, _window, link| {
+        state.services.open_terminal_link(link.as_str());
+    });
     bind!(on_terminal_context, |state, window| {
         if state.settings.boolean("rightClickPaste") {
             if state
@@ -2912,8 +2972,216 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(debug_assertions)]
+    use i_slint_backend_testing::ElementHandle;
     use slint::Model;
+    #[cfg(debug_assertions)]
+    use slint::platform::{PointerEventButton, WindowEvent};
     use std::time::Instant;
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn quick_connect_selection_follows_mouse_and_keyboard() {
+        use slint::platform::Key;
+
+        let (ui, _app, _dir) = setup();
+        ui.set_palette_servers(ModelRc::new(VecModel::from(vec![
+            ServerRow {
+                id: "first".into(),
+                name: "First test server".into(),
+                ..Default::default()
+            },
+            ServerRow {
+                id: "second".into(),
+                name: "Second test server".into(),
+                ..Default::default()
+            },
+        ])));
+        let selected = Rc::new(RefCell::new(slint::SharedString::default()));
+        let capture = Rc::clone(&selected);
+        ui.on_connect_server(move |id| *capture.borrow_mut() = id);
+        let capture = Rc::clone(&selected);
+        ui.on_quick_connect(move |address| *capture.borrow_mut() = address);
+        ui.invoke_show_quick_connect();
+
+        let center = |label| {
+            let item = ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .unwrap();
+            let position = item.absolute_position();
+            let size = item.size();
+            slint::LogicalPosition::new(
+                position.x + size.width / 2.0,
+                position.y + size.height / 2.0,
+            )
+        };
+        let window = ui.window();
+        let key = |key: Key| {
+            window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        };
+        let second = center("Second test server");
+        window.dispatch_event(WindowEvent::PointerMoved { position: second });
+        key(Key::Return);
+        assert_eq!(*selected.borrow(), "second");
+        key(Key::UpArrow);
+        key(Key::Return);
+        assert_eq!(*selected.borrow(), "first");
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: second,
+            button: PointerEventButton::Left,
+        });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: second,
+            button: PointerEventButton::Left,
+        });
+        assert_eq!(*selected.borrow(), "second");
+
+        let input = ElementHandle::find_by_accessible_label(&ui, "user@host:port или имя сервера")
+            .next()
+            .unwrap();
+        input.set_accessible_value("test.example");
+        key(Key::DownArrow);
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: center("Подключиться к test.example"),
+        });
+        key(Key::Return);
+        assert_eq!(*selected.borrow(), "test.example");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn terminal_search_opens_from_keyboard_and_updates_while_typing() {
+        use slint::platform::Key;
+
+        let (ui, mut app, _dir) = setup();
+        let terminal = Arc::new(Mutex::new(Terminal::new(6, 40)));
+        terminal
+            .lock()
+            .unwrap()
+            .process(b"Alpha\r\nalpha\r\nAlphabet");
+        app.tabs.push(Tab {
+            token: 1,
+            id: 0,
+            title: "Search test".into(),
+            address: String::new(),
+            local: true,
+            server_id: None,
+            status: SessionStatus::Connected,
+            message: String::new(),
+            terminal: Arc::clone(&terminal),
+            prompts: VecDeque::new(),
+            saved_target: serde_json::Value::Null,
+            pending: None,
+        });
+        app.active = Some(0);
+        ui.set_active_tab(0);
+        let app = Rc::new(RefCell::new(app));
+        bind_terminal_search(&ui, &app);
+        ui.invoke_focus_terminal();
+
+        let window = ui.window();
+        let press = |text| window.dispatch_event(WindowEvent::KeyPressed { text });
+        let release = |text| window.dispatch_event(WindowEvent::KeyReleased { text });
+        press(Key::Control.into());
+        press(Key::Shift.into());
+        press("F".into());
+        release("F".into());
+        release(Key::Shift.into());
+        release(Key::Control.into());
+        assert!(ui.get_find_open());
+
+        let input = ElementHandle::find_by_element_id(&ui, "AppWindow::find-input")
+            .next()
+            .unwrap();
+        input.set_accessible_value("alpha");
+        assert_eq!(ui.get_find_status().count, 3);
+        assert_eq!(ui.get_find_status().index, 3);
+        press(Key::Return.into());
+        release(Key::Return.into());
+        assert_eq!(ui.get_find_status().index, 2);
+        press(Key::Shift.into());
+        press(Key::F3.into());
+        release(Key::F3.into());
+        release(Key::Shift.into());
+        assert_eq!(ui.get_find_status().index, 3);
+
+        press(Key::Escape.into());
+        release(Key::Escape.into());
+        assert!(!ui.get_find_open());
+        assert!(terminal.lock().unwrap().selected().is_empty());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn long_agent_prompt_keeps_confirmation_clickable() {
+        let (ui, _app, _dir) = setup();
+        ui.window().set_size(slint::LogicalSize::new(780.0, 480.0));
+        ui.set_prompt_title("Agent confirmation".into());
+        ui.set_prompt_accept_label("Confirm test".into());
+        ui.set_prompt_detail(
+            format!("{}\n{}", "Preview line\n".repeat(150), "x".repeat(500)).into(),
+        );
+        ui.set_prompt_visible(true);
+
+        let accepted = Rc::new(std::cell::Cell::new(false));
+        let clicked = Rc::clone(&accepted);
+        ui.on_answer_prompt(move |value| clicked.set(value));
+        let button = ElementHandle::find_by_accessible_label(&ui, "Confirm test")
+            .next()
+            .unwrap();
+        let top_left = button.absolute_position();
+        let size = button.size();
+        assert!(top_left.y >= 0.0 && top_left.y + size.height <= 480.0);
+        let position = slint::LogicalPosition::new(
+            top_left.x + size.width / 2.0,
+            top_left.y + size.height / 2.0,
+        );
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+        assert!(accepted.get());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn long_agent_history_keeps_settings_within_the_viewport_width() {
+        let (ui, _app, _dir) = setup();
+        ui.window().set_size(slint::LogicalSize::new(780.0, 740.0));
+        ui.set_overlay("settings".into());
+        ui.set_settings_agents_enabled(true);
+        ui.set_settings_section("agents".into());
+        ui.set_agents_activity("Short entry".into());
+
+        let history = ElementHandle::find_by_element_id(&ui, "SettingsDialog::activity-log")
+            .next()
+            .unwrap();
+        let viewport = ElementHandle::find_by_element_id(&ui, "SettingsDialog::scroll")
+            .next()
+            .unwrap();
+        let expected = history.absolute_position().x;
+        let short_height = history.size().height;
+        ui.set_agents_activity(
+            format!("{}\n{}", "Activity entry\n".repeat(200), "x".repeat(2000)).into(),
+        );
+        assert!(history.size().height > short_height);
+        assert!(
+            history.absolute_position().x + history.size().width
+                <= viewport.absolute_position().x + viewport.size().width
+        );
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(400.0, 260.0),
+            delta_x: -250.0,
+            delta_y: 0.0,
+        });
+        assert!((history.absolute_position().x - expected).abs() < 1.0);
+    }
 
     #[test]
     fn restored_ssh_tabs_are_dormant_and_keep_the_original_server_target() {
@@ -3045,12 +3313,43 @@ mod tests {
         ui.set_files_open(true);
         ui.set_files_path("/home".into());
         ui.set_file_entries(ModelRc::new(VecModel::from(vec![
-            crate::FileRow { path: "/home/docs".into(), folder: true, ..Default::default() },
-            crate::FileRow { path: "/home/readme".into(), ..Default::default() },
+            crate::FileRow {
+                path: "/home/docs".into(),
+                folder: true,
+                ..Default::default()
+            },
+            crate::FileRow {
+                path: "/home/readme".into(),
+                ..Default::default()
+            },
         ])));
         assert_eq!(ui.invoke_file_drop_target(950., 145.), "/home/docs");
         assert_eq!(ui.invoke_file_drop_target(950., 172.), "/home");
         assert_eq!(ui.invoke_file_drop_target(450., 145.), "");
+        assert_eq!(ui.invoke_file_drop_target(1155., 145.), "");
+        #[cfg(debug_assertions)]
+        {
+            let terminal = ElementHandle::find_by_element_id(&ui, "AppWindow::surface")
+                .next()
+                .unwrap();
+            let drawer = ElementHandle::find_by_element_id(&ui, "AppWindow::files-drawer")
+                .next()
+                .unwrap();
+            for show_status in [false, true] {
+                ui.set_show_status(show_status);
+                assert_eq!(drawer.absolute_position().y, terminal.absolute_position().y);
+                assert_eq!(drawer.size().height, terminal.size().height);
+                assert_eq!(
+                    drawer.absolute_position().x
+                        - terminal.absolute_position().x
+                        - terminal.size().width,
+                    6.0,
+                );
+                let bottom = drawer.absolute_position().y + drawer.size().height;
+                assert_eq!(ui.invoke_file_drop_target(950., bottom - 1.), "/home");
+                assert_eq!(ui.invoke_file_drop_target(950., bottom), "");
+            }
+        }
         ui.set_files_loading(true);
         assert_eq!(ui.invoke_file_drop_target(950., 145.), "");
     }
@@ -3114,7 +3413,11 @@ mod tests {
             &serde_json::json!({"agentsEnabled":false}),
         );
         let app = App {
-            tunnel: secure_tunnel::Tunnel::new(Arc::clone(&core), Arc::clone(&agents.controller), false),
+            tunnel: secure_tunnel::Tunnel::new(
+                Arc::clone(&core),
+                Arc::clone(&agents.controller),
+                false,
+            ),
             agents,
             files: crate::files::Files::new(&core),
             metrics: crate::metrics::Monitor::default(),
@@ -3187,6 +3490,13 @@ mod tests {
         }
         assert_eq!(ui.get_tabs().row_count(), 1);
         assert!(ui.get_cells().row_count() > 0);
+        {
+            let mut terminal = app.active().unwrap().terminal.lock().unwrap();
+            terminal.find("37035", true, true, false, 0);
+            assert_eq!(terminal.find_status().count, 1);
+            assert_eq!(terminal.selected(), "37035");
+            terminal.end_find();
+        }
         ui.window().set_size(slint::LogicalSize::new(1000.0, 600.0));
         app.tick(&ui);
         let screen_size = app

@@ -77,6 +77,8 @@ export component Input inherits Rectangle {
     in property <InputType> input-type: InputType.text;
     callback edited(string);
     callback accepted(string);
+    out property <bool> focused: edit.has-focus;
+    public function select-all() { edit.select-all(); }
     height: 32px;
     border-radius: 7px; border-width: root.bare ? 0px : 1px;
     border-color: edit.has-focus ? (root.search ? Theme.border : Theme.text-3) : root.search ? transparent : Theme.border;
@@ -130,11 +132,15 @@ export component NavLink inherits Rectangle {
     in property <string> icon;
     in property <bool> selected;
     callback clicked();
+    callback pointer-moved();
     height: 30px; border-radius: 7px;
     background: root.selected ? Theme.active : area.has-hover ? Theme.hover : transparent;
     accessible-role: button; accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
     Icon { x: 10px; y: 7.5px; width: 15px; height: 15px; name: root.icon; colorize: Theme.text-2; }
     Text { x: 35px; width: parent.width - 43px; height: parent.height; text: root.text; color: Theme.text; font-size: 13px; vertical-alignment: center; }
-    area := TouchArea { clicked => { root.clicked(); } }
+    area := TouchArea {
+        pointer-event(event) => { if event.kind == PointerEventKind.move { root.pointer-moved(); } }
+        clicked => { root.clicked(); }
+    }
 }

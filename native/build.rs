@@ -197,9 +197,10 @@ fn main() {
     }
     rust.push_str("];\n");
     fs::write(out.join("terminal_palettes.rs"), rust).unwrap();
-    slint_build::compile_with_config(
-        "ui/app.slint",
-        slint_build::CompilerConfiguration::new().with_include_paths(vec![out]),
-    )
-    .expect("cannot compile the native UI");
+    let mut config = slint_build::CompilerConfiguration::new().with_include_paths(vec![out]);
+    // The layout tests use Slint's element inspection API.
+    if std::env::var("PROFILE").as_deref() == Ok("debug") {
+        config = config.with_debug_info(true);
+    }
+    slint_build::compile_with_config("ui/app.slint", config).expect("cannot compile the native UI");
 }

@@ -2,7 +2,6 @@
 
 mod agents;
 mod agents_ui;
-mod secure_tunnel;
 mod app;
 mod colors;
 #[cfg(windows)]
@@ -18,6 +17,7 @@ mod keyboard;
 mod logger;
 mod metrics;
 mod prompts;
+mod secure_tunnel;
 mod server_editor;
 mod services;
 mod settings;

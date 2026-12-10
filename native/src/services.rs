@@ -6,6 +6,16 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+pub const MAX_TERMINAL_LINK_BYTES: usize = 8192;
+
+pub fn terminal_web_url(text: &str) -> Option<url::Url> {
+    if text.len() > MAX_TERMINAL_LINK_BYTES {
+        return None;
+    }
+    let url = url::Url::parse(text).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.has_host()).then_some(url)
+}
+
 pub enum ServiceEvent {
     Fonts(Vec<String>),
     Metadata {
@@ -175,6 +185,15 @@ impl Services {
     pub fn url(&self, url: &'static str) {
         self.job(move || {
             open::that(url)?;
+            Ok(None)
+        });
+    }
+    pub fn open_terminal_link(&self, text: &str) {
+        let Some(url) = terminal_web_url(text) else {
+            return;
+        };
+        self.job(move || {
+            open::that(url.as_str()).map_err(nexssh_core::i18n::open_link_failed)?;
             Ok(None)
         });
     }

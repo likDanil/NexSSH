@@ -185,7 +185,11 @@ export component SettingsDialog inherits Rectangle {
         scroll:=ScrollView {
             vertical-scrollbar-policy:ScrollBarPolicy.always-off;horizontal-scrollbar-policy:ScrollBarPolicy.always-off;
             x:20px;y:96px;width:parent.width - 30px; height: parent.height - 114px;
+            content-width: self.visible-width;
+            content-height: content.preferred-height;
             content:=VerticalLayout {
+                width: scroll.visible-width;
+                height: self.preferred-height;
                 spacing:0px;padding-top:4px;padding-bottom:0px;padding-right:10px;
                 if root.section == "general": VerticalLayout {
                     for setting[index] in root.rows: VerticalLayout { if setting.key == "language": Field { entry <=> setting;presets:root.color-presets;saved:root.saved-colors;patch(key,value) => { root.patch(key,value); } } }
@@ -287,7 +291,7 @@ export component SettingsDialog inherits Rectangle {
                             Text {x:0px;y:13px;text:I18n.tr("agents.activity");color:Theme.text-2;font-size:11.5px;}
                             if root.activity!="": Action {x:parent.width - self.width;y:8px;text:I18n.tr("agents.clear");ghost:true;clicked=>{root.action("agents-clear","");}}
                         }
-                        Text {text:root.activity=="" ? I18n.tr("agents.activityEmpty"):root.activity;color:Theme.text-2;font-size:11.5px;wrap:word-wrap;}
+                        activity-log := Text {text:root.activity=="" ? I18n.tr("agents.activityEmpty"):root.activity;color:Theme.text-2;font-size:11.5px;wrap:char-wrap;min-width:0px;}
                     }
                 }
                 if root.section=="backup": VerticalLayout {spacing:0px;

@@ -1,9 +1,13 @@
 //! Native terminal state. Session threads parse output; the UI samples dirty frames.
-use std::num::NonZeroU16;
+use std::{num::NonZeroU16, sync::LazyLock};
 
-use slint::{Color, Model, ModelRc, VecModel};
+use regex::Regex;
+use slint::{Color, Model, ModelExt, ModelRc, SharedString, VecModel};
 
 use crate::TerminalCell;
+use crate::services::{MAX_TERMINAL_LINK_BYTES, terminal_web_url};
+
+mod search;
 
 include!(concat!(env!("OUT_DIR"), "/terminal_palettes.rs"));
 
@@ -37,10 +41,122 @@ pub fn present(ui: &crate::AppWindow, cells: Vec<TerminalCell>) {
     }
 }
 
+pub fn link_at(ui: &crate::AppWindow, row: i32, col: i32) -> SharedString {
+    // Hit-test the displayed frame, even when a session has already parsed more output.
+    let cells = ui.get_cells();
+    cells.model_tracker().track_row_count_changes();
+    let mut start = 0;
+    let mut end = cells.row_count();
+    while start < end {
+        let middle = start + (end - start) / 2;
+        let Some(cell) = cells.row_data_tracked(middle) else {
+            break;
+        };
+        if (row, col) < (cell.row, cell.col) {
+            end = middle;
+        } else if (row, col) >= (cell.row, cell.col + cell.span) {
+            start = middle + 1;
+        } else {
+            return cell.link;
+        }
+    }
+    SharedString::default()
+}
+
+fn web_links(screen: &vt100::Screen) -> Vec<Vec<SharedString>> {
+    static WEB_ADDRESS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)https?://[^\s\p{Cc}"'<>\\`]+"#).unwrap());
+
+    let (rows, cols) = screen.size();
+    let mut links = vec![Vec::new(); usize::from(rows.get())];
+    let mut text = String::new();
+    let mut row_offsets = Vec::new();
+    for (row, line) in (0..rows.get()).zip(screen.rows(0, cols.get())) {
+        row_offsets.push((row, text.len()));
+        text.push_str(&line);
+        if screen.row_wrapped(row) && row + 1 < rows.get() {
+            continue;
+        }
+
+        for candidate in WEB_ADDRESS.find_iter(&text) {
+            if candidate.len() > MAX_TERMINAL_LINK_BYTES
+                || screen.row_wrapped(row) && candidate.end() == text.len()
+            {
+                continue;
+            }
+            let mut address = candidate
+                .as_str()
+                .trim_end_matches(['.', ',', ':', ';', '!', '?']);
+            for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
+                if address.ends_with(close) {
+                    let excess = address
+                        .matches(close)
+                        .count()
+                        .saturating_sub(address.matches(open).count());
+                    let suffix = address.len() - address.trim_end_matches(close).len();
+                    address = &address[..address.len() - excess.min(suffix)];
+                }
+            }
+            if terminal_web_url(address).is_none() {
+                continue;
+            }
+            let end = candidate.start() + address.len();
+            let link = SharedString::from(address);
+            for (index, &(row, start)) in row_offsets.iter().enumerate() {
+                let row_end = row_offsets.get(index + 1).map_or(text.len(), |&(_, at)| at);
+                if row_end <= candidate.start() || start >= end {
+                    continue;
+                }
+                let row_links = &mut links[usize::from(row)];
+                row_links.resize(usize::from(cols.get()), SharedString::default());
+                let mut offset = start;
+                for col in 0..cols.get() {
+                    let Some(cell) = screen.cell(row, col) else {
+                        break;
+                    };
+                    if cell.is_wide_continuation() {
+                        continue;
+                    }
+                    let next = offset + cell.contents().len().max(1);
+                    if offset < end && next > candidate.start() {
+                        row_links[usize::from(col)] = link.clone();
+                    }
+                    offset = next;
+                    if offset >= end || offset >= row_end {
+                        break;
+                    }
+                }
+            }
+        }
+        text.clear();
+        row_offsets.clear();
+    }
+    links
+}
+
 #[derive(Default)]
 pub struct Replies(Vec<u8>);
 
 impl vt100::Callbacks for Replies {
+    fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
+        let [b"8", _, target @ ..] = params else {
+            return;
+        };
+        if target.is_empty() {
+            return;
+        }
+        // vte splits OSC arguments at semicolons and may truncate after its 16th argument.
+        // Reject that case and reconstruct the URI for sequences within the parser's limit.
+        let length = target.iter().map(|part| part.len()).sum::<usize>() + target.len() - 1;
+        let url = if params.len() < 16 && length <= MAX_TERMINAL_LINK_BYTES {
+            let bytes = target.join(&b';');
+            std::str::from_utf8(&bytes).ok().and_then(terminal_web_url)
+        } else {
+            None
+        };
+        screen.set_hyperlink(url.map(Into::into));
+    }
+
     fn unhandled_csi(
         &mut self,
         screen: &mut vt100::Screen,
@@ -77,8 +193,7 @@ pub struct Terminal {
     selection: Option<((u16, u16), (u16, u16))>,
     pub highlighting: bool,
     pub highlight_colors: [Color; 6],
-    find_query: String,
-    find_position: Option<(usize, u16)>,
+    search: search::Search,
 }
 
 impl Terminal {
@@ -100,8 +215,7 @@ impl Terminal {
             selection: None,
             highlighting: false,
             highlight_colors: [Color::default(); 6],
-            find_query: String::new(),
-            find_position: None,
+            search: search::Search::default(),
         }
     }
 
@@ -116,6 +230,7 @@ impl Terminal {
     pub fn process(&mut self, bytes: &[u8]) {
         self.selection = None;
         self.parser.process(bytes);
+        self.search.invalidate();
         self.dirty = true;
     }
 
@@ -124,6 +239,7 @@ impl Terminal {
             return false;
         }
         self.parser.set_size(nonzero(rows), nonzero(cols));
+        self.search.invalidate();
         self.selection = None;
         self.dirty = true;
         true
@@ -181,11 +297,25 @@ impl Terminal {
         self.dirty = true;
     }
     pub fn selected(&self) -> String {
-        let Some((a, b)) = self.selection else {
+        let screen = self.parser.screen();
+        if let Some((a, b)) = self.selection {
+            let (a, b) = if a <= b { (a, b) } else { (b, a) };
+            return screen.contents_between(a.0, a.1, b.0, b.1);
+        }
+        let Some(hit) = self.search.visible_active() else {
             return String::new();
         };
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
-        self.parser.screen().contents_between(a.0, a.1, b.0, b.1)
+        let first = screen.scrollback_len() - screen.scrollback();
+        let end = first + usize::from(screen.size().0.get());
+        if hit.start.0 < first || hit.end.0 >= end {
+            return String::new();
+        }
+        screen.contents_between(
+            (hit.start.0 - first) as u16,
+            hit.start.1,
+            (hit.end.0 - first) as u16,
+            hit.end.1,
+        )
     }
     pub fn history(&mut self, limit: usize) -> String {
         let screen = self.parser.screen_mut();
@@ -214,88 +344,49 @@ impl Terminal {
         screen.set_scrollback(original);
         text.trim_end_matches('\n').into()
     }
-    pub fn find(&mut self, query: &str, previous: bool) -> bool {
-        if query.is_empty() {
-            return false;
+    pub fn find(
+        &mut self,
+        query: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+        regex: bool,
+        direction: i32,
+    ) {
+        if direction == 0 {
+            self.search
+                .set_query(query, case_sensitive, whole_word, regex);
         }
-        if self.find_query != query {
-            self.find_position = None;
-            self.find_query = query.into();
-        }
-        let query = query.to_lowercase();
         let screen = self.parser.screen_mut();
-        let old = screen.scrollback();
-        let (rows, cols) = screen.size();
-        let history = screen.scrollback_len();
-        let total = history + rows.get() as usize;
-        let mut start = 0usize;
-        let mut found = vec![];
-        while start < total {
-            screen.set_scrollback(history.saturating_sub(start));
-            let first = start.saturating_sub(history) as u16;
-            for row in first..rows.get() {
-                let mut text = String::new();
-                let mut mapping = vec![];
-                for col in 0..cols.get() {
-                    let Some(cell) = screen.cell(row, col) else {
-                        continue;
-                    };
-                    if cell.is_wide_continuation() {
-                        continue;
-                    }
-                    let chars = if cell.contents().is_empty() {
-                        " ".to_owned()
-                    } else {
-                        cell.contents().to_lowercase()
-                    };
-                    mapping.extend(std::iter::repeat_n(
-                        (col, col + if cell.is_wide() { 2 } else { 1 }),
-                        chars.len(),
-                    ));
-                    text.push_str(&chars);
-                }
-                for (at, _) in text.match_indices(&query) {
-                    found.push((start, mapping[at].0, mapping[at + query.len() - 1].1));
-                }
-                start += 1;
-                if start >= total {
-                    break;
-                }
+        self.search.scan(screen, direction);
+        if let Some(hit) = self.search.active {
+            let history = screen.scrollback_len();
+            let first = history - screen.scrollback();
+            let rows = usize::from(screen.size().0.get());
+            if hit.start.0 < first || hit.end.0 >= first + rows {
+                let margin = rows.saturating_sub(hit.end.0 - hit.start.0 + 1) / 2;
+                screen.set_scrollback(history.saturating_sub(hit.start.0.saturating_sub(margin)));
             }
         }
-        let selected = if let Some(position) = self.find_position {
-            if previous {
-                found
-                    .iter()
-                    .rev()
-                    .find(|(row, col, _)| (*row, *col) < position)
-                    .or_else(|| found.last())
-            } else {
-                found
-                    .iter()
-                    .find(|(row, col, _)| (*row, *col) > position)
-                    .or_else(|| found.first())
-            }
-        } else {
-            found.last()
-        };
-        let Some(&(absolute, col, end)) = selected else {
-            screen.set_scrollback(old);
-            return false;
-        };
-        let offset = history.saturating_sub(absolute);
-        screen.set_scrollback(offset);
-        let row = absolute.saturating_sub(history - offset) as u16;
-        self.selection = Some(((row, col), (row, end)));
-        self.find_position = Some((absolute, col));
+        self.selection = None;
         self.dirty = true;
-        true
+    }
+
+    pub fn find_status(&mut self) -> crate::FindStatus {
+        self.dirty |= self.search.refresh(self.parser.screen());
+        self.search.status.clone()
+    }
+
+    pub fn end_find(&mut self) {
+        self.search = search::Search::default();
+        self.dirty = true;
     }
 
     pub fn frame(&mut self) -> Vec<TerminalCell> {
         self.dirty = false;
         let screen = self.parser.screen();
         let (rows, cols) = screen.size();
+        let first = screen.scrollback_len() - screen.scrollback();
+        let links = web_links(screen);
         let mut cells: Vec<TerminalCell> = Vec::new();
         let palette = PALETTES[self.theme];
         let background = rgb(palette[0]);
@@ -365,6 +456,15 @@ impl Terminal {
                 if let Some(kind) = highlights[col as usize] {
                     fg = self.highlight_colors[kind];
                 }
+                if let Some(active) = self.search.highlight((first + usize::from(row), col)) {
+                    bg = rgb(match (self.theme == 0, active) {
+                        (true, false) => 0xf6e2a6,
+                        (true, true) => 0xf0b43c,
+                        (false, false) => 0x665322,
+                        (false, true) => 0xab720e,
+                    });
+                    fg = rgb(if self.theme == 0 { 0x1b1b1b } else { 0xffffff });
+                }
                 if let Some((a, b)) = self.selection {
                     let (a, b) = if a <= b { (a, b) } else { (b, a) };
                     if (row, col) >= a && (row, col) < b {
@@ -390,7 +490,13 @@ impl Terminal {
                 } else {
                     cell.contents()
                 };
-                if text == " " && bg == background && !cell.underline() {
+                let link = cell.hyperlink().unwrap_or_else(|| {
+                    links[usize::from(row)]
+                        .get(usize::from(col))
+                        .map_or("", SharedString::as_str)
+                });
+                let underline = cell.underline() || !link.is_empty();
+                if text == " " && bg == background && !underline {
                     continue;
                 }
                 let span = if cell.is_wide() { 2 } else { 1 };
@@ -403,7 +509,8 @@ impl Terminal {
                     && last.foreground == fg
                     && last.background == bg
                     && last.bold == cell.bold()
-                    && last.underline == cell.underline()
+                    && last.underline == underline
+                    && last.link.as_str() == link
                 {
                     last.text.push_str(text);
                     last.span += span;
@@ -417,7 +524,8 @@ impl Terminal {
                     foreground: fg,
                     background: bg,
                     bold: cell.bold(),
-                    underline: cell.underline(),
+                    underline,
+                    link: link.into(),
                     ascii: text.is_ascii(),
                 });
             }
@@ -569,22 +677,224 @@ mod tests {
     }
 
     #[test]
+    fn terminal_links_follow_wrapped_cells_and_exclude_surrounding_punctuation() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = crate::AppWindow::new().unwrap();
+        let mut terminal = Terminal::new(6, 16);
+        terminal.process("界 (https://example.test/путь).\r\nhttps://\r\n".as_bytes());
+        present(&ui, terminal.frame());
+
+        assert!(link_at(&ui, 0, 3).is_empty());
+        assert_eq!(link_at(&ui, 0, 4), "https://example.test/путь");
+        assert_eq!(link_at(&ui, 1, 0), "https://example.test/путь");
+        assert!(link_at(&ui, 1, 13).is_empty());
+        assert!(link_at(&ui, 2, 0).is_empty());
+    }
+
+    #[test]
+    fn osc8_targets_follow_cells_into_scrollback() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = crate::AppWindow::new().unwrap();
+        let mut terminal = Terminal::new(3, 10);
+        terminal.process(b"\x1b]8;id=guide;https://example.test/a;b\x1b");
+        terminal.process("\\界 documentation\x1b]8;;\x07\r\nplain\r\nlive".as_bytes());
+        terminal.resize(3, 12);
+        terminal.scroll(1);
+        present(&ui, terminal.frame());
+
+        assert_eq!(link_at(&ui, 0, 0), "https://example.test/a;b");
+        assert_eq!(link_at(&ui, 0, 1), "https://example.test/a;b");
+        assert_eq!(link_at(&ui, 1, 0), "https://example.test/a;b");
+        assert!(link_at(&ui, 2, 0).is_empty());
+    }
+
+    #[test]
+    fn osc8_targets_clear_on_overwrite_erase_and_unsupported_links() {
+        let mut terminal = Terminal::new(3, 40);
+        terminal.process(b"\x1b]8;;https://example.test\x07AB\x1b[0mC\x1b]8;;\x07");
+        terminal.process(b"\rX\x1b[2G\x1b[X");
+        let screen = terminal.parser.screen();
+        assert_eq!(screen.cell(0, 0).unwrap().hyperlink(), None);
+        assert_eq!(screen.cell(0, 1).unwrap().hyperlink(), None);
+        assert_eq!(
+            screen.cell(0, 2).unwrap().hyperlink(),
+            Some("https://example.test/")
+        );
+
+        for invalid in ["file:///tmp/test", "javascript:alert(1)", "https://"] {
+            let bytes = format!("\r\x1b]8;;https://example.test\x07A\x1b]8;;{invalid}\x07B");
+            terminal.process(bytes.as_bytes());
+            let screen = terminal.parser.screen();
+            assert_eq!(
+                screen.cell(0, 0).unwrap().hyperlink(),
+                Some("https://example.test/")
+            );
+            assert_eq!(screen.cell(0, 1).unwrap().hyperlink(), None);
+        }
+
+        terminal.process(b"\x1bcD");
+        assert_eq!(
+            terminal.parser.screen().cell(0, 0).unwrap().hyperlink(),
+            None
+        );
+    }
+
+    #[test]
+    fn terminal_links_open_only_on_a_modified_click() {
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        use slint::{ComponentHandle, LogicalPosition, LogicalSize};
+        use std::{cell::RefCell, rc::Rc};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = crate::AppWindow::new().unwrap();
+        ui.set_sidebar_hidden(true);
+        ui.set_active_tab(0);
+        ui.set_active_state(2);
+        ui.window().set_size(LogicalSize::new(800.0, 600.0));
+        ui.show().unwrap();
+        let mut terminal = Terminal::new(6, 40);
+        terminal.process(b"https://example.test/");
+        present(&ui, terminal.frame());
+
+        let weak = ui.as_weak();
+        ui.on_terminal_link_at(move |row, col| link_at(&weak.unwrap(), row, col));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let recorded = Rc::clone(&opened);
+        ui.on_terminal_open_link(move |link| recorded.borrow_mut().push(link));
+
+        let window = ui.window();
+        let position = LogicalPosition::new(24.0, 54.0);
+        let button = PointerEventButton::Left;
+        let press = || window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        let release = || window.dispatch_event(WindowEvent::PointerReleased { position, button });
+
+        press();
+        release();
+        assert!(opened.borrow().is_empty());
+
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        press();
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(35.0, 54.0),
+        });
+        release();
+        assert!(opened.borrow().is_empty());
+
+        press();
+        release();
+        assert_eq!(opened.borrow().as_slice(), &["https://example.test/"]);
+
+        terminal.process(
+            b"\r\x1b]8;;https://target.test/guide\x1b\\https://label.test/\x1b]8;;\x1b\\\x1b[K",
+        );
+        present(&ui, terminal.frame());
+        press();
+        release();
+        assert_eq!(
+            opened.borrow().as_slice(),
+            &["https://example.test/", "https://target.test/guide"],
+        );
+    }
+
+    #[test]
     fn selection_handles_wide_characters_and_search_reaches_history() {
         let mut terminal = Terminal::with_scrollback(2, 20, 1000);
         terminal.process("Я界 abc\r\nsecond\r\nthird\r\nfourth".as_bytes());
         let live = terminal.parser.screen().contents();
-        assert!(terminal.find("Я界", false));
+        terminal.find("Я界", false, false, false, 0);
+        assert_eq!(terminal.find_status().count, 1);
         assert_eq!(terminal.selected(), "Я界");
         assert!(terminal.parser.screen().scrollback() > 0);
-        assert!(terminal.find("third", false));
+        terminal.find("third", false, false, false, 0);
+        assert_eq!(terminal.find_status().count, 1);
         assert_eq!(terminal.selected(), "third");
         let offset = terminal.parser.screen().scrollback();
         assert_eq!(terminal.history(4), "Я界 abc\nsecond\nthird\nfourth");
         assert_eq!(terminal.parser.screen().scrollback(), offset);
         terminal.follow_output();
         assert_eq!(terminal.parser.screen().contents(), live);
-        assert!(!terminal.find("missing", false));
+        terminal.find("missing", false, false, false, 0);
+        assert_eq!(terminal.find_status().count, 0);
         assert_eq!(terminal.parser.screen().scrollback(), 0);
+    }
+
+    #[test]
+    fn terminal_search_handles_modes_and_wraps_navigation() {
+        let mut terminal = Terminal::new(4, 36);
+        terminal.process("Кот котик КОТ\r\nкот [a] a".as_bytes());
+        terminal.find("кот", false, true, false, 0);
+        assert_eq!(terminal.find_status().count, 3);
+        assert_eq!(terminal.find_status().index, 3);
+        terminal.find("кот", false, true, false, -1);
+        assert_eq!(terminal.selected(), "КОТ");
+        terminal.find("кот", false, true, false, -1);
+        assert_eq!(terminal.selected(), "Кот");
+        terminal.find("кот", false, true, false, -1);
+        assert_eq!(terminal.selected(), "кот");
+        terminal.find("кот", false, true, false, 1);
+        assert_eq!(terminal.selected(), "Кот");
+
+        terminal.find("кот", true, false, false, 0);
+        assert_eq!(terminal.find_status().count, 2);
+        terminal.find("[a]", true, false, false, 0);
+        assert_eq!(terminal.selected(), "[a]");
+        terminal.find("[a]", true, false, true, 0);
+        assert_eq!(terminal.find_status().count, 2);
+        terminal.find("(", false, false, true, 0);
+        assert!(terminal.find_status().invalid);
+        assert!(terminal.selected().is_empty());
+        terminal.find("", false, false, false, 0);
+        assert!(!terminal.find_status().invalid);
+        assert_eq!(terminal.find_status().count, 0);
+    }
+
+    #[test]
+    fn terminal_search_spans_soft_wraps_and_refreshes_new_output() {
+        let mut terminal = Terminal::new(4, 8);
+        terminal.process("界 https://one\r\nhttps:\r\n//two".as_bytes());
+        terminal.find("https://", false, false, false, 0);
+        assert_eq!(terminal.find_status().count, 1);
+        assert_eq!(terminal.selected(), "https://");
+        let cells = terminal.frame();
+        let accent = rgb(0xf0b43c);
+        assert!(
+            cells
+                .iter()
+                .any(|cell| cell.row == 0 && cell.background == accent)
+        );
+        assert!(
+            cells
+                .iter()
+                .any(|cell| cell.row == 1 && cell.background == accent)
+        );
+
+        terminal.process(b"\r\nhttps://three");
+        std::thread::sleep(std::time::Duration::from_millis(160));
+        assert_eq!(terminal.find_status().count, 2);
+        terminal.find("https://", false, false, false, 1);
+        assert_eq!(terminal.find_status().index, 2);
+        terminal.end_find();
+        assert!(terminal.selected().is_empty());
+        assert!(
+            !terminal
+                .frame()
+                .iter()
+                .any(|cell| cell.background == accent)
+        );
+    }
+
+    #[test]
+    fn terminal_search_counts_and_navigates_beyond_the_highlight_limit() {
+        let mut terminal = Terminal::with_scrollback(4, 12, 1500);
+        terminal.process("x\r\n".repeat(1100).as_bytes());
+        terminal.find("x", false, false, false, 0);
+        assert_eq!(terminal.find_status().count, 1100);
+        assert_eq!(terminal.find_status().index, 1100);
+        terminal.find("x", false, false, false, 1);
+        assert_eq!(terminal.find_status().index, 1);
+        assert_eq!(terminal.selected(), "x");
     }
 
     #[test]

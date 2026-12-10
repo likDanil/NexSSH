@@ -1,7 +1,7 @@
 [package]
 name = "nexssh-slint"
 description = "NexSSH 2.0 experimental native desktop client"
-version = "2.0.0-alpha.3"
+version = "2.0.0-alpha.4"
 edition.workspace = true
 rust-version = "1.95"
 license.workspace = true
@@ -11,7 +11,7 @@ repository.workspace = true
 [dependencies]
 nexssh-core.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync", "net", "io-util", "io-std", "macros"] }
-vt100 = "0.18.1"
+vt100 = { version = "0.18.1", path = "vendor/vt100" }
 arboard = { version = "3.7", default-features = false }
 serde_json.workspace = true
 serde.workspace = true

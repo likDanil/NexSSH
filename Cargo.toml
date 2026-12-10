@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["core", "desktop", "native", "dragout", "explorer", "explorer/command"]
+exclude = ["native/vendor/vt100"]
 
 [workspace.package]
 version = "1.5.1"

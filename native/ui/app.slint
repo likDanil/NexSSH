@@ -21,9 +21,10 @@ export struct ServerRow {
 export struct TabRow { title: string, status: string, state: int, local: bool }
 export struct TerminalCell {
     row: int, col: int, span: int, text: string,
-    foreground: color, background: color, bold: bool, underline: bool, ascii: bool,
+    foreground: color, background: color, bold: bool, underline: bool, ascii: bool, link: string,
 }
 export struct PromptField { label: string, secret: bool, value: string }
+export struct FindStatus { index: int, count: int, invalid: bool }
 
 export component Tray inherits SystemTrayIcon {
     icon: @image-url("../../ui/src/assets/logo.png"); tooltip: "NexSSH 2.0";
@@ -107,7 +108,8 @@ export component AppWindow inherits Window {
     in property <float> file-transfer-progress:-1;
     callback file-action(string,string);
     callback files-show-hidden(bool);
-    property <length> files-size:root.files-open && root.active-tab>=0 && !root.active-local ? root.files-width*1px:0px;
+    property <length> files-size: root.files-open && root.active-tab >= 0 && !root.active-local
+        ? root.files-width * 1px + root.workspace-gutter : 0px;
     in property <bool> ctrl-k-in-terminal;
     in property <string> cursor-style: "bar";
     in property <bool> cursor-blink;
@@ -151,9 +153,12 @@ export component AppWindow inherits Window {
     in-out property <[PromptField]> prompt-fields;
     in-out property <bool> remember-host;
     out property <int> terminal-cols: max(2, min(400, floor((root.width - root.sidebar-size - root.files-size - 36px) / root.cell-width)));
-    out property <int> terminal-rows: max(2, min(150, floor((root.height - 68px - root.status-height) / root.cell-height)));
+    out property <int> terminal-rows: max(2, min(150, floor((root.workspace-height - 22px) / root.cell-height)));
     property <length> sidebar-size: root.sidebar-hidden ? 0px : root.sidebar-width * 1px;
     property <length> status-height: root.show-status && root.active-tab >= 0 ? 26px : 0px;
+    property <length> workspace-gutter: 6px;
+    property <length> workspace-top: 40px;
+    property <length> workspace-height: max(0px, root.height - root.workspace-top - root.workspace-gutter - root.status-height);
     in property <string> resolved-font:"JetBrains Mono";
     in property <float> render-scale:1;
     // preferred-width is rounded up by Slint: averaging a long sample avoids
@@ -195,10 +200,40 @@ export component AppWindow inherits Window {
     callback copy-screen();
     callback paste();
     callback terminal-select(int,int,int);
+    pure callback terminal-link-at(int, int) -> string;
+    callback terminal-open-link(string);
     callback terminal-context();
-    callback terminal-find(string,bool);
-    property <bool> find-open;
+    callback terminal-find(string, bool, bool, bool, int);
+    callback terminal-find-seed() -> string;
+    callback terminal-find-close();
+    in property <bool> find-command-shift: true;
+    in property <FindStatus> find-status;
+    in-out property <bool> find-open;
     property <string> find-text;
+    property <bool> find-case;
+    property <bool> find-word;
+    property <bool> find-regex;
+    function find(direction: int) {
+        root.terminal-find(root.find-text, root.find-case, root.find-word, root.find-regex, direction);
+    }
+    function open-find() {
+        if root.active-tab < 0 { return; }
+        if !root.find-open {
+            root.find-open = true;
+            root.find-text = root.terminal-find-seed();
+            root.find-case = false;
+            root.find-word = false;
+            root.find-regex = false;
+            root.find(0);
+        }
+        find-input.focus();
+        find-input.select-all();
+    }
+    function close-find() {
+        root.find-open = false;
+        root.terminal-find-close();
+        root.focus-terminal();
+    }
     callback answer-prompt(bool);
     callback close-window();
     in property <bool> tray-available;
@@ -213,16 +248,17 @@ export component AppWindow inherits Window {
     }
     public function show-quick-connect() { root.palette-text = ""; root.palette-index = 0; root.palette-query(""); root.overlay = "quick"; }
     public function file-drop-target(x: float, y: float) -> string {
+        let panel-y = y * 1px - root.workspace-top;
         if root.files-size <= 0px || root.active-state != 2 || root.files-loading || root.files-error != ""
             || root.overlay != "" || root.prompt-visible || root.file-transfer-active
-            || x * 1px < root.width - root.files-size || x * 1px >= root.width
-            || y < 40 || y * 1px >= root.height - root.status-height {
+            || x * 1px < root.width - root.files-size || x * 1px >= root.width - root.workspace-gutter
+            || panel-y < 0px || panel-y >= root.workspace-height {
             return "";
         }
-        let edits-height = root.file-edits.length > 0 ? min((root.height - 40px - root.status-height) * 0.35, 30px + root.file-edits.length * 28px) : 0px;
+        let edits-height = root.file-edits.length > 0 ? min(root.workspace-height * 0.35, 30px + root.file-edits.length * 28px) : 0px;
         let transfer-height = root.file-transfer == "" ? 0px : 58px;
-        if y >= 140 && y * 1px < root.height - root.status-height - edits-height - transfer-height {
-            let row = floor((y * 1px - 140px - root.file-scroll-y) / 28px);
+        if panel-y >= 100px && panel-y < root.workspace-height - edits-height - transfer-height {
+            let row = floor((panel-y - 100px - root.file-scroll-y) / 28px);
             if row >= 0 && row < root.file-entries.length && root.file-entries[row].folder {
                 return root.file-entries[row].path;
             }
@@ -279,8 +315,21 @@ export component AppWindow inherits Window {
             if event.modifiers.control && event.text == "," { root.open-settings(); return accept; }
             if root.overlay=="" && event.modifiers.control && event.modifiers.shift && (event.text=="b" || event.text=="B" || event.text=="`" || event.text=="~") {root.terminal-key(event.text,true,event.modifiers.alt,true);return accept;}
             if event.modifiers.control && event.modifiers.shift && (event.text=="e" || event.text=="E") {root.file-action("toggle","");return accept;}
-            if event.modifiers.control && event.modifiers.shift && (event.text=="f" || event.text=="F") {root.find-open=true;return accept;}
-            if event.text==Key.Escape && root.find-open {root.find-open=false;keyboard.focus();return accept;}
+            if root.overlay == "" && event.modifiers.control && !event.modifiers.alt
+                && event.modifiers.shift == root.find-command-shift && (event.text == "f" || event.text == "F")
+                && root.active-tab >= 0 { root.open-find(); return accept; }
+            if root.find-open && root.overlay == "" {
+                if event.text == Key.Escape { root.close-find(); return accept; }
+                if event.text == Key.F3 || (find-input.focused && event.text == Key.Return) {
+                    if root.find-status.count > 0 { root.find(event.modifiers.shift ? 1 : -1); }
+                    return accept;
+                }
+                if find-input.focused && event.modifiers.alt && !event.modifiers.control {
+                    if event.text == "c" || event.text == "C" { root.find-case = !root.find-case; root.find(0); return accept; }
+                    if event.text == "w" || event.text == "W" { root.find-word = !root.find-word; root.find(0); return accept; }
+                    if event.text == "r" || event.text == "R" { root.find-regex = !root.find-regex; root.find(0); return accept; }
+                }
+            }
             reject
         }
         // Home needs a visible focus target too: the terminal is hidden there.
@@ -396,9 +445,9 @@ export component AppWindow inherits Window {
         }
 
         surface := Rectangle {
-            x: root.sidebar-size + 6px; y: 40px;
-            width: root.width - root.sidebar-size - root.files-size - 12px;
-            height: root.height - 46px - root.status-height;
+            x: root.sidebar-size + root.workspace-gutter; y: root.workspace-top;
+            width: root.width - root.sidebar-size - root.files-size - 2 * root.workspace-gutter;
+            height: root.workspace-height;
             border-radius: 10px; border-width: 1px; border-color: Theme.border;
             background: Theme.surface;
             clip: true;
@@ -409,16 +458,47 @@ export component AppWindow inherits Window {
                     enabled: !root.prompt-visible && root.overlay == "";
                     key-pressed(event) => { root.terminal-key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift); accept }
                 }
-                TouchArea {
-                    mouse-cursor: text;
+                terminal-pointer := TouchArea {
+                    property <string> pressed-link;
+                    property <bool> link-dragged;
+                    property <string> hovered-link: self.has-hover && !self.pressed && root.overlay == "" && !root.prompt-visible
+                        ? root.terminal-link-at(floor(self.mouse-y/root.cell-height), floor(self.mouse-x/root.cell-width)) : "";
+                    mouse-cursor: self.hovered-link == "" ? text : pointer;
                     pointer-event(event) => {
                         if event.button == PointerEventButton.left {
                             keyboard.focus();
-                            root.terminal-select(floor(self.mouse-y/root.cell-height),round(self.mouse-x/root.cell-width),event.kind == PointerEventKind.down ? 0 : 2);
+                            if event.kind == PointerEventKind.down {
+                                self.link-dragged = false;
+                                self.pressed-link = event.modifiers.control
+                                    ? root.terminal-link-at(floor(self.mouse-y/root.cell-height), floor(self.mouse-x/root.cell-width)) : "";
+                                if self.pressed-link == "" {
+                                    root.terminal-select(floor(self.mouse-y/root.cell-height), round(self.mouse-x/root.cell-width), 0);
+                                }
+                            }
+                            if event.kind == PointerEventKind.up {
+                                if self.pressed-link == "" {
+                                    root.terminal-select(floor(self.mouse-y/root.cell-height), round(self.mouse-x/root.cell-width), 2);
+                                } else if event.modifiers.control && !self.link-dragged
+                                    && self.mouse-x >= 0px && self.mouse-x < self.width && self.mouse-y >= 0px && self.mouse-y < self.height
+                                    && abs(self.mouse-x - self.pressed-x) < 4px && abs(self.mouse-y - self.pressed-y) < 4px
+                                    && self.pressed-link == root.terminal-link-at(floor(self.mouse-y/root.cell-height), floor(self.mouse-x/root.cell-width)) {
+                                    root.terminal-open-link(self.pressed-link);
+                                }
+                                self.pressed-link = "";
+                            }
                         }
+                        if event.kind == PointerEventKind.cancel { self.pressed-link = ""; }
                         if event.button == PointerEventButton.right && event.kind == PointerEventKind.up {root.terminal-context();}
                     }
-                    moved => {if self.pressed {root.terminal-select(floor(self.mouse-y/root.cell-height),round(self.mouse-x/root.cell-width),1);}}
+                    moved => {
+                        if self.pressed {
+                            if self.pressed-link == "" {
+                                root.terminal-select(floor(self.mouse-y/root.cell-height), round(self.mouse-x/root.cell-width), 1);
+                            } else if abs(self.mouse-x - self.pressed-x) >= 4px || abs(self.mouse-y - self.pressed-y) >= 4px {
+                                self.link-dragged = true;
+                            }
+                        }
+                    }
                     scroll-event(event) => {
                         if event.modifiers.control {root.font-size=min(28,max(9,root.font-size+(event.delta-y>0px ? 1 : -1)));}
                         else {root.scroll-terminal(event.delta-y > 0px ? 3 : -3);}
@@ -438,6 +518,22 @@ export component AppWindow inherits Window {
                     border-width: keyboard.has-focus ? 0px : 1px; border-color: Theme.text;
                     background: keyboard.has-focus ? Theme.text : transparent;
                     if root.cursor-style == "block" && keyboard.has-focus: Text {x:0px;y:0px;width:parent.width;height:parent.height;text:root.cursor-character;color:Theme.surface;font-family:root.resolved-font;font-size:root.font-size*1px;font-weight:400;horizontal-alignment:left;vertical-alignment:center;}
+                }
+                if terminal-pointer.hovered-link != "": Rectangle {
+                    width: min(parent.width, 520px, link-target.preferred-width + 16px);
+                    height: 24px;
+                    x: max(0px, min(terminal-pointer.mouse-x, parent.width - self.width));
+                    y: terminal-pointer.mouse-y + 18px + self.height <= parent.height
+                        ? terminal-pointer.mouse-y + 18px : max(0px, terminal-pointer.mouse-y - self.height - 4px);
+                    background: Theme.elevated;
+                    border-color: Theme.border;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    link-target := Text {
+                        x: 8px; width: parent.width - 16px; height: parent.height;
+                        text: terminal-pointer.hovered-link;
+                        color: Theme.text; font-size: 11.5px; vertical-alignment: center; overflow: elide;
+                    }
                 }
             }
             if root.active-tab < 0 && root.servers.length == 0: Rectangle {
@@ -507,18 +603,10 @@ export component AppWindow inherits Window {
                 border-radius: 12px; border-width: 1px; border-color: Theme.border; background: Theme.bg;
                 HorizontalLayout { padding: 5px; spacing: 10px; Text { text: root.status; color: Theme.text-2; overflow: elide; vertical-alignment: center; } Action { text: root.active-local ? I18n.tr("session.restart") : "Переподключить"; clicked => { root.reconnect(); keyboard.focus(); } } }
             }
-            if root.find-open && root.active-tab>=0: Rectangle {
-                x:parent.width - self.width - 12px;y:8px;width:340px;height:42px;border-radius:9px;border-width:1px;border-color:Theme.border;background:Theme.bg;
-                HorizontalLayout {padding:5px;spacing:4px;
-                    Input {init=>{self.focus();}text<=>root.find-text;placeholder:I18n.tr("shortcut.find");accepted(value)=>{root.terminal-find(value,false);}}
-                    IconButton {icon:"arrowUp";label:I18n.tr("find.previous");clicked=>{root.terminal-find(root.find-text,true);}}
-                    IconButton {icon:"chevronDown";label:I18n.tr("find.next");clicked=>{root.terminal-find(root.find-text,false);}}
-                    IconButton {icon:"x";label:I18n.tr("window.close");clicked=>{root.find-open=false;keyboard.focus();}}
-                }
-            }
         }
-        if root.files-size>0px: FilesDrawer {
-            x:root.width - root.files-size;y:40px;width:root.files-size;height:max(0px,root.height - 40px - root.status-height);
+        if root.files-size > 0px: files-drawer := FilesDrawer {
+            x: root.width - root.files-size; y: root.workspace-top;
+            width: root.files-size - root.workspace-gutter; height: root.workspace-height;
             entries:root.file-entries;edits:root.file-edits;path:root.files-path;host:root.tabs[root.active-tab].title;connected:root.active-state==2;
             loading:root.files-loading;error:root.files-error;hidden:root.files-hidden;start-folder:root.files-start-folder;
             drag-out-enabled:root.file-drag-out-enabled;
@@ -535,6 +623,34 @@ export component AppWindow inherits Window {
             host:root.status-host;host-tip:root.active-local ? I18n.tr("status.local"):root.status-host+"\n"+root.status;
             state:root.active-state;tab-index:root.active-tab;metrics:root.status-metrics;uptime:root.status-uptime;uptime-tip:root.status-uptime-tip;unavailable:root.metrics-unavailable;
             hide=>{root.show-status=false;}
+        }
+        find-bar := Rectangle {
+            visible: root.find-open && root.active-tab >= 0;
+            width: min(475px, root.width - root.sidebar-size - 24px);
+            x: max(root.sidebar-size + 12px, root.width - root.files-size - self.width - 18px);
+            y: 48px; height: 42px;
+            border-radius: 9px; border-width: 1px; border-color: Theme.border; background: Theme.bg;
+            TouchArea {}
+            HorizontalLayout { padding: 5px; spacing: 3px;
+                find-input := Input {
+                    text <=> root.find-text; placeholder: I18n.tr("find.placeholder");
+                    label: I18n.tr("shortcut.find"); min-width: 52px; horizontal-stretch: 1;
+                    edited(value) => { root.find(0); }
+                }
+                Text {
+                    text: root.find-text == "" ? "" : root.find-status.invalid ? I18n.tr("find.invalid")
+                        : root.find-status.count == 0 ? I18n.tr("find.none")
+                        : root.find-status.index + " / " + root.find-status.count;
+                    width: min(self.preferred-width + 8px, 106px); font-size: 11.5px; vertical-alignment: center;
+                    overflow: elide; color: root.find-status.invalid || root.find-status.count == 0 ? Theme.red : Theme.text-2;
+                }
+                Action { text: "Aa"; label: I18n.tr("find.caseSensitive"); width: 28px; primary: root.find-case; ghost: true; clicked => { root.find-case = !root.find-case; root.find(0); find-input.focus(); } }
+                Action { text: "ab"; label: I18n.tr("find.wholeWord"); width: 28px; primary: root.find-word; ghost: true; clicked => { root.find-word = !root.find-word; root.find(0); find-input.focus(); } }
+                Action { text: ".*"; label: I18n.tr("find.regex"); width: 28px; primary: root.find-regex; ghost: true; clicked => { root.find-regex = !root.find-regex; root.find(0); find-input.focus(); } }
+                IconButton { icon: "arrowUp"; label: I18n.tr("find.previous"); enabled: root.find-status.count > 0; clicked => { root.find(-1); find-input.focus(); } }
+                IconButton { icon: "chevronDown"; label: I18n.tr("find.next"); enabled: root.find-status.count > 0; clicked => { root.find(1); find-input.focus(); } }
+                IconButton { icon: "x"; label: I18n.tr("find.close"); clicked => { root.close-find(); } }
+            }
         }
     if root.overlay == "settings" && !root.prompt-visible: SettingsDialog {
         section <=> root.settings-section;
@@ -579,7 +695,7 @@ export component AppWindow inherits Window {
         TouchArea { clicked => { root.close-overlay(); } }
         Rectangle {
             x: root.overlay == "menu" ? root.width - 360px : root.sidebar-size + 10px;
-            y: 40px; width: 210px; height: root.overlay == "menu" ? 156px : 86px;
+            y: 40px; width: 210px; height: root.overlay == "menu" ? 194px : 86px;
             background: Theme.bg; border-radius: 10px; border-width: 1px; border-color: Theme.border;
             VerticalLayout {
                 padding: 8px; spacing: 4px;
@@ -587,6 +703,7 @@ export component AppWindow inherits Window {
                 if root.overlay == "new": NavLink { icon: "terminal"; text: I18n.tr("nav.localTerminal"); clicked => { root.close-overlay(); root.open-local(); keyboard.focus(); } }
                 if root.overlay == "menu": NavLink { icon: "refresh"; text: "Переподключить"; clicked => { root.close-overlay(); root.reconnect(); } }
                 if root.overlay == "menu": NavLink { icon: "copy"; text: "Копировать экран"; clicked => { root.close-overlay(); root.copy-screen(); } }
+                if root.overlay == "menu": NavLink { icon: "search"; text: I18n.tr("shortcut.find"); clicked => { root.close-overlay(); root.open-find(); } }
                 if root.overlay == "menu": NavLink { icon: "paste"; text: I18n.tr("terminal.paste"); clicked => { root.close-overlay(); root.paste(); } }
                 if root.overlay == "menu": NavLink {icon:"folder";text:I18n.tr("files.title");clicked=>{root.close-overlay();root.file-action("toggle","");}}
             }
@@ -616,7 +733,12 @@ export component AppWindow inherits Window {
                 x: 6px; y: 51px; width: parent.width - 12px; height: parent.height - 85px;
                 VerticalLayout {
                     padding-top: 6px; padding-bottom: 6px; spacing: 0px;
-                    if root.palette-text != "": NavLink { icon: "zap"; height: 36px; selected: root.palette-index == 0; text: "Подключиться к " + root.palette-text; clicked => { root.quick-connect(root.palette-text); } }
+                    if root.palette-text != "": NavLink {
+                        icon: "zap"; height: 36px; selected: root.palette-index == 0;
+                        text: "Подключиться к " + root.palette-text;
+                        pointer-moved => { root.palette-index = 0; }
+                        clicked => { root.quick-connect(root.palette-text); }
+                    }
                     Text { text: "СЕРВЕРЫ"; font-size: 11px; color: Theme.text-3; height: 22px; vertical-alignment: center; }
                     for server[index] in root.palette-servers: Rectangle {
                         height: 36px; border-radius: 8px; background: root.palette-index == index + (root.palette-text == "" ? 0 : 1) ? Theme.hover : transparent;
@@ -625,7 +747,15 @@ export component AppWindow inherits Window {
                         Text { x: parent.width * 0.45; width: parent.width * 0.55 - 10px; height: 36px; text: server.address; color: Theme.text-2; font-family: root.resolved-font; font-size: 11.5px; vertical-alignment: center; overflow: elide; }
                         accessible-role: button; accessible-label: server.name;
                         accessible-action-default => { root.connect-server(server.id); }
-                        palette-row := TouchArea { moved => { root.palette-index = index + (root.palette-text == "" ? 0 : 1); } clicked => { root.connect-server(server.id); } }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.move {
+                                    root.palette-index = index + (root.palette-text == "" ? 0 : 1);
+                                }
+                            }
+                            clicked => { root.connect-server(server.id); }
+                        }
                     }
                 }
             }
@@ -643,7 +773,7 @@ export component AppWindow inherits Window {
         busy:root.server-busy;error:root.server-error;error-section:root.server-error-section;section<=>root.server-section;
         action(command)=>{root.server-action(command,root.server-form.id);}save(connect)=>{root.save-server(connect);}
     }
-    if root.prompt-visible: Rectangle {
+    if root.prompt-visible: prompt-backdrop := Rectangle {
         x: root.prompt-visible && root.prompt-auth ? root.sidebar-size + 6px : 0px;
         y: root.prompt-visible && root.prompt-auth ? 40px : 0px;
         width: root.prompt-visible && root.prompt-auth ? root.width - root.sidebar-size - 12px : root.width;
@@ -654,28 +784,38 @@ export component AppWindow inherits Window {
             x: (parent.width - self.width)/2;
             y: root.prompt-visible && root.prompt-auth ? (parent.height - self.height)/2 : root.height * 0.11;
             width: min(root.prompt-visible && root.prompt-auth ? 420px : root.overlay == "settings" ? 700px : 560px, parent.width - 40px);
-            height: min(dialog.preferred-height, parent.height * 0.8);
+            height: dialog.preferred-height;
             border-radius: 12px; border-width: 1px; border-color: Theme.border; background: Theme.bg;
             drop-shadow-blur: 32px; drop-shadow-offset-y: 10px; drop-shadow-color: root.resolved-theme == 0 ? #1a212834 : #60000000;
             TouchArea { }
             dialog := VerticalLayout {
                 padding: root.prompt-visible && root.prompt-auth ? 18px : 20px;
                 spacing: root.prompt-visible && root.prompt-auth ? 10px : 14px;
-                HorizontalLayout {
-                    Text { text: root.prompt-visible ? root.prompt-title : root.overlay == "server" ? I18n.tr("sidebar.addServer") : I18n.tr("nav.settings"); color: Theme.text; font-size: root.prompt-visible && root.prompt-auth ? 14px : 15px; font-weight: Typography.semibold; vertical-alignment: center; }
+                header := HorizontalLayout {
+                    Text { text: root.prompt-title; color: Theme.text; font-size: root.prompt-auth ? 14px : 15px; font-weight: Typography.semibold; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
                     IconButton { visible: !root.prompt-auth; icon: "x"; label: "Закрыть диалог"; clicked => { if root.prompt-visible { root.answer-prompt(false); } else { root.close-overlay(); } } }
                 }
-                if root.prompt-visible: VerticalLayout {
-                    spacing: 14px;
-                    Text { text: root.prompt-detail; color: Theme.text-2; wrap: word-wrap; }
-                    for field[index] in root.prompt-fields: VerticalLayout {
-                        spacing: 5px;
-                        Text { text: field.label; color: Theme.text-2; wrap: word-wrap; font-size: 12px; }
-                        Input { init => { if index == 0 { self.focus(); } } label:field.label;text <=> field.value; input-type: field.secret ? password : text; accepted(text) => { root.answer-prompt(true); } }
+                prompt-scroll := ScrollView {
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    content-width: self.visible-width;
+                    content-height: body.preferred-height;
+                    height: min(body.preferred-height, max(0px, prompt-backdrop.height * 0.8
+                        - header.preferred-height - actions.preferred-height - 2 * (dialog.padding + dialog.spacing)));
+                    body := VerticalLayout {
+                        width: dialog.width - 2 * dialog.padding;
+                        height: self.preferred-height;
+                        padding-right: 16px;
+                        spacing: 14px;
+                        Text { text: root.prompt-detail; color: Theme.text-2; wrap: char-wrap; }
+                        for field[index] in root.prompt-fields: VerticalLayout {
+                            spacing: 5px;
+                            Text { text: field.label; color: Theme.text-2; wrap: char-wrap; font-size: 12px; }
+                            Input { init => { if index == 0 { self.focus(); } } label:field.label;text <=> field.value; input-type: field.secret ? password : text; accepted(text) => { root.answer-prompt(true); } }
+                        }
+                        if root.prompt-host-key: CheckBox { text: "Запомнить ключ сервера"; checked <=> root.remember-host; }
                     }
-                    if root.prompt-host-key: CheckBox { text: "Запомнить ключ сервера"; checked <=> root.remember-host; }
-                    HorizontalLayout { alignment: end; spacing: 8px; Action { text: I18n.tr("common.cancel"); clicked => { root.answer-prompt(false); } } Action { text: root.prompt-accept-label!="" ? root.prompt-accept-label:root.prompt-host-key ? "Доверять ключу" : I18n.tr("common.continue"); enabled: root.prompt-can-accept; primary: true; clicked => { root.answer-prompt(true); } } }
                 }
+                actions := HorizontalLayout { alignment: end; spacing: 8px; Action { text: I18n.tr("common.cancel"); clicked => { root.answer-prompt(false); } } Action { text: root.prompt-accept-label!="" ? root.prompt-accept-label:root.prompt-host-key ? "Доверять ключу" : I18n.tr("common.continue"); enabled: root.prompt-can-accept; primary: true; clicked => { root.answer-prompt(true); } } }
             }
         }
     }
