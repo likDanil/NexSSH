@@ -935,6 +935,7 @@ const ru: Catalog = {
   'agents.ask.input': 'Ввод',
   'agents.ask.content': 'Новое содержимое',
   'agents.ask.remember': 'Больше не спрашивать {agent} про {server}, пока NexSSH открыт',
+  'agents.ask.rememberUntilExit': 'Не спрашивать для этого агента и сервера до выхода из NexSSH',
   'agents.ask.allow': 'Разрешить',
   'agents.ask.run': 'Выполнить',
   'agents.ask.deny': 'Запретить',

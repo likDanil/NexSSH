@@ -138,8 +138,22 @@ impl Row {
     /// Like [`Self::resize`], but never decreases the size of the row.
     pub fn grow(&mut self, len: u16, cell: crate::Cell) {
         if self.cells.len() < usize::from(len) {
-            self.grow_unchecked(len, cell);
+            self.cells.resize(len.into(), cell);
         }
+    }
+
+    pub fn from_cells(cells: Vec<crate::Cell>, wrapped: bool) -> Self {
+        Self { cells, wrapped }
+    }
+
+    pub fn into_trimmed_cells(mut self) -> Vec<crate::Cell> {
+        let len = self
+            .cells
+            .iter()
+            .rposition(|cell| *cell != crate::Cell::DEFAULT)
+            .map_or(0, |last| last + 1);
+        self.cells.truncate(len);
+        self.cells
     }
 
     pub fn resize(&mut self, len: u16, cell: crate::Cell) {

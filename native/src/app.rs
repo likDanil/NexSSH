@@ -1191,6 +1191,8 @@ impl App {
             ui.set_prompt_fields(ModelRc::default());
             ui.set_prompt_host_key(false);
             ui.set_prompt_auth(false);
+            ui.set_prompt_agent(true);
+            ui.set_remember_agent(false);
             ui.set_prompt_can_accept(true);
             ui.set_prompt_visible(true);
             self.dialog = Some(Dialog::Agent { id: request.id });
@@ -2333,7 +2335,11 @@ impl App {
                     .unwrap_or_default();
                 self.services.prepare_restore(backup, password);
             }
-            Some(Dialog::Agent { id }) => self.agents.controller.answer(id, accept, false),
+            Some(Dialog::Agent { id }) => {
+                self.agents
+                    .controller
+                    .answer(id, accept, accept && ui.get_remember_agent());
+            }
             Some(Dialog::RenewToken) if accept => {
                 self.tunnel.send(TunnelAction::Stop);
                 let agents = Arc::clone(&self.agents.controller);
@@ -2850,7 +2856,7 @@ pub fn run(
     bind!(on_terminal_open_link, |state, _window, link| {
         state.services.open_terminal_link(link.as_str());
     });
-    bind!(on_terminal_context, |state, window| {
+    bind!(on_terminal_context, |state, window, x, y| {
         if state.settings.boolean("rightClickPaste") {
             if state
                 .active()
@@ -2861,7 +2867,7 @@ pub fn run(
                 state.paste(&window);
             }
         } else {
-            window.set_overlay("menu".into());
+            window.invoke_show_terminal_menu(x, y);
         }
     });
     bind!(on_answer_prompt, |state, window, accept| {
@@ -2978,6 +2984,126 @@ mod tests {
     #[cfg(debug_assertions)]
     use slint::platform::{PointerEventButton, WindowEvent};
     use std::time::Instant;
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn terminal_context_menu_follows_the_right_click_and_flips_at_edges() {
+        let (ui, _app, _dir) = setup();
+        ui.set_tabs(ModelRc::new(VecModel::from(vec![TabRow::default()])));
+        ui.set_active_tab(0);
+        ui.set_active_state(2);
+        let weak = ui.as_weak();
+        ui.on_terminal_context(move |x, y| weak.unwrap().invoke_show_terminal_menu(x, y));
+        let window = ui.window();
+        let click = |x, y| {
+            let position = slint::LogicalPosition::new(x, y);
+            let button = PointerEventButton::Right;
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        let panel = || {
+            ElementHandle::find_by_element_id(&ui, "AppWindow::menu-panel")
+                .next()
+                .unwrap()
+        };
+
+        click(420.0, 175.0);
+        assert_eq!(
+            panel().absolute_position(),
+            slint::LogicalPosition::new(420.0, 175.0)
+        );
+        ui.invoke_close_overlay();
+
+        click(1120.0, 670.0);
+        let menu = panel();
+        let position = menu.absolute_position();
+        let size = menu.size();
+        assert_eq!(position.x + size.width, 1120.0);
+        assert_eq!(position.y + size.height, 670.0);
+        ui.invoke_close_overlay();
+
+        ui.set_overlay("menu".into());
+        assert_eq!(
+            panel().absolute_position(),
+            slint::LogicalPosition::new(800.0, 40.0)
+        );
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn agent_confirmation_remembers_only_an_accepted_agent_and_server_pair() {
+        use std::{
+            future::Future,
+            pin::Pin,
+            task::{Context, Poll, Waker},
+        };
+
+        fn poll_confirmation(
+            runtime: &tokio::runtime::Runtime,
+            request: Pin<&mut impl Future<Output = Result<(), String>>>,
+        ) -> Poll<Result<(), String>> {
+            let _runtime = runtime.enter();
+            request.poll(&mut Context::from_waker(Waker::noop()))
+        }
+
+        let (ui, mut app, _dir) = setup();
+        let controller = Arc::clone(&app.agents.controller);
+        let server = Server {
+            id: "server".into(),
+            name: "Test server".into(),
+            agents: nexssh_core::AgentAccess::Ask,
+            ..Default::default()
+        };
+
+        let mut first = Box::pin(controller.test_confirmation("Agent A", &server));
+        assert!(poll_confirmation(&app.runtime, first.as_mut()).is_pending());
+        app.agent_events(&ui);
+        assert!(ui.get_prompt_agent());
+        assert!(!ui.get_remember_agent());
+        let checkbox = ElementHandle::find_by_accessible_label(
+            &ui,
+            "Не спрашивать для этого агента и сервера до выхода из NexSSH",
+        )
+        .next()
+        .unwrap();
+        checkbox.invoke_accessible_default_action();
+        assert!(ui.get_remember_agent());
+        app.answer(&ui, true);
+        assert_eq!(
+            poll_confirmation(&app.runtime, first.as_mut()),
+            Poll::Ready(Ok(()))
+        );
+        assert!(!ui.get_prompt_agent());
+        assert!(!ui.get_remember_agent());
+
+        let mut remembered = Box::pin(controller.test_confirmation("Agent A", &server));
+        assert_eq!(
+            poll_confirmation(&app.runtime, remembered.as_mut()),
+            Poll::Ready(Ok(()))
+        );
+
+        let other_server = Server {
+            id: "other".into(),
+            ..server.clone()
+        };
+        let mut other = Box::pin(controller.test_confirmation("Agent A", &other_server));
+        assert!(poll_confirmation(&app.runtime, other.as_mut()).is_pending());
+        drop(other);
+
+        let mut denied = Box::pin(controller.test_confirmation("Agent B", &server));
+        assert!(poll_confirmation(&app.runtime, denied.as_mut()).is_pending());
+        app.agent_events(&ui);
+        assert!(ui.get_prompt_agent());
+        assert!(!ui.get_remember_agent());
+        ui.set_remember_agent(true);
+        app.answer(&ui, false);
+        assert!(matches!(
+            poll_confirmation(&app.runtime, denied.as_mut()),
+            Poll::Ready(Err(_))
+        ));
+        let mut ask_again = Box::pin(controller.test_confirmation("Agent B", &server));
+        assert!(poll_confirmation(&app.runtime, ask_again.as_mut()).is_pending());
+    }
 
     #[test]
     #[cfg(debug_assertions)]

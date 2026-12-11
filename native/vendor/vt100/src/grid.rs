@@ -1,5 +1,5 @@
 use crate::term::BufWrite as _;
-use alloc::{string::String, vec::Vec};
+use alloc::{collections::VecDeque, string::String, vec::Vec};
 
 #[derive(Clone, Debug)]
 pub struct Grid {
@@ -22,6 +22,42 @@ struct ScrollbackState {
     /// The number of rows of scrollback there *would* be if the scrollback
     /// capacity were unlimited.
     unbounded_len: usize,
+}
+
+struct Reflow {
+    rows: VecDeque<crate::row::Row>,
+    cells: Vec<crate::Cell>,
+    dropped: usize,
+    limit: usize,
+}
+
+impl Reflow {
+    fn new(limit: usize) -> Self {
+        Self {
+            rows: VecDeque::new(),
+            cells: Vec::new(),
+            dropped: 0,
+            limit,
+        }
+    }
+
+    fn row(&self) -> usize {
+        self.dropped + self.rows.len()
+    }
+
+    fn finish_row(
+        &mut self,
+        wrapped: bool,
+        on_row: &mut impl FnMut(&crate::row::Row),
+    ) {
+        let cells = core::mem::take(&mut self.cells);
+        self.rows
+            .push_back(crate::row::Row::from_cells(cells, wrapped));
+        if self.rows.len() > self.limit {
+            on_row(&self.rows.pop_front().unwrap());
+            self.dropped += 1;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -83,6 +119,15 @@ impl Grid {
         F: FnMut(&crate::row::Row),
     {
         if size == self.size {
+            return;
+        }
+
+        if self.size.cols() != size.cols()
+            && size.cols() >= 2
+            && self.scrollback.is_some()
+            && !self.rows.is_empty()
+        {
+            self.reflow(size, on_row);
             return;
         }
 
@@ -168,6 +213,144 @@ impl Grid {
         debug_assert!(self.pos.col < self.size.cols());
         debug_assert!(self.saved_pos.row < self.size.rows());
         debug_assert!(self.saved_pos.col < self.size.cols());
+    }
+
+    fn reflow(
+        &mut self,
+        size: Size,
+        mut on_row: impl FnMut(&crate::row::Row),
+    ) {
+        let history = self.scrollback.as_mut().unwrap();
+        let history_len = history.rows.len();
+        let old_rows_lost = history.unbounded_len.saturating_sub(history_len);
+        let scrolled = history.offset > 0;
+        let markers = [
+            (
+                history_len + usize::from(self.pos.row),
+                usize::from(self.pos.col),
+            ),
+            (
+                history_len + usize::from(self.saved_pos.row),
+                usize::from(self.saved_pos.col),
+            ),
+            (history_len - history.offset, 0),
+        ];
+        let mut mapped = [(0, 0); 3];
+        let cols = usize::from(size.cols());
+        let height = usize::from(size.rows());
+        // Retain the newest history and enough space for every old live row,
+        // even at widths where each wide glyph leaves one unused column.
+        let limit = history.capacity
+            + height
+            + self.rows.len() * usize::from(self.size.cols()) / (cols - 1)
+            + self.rows.len()
+            + 1;
+        let mut output = Reflow::new(limit);
+        for (index, row) in history
+            .rows
+            .drain(..)
+            .chain(self.rows.drain(..))
+            .enumerate()
+        {
+            let wrapped = row.wrapped();
+            let mut cells = row.into_trimmed_cells().into_iter();
+            let mut col = 0;
+            while let Some(cell) = cells.next() {
+                let width = if cell.is_wide() { 2 } else { 1 };
+                if output.cells.len() + width > cols {
+                    output.finish_row(true, &mut on_row);
+                }
+                for (marker, &(source_row, source_col)) in
+                    markers.iter().enumerate()
+                {
+                    if source_row == index
+                        && (col..col + width).contains(&source_col)
+                    {
+                        mapped[marker] = (
+                            output.row(),
+                            output.cells.len() + source_col - col,
+                        );
+                    }
+                }
+                output.cells.push(cell);
+                if width == 2 {
+                    output.cells.push(cells.next().unwrap_or_else(|| {
+                        let mut continuation = crate::Cell::new();
+                        continuation.set_wide_continuation(true);
+                        continuation
+                    }));
+                }
+                col += width;
+            }
+            for (marker, &(source_row, source_col)) in
+                markers.iter().enumerate()
+            {
+                if source_row == index && source_col >= col {
+                    let end = output.cells.len();
+                    let new_col = if source_col == col {
+                        end
+                    } else {
+                        (end + source_col - col).min(cols - 1)
+                    };
+                    mapped[marker] = (output.row(), new_col);
+                }
+            }
+            if !wrapped {
+                output.finish_row(false, &mut on_row);
+            }
+        }
+        if !output.cells.is_empty() {
+            output.finish_row(false, &mut on_row);
+        }
+
+        let (cursor_row, cursor_col) = mapped[0];
+        let (saved_row, saved_col) = mapped[1];
+        // The live cursor stays on screen. Trailing rows that would put the
+        // cursor into history do not fit in the resized screen.
+        output
+            .rows
+            .truncate(cursor_row.saturating_sub(output.dropped) + height);
+        output.rows.resize_with(output.rows.len().max(height), || {
+            crate::row::Row::new(size.cols())
+        });
+        let live_start = output.row() - height;
+        let mut live = output.rows.split_off(output.rows.len() - height);
+        for row in &mut live {
+            row.grow(size.cols(), crate::Cell::new());
+        }
+        live.back_mut().unwrap().wrap(false);
+        self.rows = live.into();
+        for row in output
+            .rows
+            .drain(..output.rows.len().saturating_sub(history.capacity))
+        {
+            on_row(&row);
+        }
+        history.rows = output.rows;
+        history.unbounded_len = old_rows_lost.saturating_add(live_start);
+        history.offset = if scrolled {
+            live_start
+                .saturating_sub(mapped[2].0)
+                .min(history.rows.len())
+        } else {
+            0
+        };
+        Self::grow_visible_scrollback(history, size);
+        self.pos = Pos {
+            row: (cursor_row - live_start).try_into().unwrap(),
+            col: cursor_col.try_into().unwrap(),
+        };
+        self.saved_pos = Pos {
+            row: saved_row
+                .saturating_sub(live_start)
+                .min(height - 1)
+                .try_into()
+                .unwrap(),
+            col: saved_col.try_into().unwrap(),
+        };
+        self.scroll_top = 0;
+        self.scroll_bottom = size.rows() - 1;
+        self.size = size;
     }
 
     pub fn pos(&self) -> Pos {

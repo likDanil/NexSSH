@@ -114,6 +114,8 @@ pub fn clear(ui: &AppWindow) {
     ui.set_prompt_accept_label("".into());
     ui.set_prompt_visible(false);
     ui.set_prompt_auth(false);
+    ui.set_prompt_agent(false);
+    ui.set_remember_agent(false);
     ui.set_prompt_fields(ModelRc::default());
     ui.set_prompt_detail("".into());
 }

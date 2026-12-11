@@ -115,6 +115,37 @@ impl WindowKeys {
     }
 }
 
+#[cfg(windows)]
+fn repaint_exposed_window(window: &Window) {
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{RDW_FRAME, RDW_INVALIDATE, RDW_NOERASE, RedrawWindow},
+    };
+
+    if window.is_minimized() == Some(true) {
+        return;
+    }
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    // Windows can discard the pixels of a covered or minimized window.
+    // A native invalidation gives Slint the whole client area to repaint,
+    // including parts of the title bar with no changed Slint properties.
+    // SAFETY: the live winit window owns this HWND, and no pointers are passed.
+    unsafe {
+        let _ = RedrawWindow(
+            Some(HWND(handle.hwnd.get() as _)),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_FRAME | RDW_NOERASE,
+        );
+    }
+}
+
 impl CustomApplicationHandler for Shortcuts {
     fn window_event(
         &mut self,
@@ -125,6 +156,12 @@ impl CustomApplicationHandler for Shortcuts {
         event: &WindowEvent,
     ) -> EventResult {
         match event {
+            #[cfg(windows)]
+            WindowEvent::Focused(true) | WindowEvent::Occluded(false) => {
+                if let Some(window) = _winit_window {
+                    repaint_exposed_window(window);
+                }
+            }
             #[cfg(windows)]
             WindowEvent::DroppedFile(path) => {
                 if let (Some(sender), Some(window), Some(slint_window)) =

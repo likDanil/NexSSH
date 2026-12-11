@@ -821,6 +821,45 @@ mod tests {
     }
 
     #[test]
+    fn terminal_reflows_text_attributes_and_links_when_width_returns() {
+        let mut terminal = Terminal::new(4, 36);
+        terminal.process(
+            "BusyBox multi-call shell (ash)\r\n\x1b[31m\x1b]8;;https://example.test/\x07界 ссылка\x1b]8;;\x07\x1b[0m\r\n~ # "
+                .as_bytes(),
+        );
+        let original = terminal.history(30);
+        terminal.resize(4, 8);
+        assert_eq!(terminal.history(30), original);
+        assert!(terminal.parser.screen().scrollback_len() > 0);
+        terminal.resize(4, 36);
+        assert_eq!(terminal.history(30), original);
+        let screen = terminal.parser.screen();
+        let cell = screen.cell(1, 0).unwrap();
+        assert_eq!(cell.contents(), "界");
+        assert_eq!(cell.fgcolor(), vt100::Color::Idx(1));
+        assert_eq!(cell.hyperlink(), Some("https://example.test/"));
+        assert_eq!(screen.cursor_position(), (2, 4));
+        terminal.process(b"ok");
+        assert!(terminal.history(30).ends_with("~ # ok"));
+    }
+
+    #[test]
+    fn terminal_reflows_existing_wraps_and_keeps_saved_cursor_and_history_anchor() {
+        let mut terminal = Terminal::new(3, 10);
+        terminal.process(b"earlier\r\nother\r\nabcdefghijklXY\r\nlast\x1b[2;3H\x1b7\x1b[3;5H");
+        let original = terminal.history(30);
+        terminal.scroll(2);
+        assert!(terminal.parser.screen().contents().starts_with("earlier"));
+        terminal.resize(4, 20);
+        assert_eq!(terminal.history(30), original);
+        assert!(terminal.parser.screen().contents().starts_with("earlier"));
+
+        terminal.follow_output();
+        terminal.process(b"\x1b8Z");
+        assert!(terminal.history(30).contains("abcdefghijklZY\nlast"));
+    }
+
+    #[test]
     fn terminal_search_handles_modes_and_wraps_navigation() {
         let mut terminal = Terminal::new(4, 36);
         terminal.process("Кот котик КОТ\r\nкот [a] a".as_bytes());

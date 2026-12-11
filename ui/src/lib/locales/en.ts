@@ -838,6 +838,7 @@ const en = {
   'agents.ask.input': 'Input',
   'agents.ask.content': 'New content',
   'agents.ask.remember': 'Don’t ask {agent} about {server} again until NexSSH closes',
+  'agents.ask.rememberUntilExit': 'Don’t ask for this agent and server until NexSSH exits',
   'agents.ask.allow': 'Allow',
   'agents.ask.run': 'Run',
   'agents.ask.deny': 'Deny',

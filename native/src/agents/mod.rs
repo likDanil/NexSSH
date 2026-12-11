@@ -570,6 +570,20 @@ impl Agents {
         }
     }
 
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) async fn test_confirmation(
+        &self,
+        agent: &str,
+        server: &nexssh_core::Server,
+    ) -> Result<(), String> {
+        let caller = Caller {
+            key: agent.into(),
+            name: agent.into(),
+        };
+        self.ask(&caller, server, "run_command", "Test preview", None)
+            .await
+    }
+
     /// The page's answer to a request.
     pub fn answer(&self, id: u64, allow: bool, remember: bool) {
         let mut inner = lock(&self.inner);

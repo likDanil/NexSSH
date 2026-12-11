@@ -146,12 +146,14 @@ export component AppWindow inherits Window {
     in property <bool> prompt-visible;
     in property <bool> prompt-auth;
     in property <bool> prompt-host-key;
+    in property <bool> prompt-agent;
     in property <bool> prompt-can-accept: true;
     in property <string> prompt-title;
     in property <string> prompt-detail;
     in property <string> prompt-accept-label;
     in-out property <[PromptField]> prompt-fields;
     in-out property <bool> remember-host;
+    in-out property <bool> remember-agent;
     out property <int> terminal-cols: max(2, min(400, floor((root.width - root.sidebar-size - root.files-size - 36px) / root.cell-width)));
     out property <int> terminal-rows: max(2, min(150, floor((root.workspace-height - 22px) / root.cell-height)));
     property <length> sidebar-size: root.sidebar-hidden ? 0px : root.sidebar-width * 1px;
@@ -202,7 +204,15 @@ export component AppWindow inherits Window {
     callback terminal-select(int,int,int);
     pure callback terminal-link-at(int, int) -> string;
     callback terminal-open-link(string);
-    callback terminal-context();
+    callback terminal-context(length, length);
+    property <length> terminal-menu-x;
+    property <length> terminal-menu-y;
+    property <bool> session-menu: root.overlay == "menu" || root.overlay == "terminal-menu";
+    public function show-terminal-menu(x: length, y: length) {
+        root.terminal-menu-x = x;
+        root.terminal-menu-y = y;
+        root.overlay = "terminal-menu";
+    }
     callback terminal-find(string, bool, bool, bool, int);
     callback terminal-find-seed() -> string;
     callback terminal-find-close();
@@ -488,7 +498,12 @@ export component AppWindow inherits Window {
                             }
                         }
                         if event.kind == PointerEventKind.cancel { self.pressed-link = ""; }
-                        if event.button == PointerEventButton.right && event.kind == PointerEventKind.up {root.terminal-context();}
+                        if event.button == PointerEventButton.right && event.kind == PointerEventKind.up {
+                            root.terminal-context(
+                                self.absolute-position.x + self.mouse-x - root.absolute-position.x,
+                                self.absolute-position.y + self.mouse-y - root.absolute-position.y
+                            );
+                        }
                     }
                     moved => {
                         if self.pressed {
@@ -691,21 +706,27 @@ export component AppWindow inherits Window {
         }
     }
     // Popup actions keep the working surface as uncluttered as TabBar.svelte.
-    if root.overlay == "menu" || root.overlay == "new": Rectangle {
+    if root.session-menu || root.overlay == "new": Rectangle {
         TouchArea { clicked => { root.close-overlay(); } }
-        Rectangle {
-            x: root.overlay == "menu" ? root.width - 360px : root.sidebar-size + 10px;
-            y: 40px; width: 210px; height: root.overlay == "menu" ? 194px : 86px;
+        menu-panel := Rectangle {
+            x: root.overlay == "terminal-menu"
+                ? max(0px, root.terminal-menu-x + self.width <= root.width
+                    ? root.terminal-menu-x : root.terminal-menu-x - self.width)
+                : root.session-menu ? root.width - 360px : root.sidebar-size + 10px;
+            y: root.overlay == "terminal-menu"
+                ? max(0px, root.terminal-menu-y + self.height <= root.height
+                    ? root.terminal-menu-y : root.terminal-menu-y - self.height) : 40px;
+            width: 210px; height: root.session-menu ? 194px : 86px;
             background: Theme.bg; border-radius: 10px; border-width: 1px; border-color: Theme.border;
             VerticalLayout {
                 padding: 8px; spacing: 4px;
                 if root.overlay == "new": NavLink { icon: "zap"; text: I18n.tr("nav.quickConnect"); clicked => { root.show-quick-connect(); } }
                 if root.overlay == "new": NavLink { icon: "terminal"; text: I18n.tr("nav.localTerminal"); clicked => { root.close-overlay(); root.open-local(); keyboard.focus(); } }
-                if root.overlay == "menu": NavLink { icon: "refresh"; text: "Переподключить"; clicked => { root.close-overlay(); root.reconnect(); } }
-                if root.overlay == "menu": NavLink { icon: "copy"; text: "Копировать экран"; clicked => { root.close-overlay(); root.copy-screen(); } }
-                if root.overlay == "menu": NavLink { icon: "search"; text: I18n.tr("shortcut.find"); clicked => { root.close-overlay(); root.open-find(); } }
-                if root.overlay == "menu": NavLink { icon: "paste"; text: I18n.tr("terminal.paste"); clicked => { root.close-overlay(); root.paste(); } }
-                if root.overlay == "menu": NavLink {icon:"folder";text:I18n.tr("files.title");clicked=>{root.close-overlay();root.file-action("toggle","");}}
+                if root.session-menu: NavLink { icon: "refresh"; text: "Переподключить"; clicked => { root.close-overlay(); root.reconnect(); } }
+                if root.session-menu: NavLink { icon: "copy"; text: "Копировать экран"; clicked => { root.close-overlay(); root.copy-screen(); } }
+                if root.session-menu: NavLink { icon: "search"; text: I18n.tr("shortcut.find"); clicked => { root.close-overlay(); root.open-find(); } }
+                if root.session-menu: NavLink { icon: "paste"; text: I18n.tr("terminal.paste"); clicked => { root.close-overlay(); root.paste(); } }
+                if root.session-menu: NavLink {icon:"folder";text:I18n.tr("files.title");clicked=>{root.close-overlay();root.file-action("toggle","");}}
             }
         }
     }
@@ -815,7 +836,18 @@ export component AppWindow inherits Window {
                         if root.prompt-host-key: CheckBox { text: "Запомнить ключ сервера"; checked <=> root.remember-host; }
                     }
                 }
-                actions := HorizontalLayout { alignment: end; spacing: 8px; Action { text: I18n.tr("common.cancel"); clicked => { root.answer-prompt(false); } } Action { text: root.prompt-accept-label!="" ? root.prompt-accept-label:root.prompt-host-key ? "Доверять ключу" : I18n.tr("common.continue"); enabled: root.prompt-can-accept; primary: true; clicked => { root.answer-prompt(true); } } }
+                actions := VerticalLayout {
+                    spacing: 10px;
+                    if root.prompt-agent: CheckBox {
+                        text: I18n.tr("agents.ask.rememberUntilExit");
+                        checked <=> root.remember-agent;
+                    }
+                    HorizontalLayout {
+                        alignment: end; spacing: 8px;
+                        Action { text: I18n.tr("common.cancel"); clicked => { root.answer-prompt(false); } }
+                        Action { text: root.prompt-accept-label!="" ? root.prompt-accept-label:root.prompt-host-key ? "Доверять ключу" : I18n.tr("common.continue"); enabled: root.prompt-can-accept; primary: true; clicked => { root.answer-prompt(true); } }
+                    }
+                }
             }
         }
     }
