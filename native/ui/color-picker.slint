@@ -22,7 +22,7 @@ export component ColorPicker inherits Rectangle {
     property <ColorValue> state;
     property <bool> is-saved:ColorTools.contains(root.saved,root.state.hex);
     public function pick(next:ColorValue) {if next.hex!="" {root.state=next;root.value=next.hex;root.picked(next.hex);}}
-    width:56px;height:26px;border-radius:8px;border-width:1px;border-color:Theme.border;background:Theme.bg;
+    width:56px;height:26px;border-radius:8px;border-width:1px;border-color:Theme.control-border;background:Theme.bg;
     Rectangle {x:2px;y:2px;width:parent.width - 4px;height:parent.height - 4px;border-radius:6px;background:ColorTools.parse(root.value).color;}
     accessible-role:button;accessible-label:root.label;accessible-enabled:root.enabled;
     accessible-action-default=>{if root.enabled {root.state=ColorTools.parse(root.value);picker.show();}}
@@ -56,7 +56,7 @@ export component ColorPicker inherits Rectangle {
             Text {x:264px;y:56px;text:I18n.tr("color.hex");color:Theme.text-2;font-size:11.5px;}
             Input {x:264px;y:76px;width:220px;monospace:true;text:root.state.digits;label:I18n.tr("color.hex");edited(text)=>{root.pick(ColorTools.edit(text));}accepted(text)=>{root.pick(ColorTools.parse(text));}}
             for name[index] in ["R","G","B","H","S","L"]: Rectangle {
-                x:264px+mod(index,3)*75px;y:120px+floor(index/3)*38px;width:69px;height:32px;background:Theme.input;border-radius:7px;border-width:1px;border-color:Theme.border;
+                x:264px+mod(index,3)*75px;y:120px+floor(index/3)*38px;width:69px;height:32px;background:Theme.input;border-radius:7px;border-width:1px;border-color:Theme.control-border;
                 Text {x:8px;y:0px;width:10px;height:32px;text:name;color:Theme.text-3;font-size:10px;vertical-alignment:center;}
                 TextInput {x:23px;y:0px;width:40px;height:32px;text:index==0 ? root.state.red:index==1 ? root.state.green:index==2 ? root.state.blue:index==3 ? round(root.state.hue):index==4 ? round(root.state.hsl-s):round(root.state.hsl-l);color:Theme.text;font-family:"JetBrains Mono";font-size:11px;vertical-alignment:center;single-line:true;accessible-role:text-input;accessible-label:name;accessible-action-set-value(value)=>{self.text=value;root.pick(ColorTools.channel(root.state,name,value));}edited=>{root.pick(ColorTools.channel(root.state,name,self.text));}}
             }

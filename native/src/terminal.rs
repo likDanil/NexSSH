@@ -186,11 +186,13 @@ impl vt100::Callbacks for Replies {
     }
 }
 
+type SelectionPoint = (usize, u16);
+
 pub struct Terminal {
     pub parser: vt100::Parser<Replies>,
     pub dirty: bool,
     theme: usize,
-    selection: Option<((u16, u16), (u16, u16))>,
+    selection: Option<(SelectionPoint, SelectionPoint)>,
     pub highlighting: bool,
     pub highlight_colors: [Color; 6],
     search: search::Search,
@@ -249,14 +251,21 @@ impl Terminal {
         if self.parser.screen().alternate_screen() {
             return;
         }
+        self.scroll_viewport(lines);
+        self.selection = None;
+        self.dirty = true;
+    }
+
+    fn scroll_viewport(&mut self, lines: i32) {
+        if self.parser.screen().alternate_screen() {
+            return;
+        }
         let offset = self
             .parser
             .screen()
             .scrollback()
             .saturating_add_signed(lines as isize);
         self.parser.screen_mut().set_scrollback(offset);
-        self.selection = None;
-        self.dirty = true;
     }
 
     pub fn follow_output(&mut self) {
@@ -284,9 +293,11 @@ impl Terminal {
     }
 
     pub fn select(&mut self, row: i32, col: i32, start: bool) {
-        let (rows, cols) = self.parser.screen().size();
+        let screen = self.parser.screen();
+        let (rows, cols) = screen.size();
+        let first = screen.scrollback_len() - screen.scrollback();
         let point = (
-            row.clamp(0, i32::from(rows.get()) - 1) as u16,
+            first + row.clamp(0, i32::from(rows.get()) - 1) as usize,
             col.clamp(0, i32::from(cols.get())) as u16,
         );
         if start {
@@ -296,11 +307,19 @@ impl Terminal {
         }
         self.dirty = true;
     }
+
+    pub fn scroll_selection(&mut self, lines: i32, row: i32, col: i32) {
+        if self.selection.is_some() {
+            self.scroll_viewport(lines);
+            self.select(row, col, false);
+        }
+    }
+
     pub fn selected(&self) -> String {
         let screen = self.parser.screen();
         if let Some((a, b)) = self.selection {
             let (a, b) = if a <= b { (a, b) } else { (b, a) };
-            return screen.contents_between(a.0, a.1, b.0, b.1);
+            return screen.buffer_contents_between(a, b);
         }
         let Some(hit) = self.search.visible_active() else {
             return String::new();
@@ -390,6 +409,7 @@ impl Terminal {
         let mut cells: Vec<TerminalCell> = Vec::new();
         let palette = PALETTES[self.theme];
         let background = rgb(palette[0]);
+        let selection = self.selection.map(|(a, b)| (a.min(b), a.max(b)));
         // Scratch storage is shared by all rows of this frame instead of allocating
         // three buffers for every line. It is not retained by inactive tabs.
         let mut highlights = vec![None; cols.get() as usize];
@@ -447,7 +467,7 @@ impl Terminal {
                 };
                 let mut fg = color(foreground, rgb(palette[1]), &palette);
                 let mut bg = color(cell.bgcolor(), background, &palette);
-                if cell.inverse() ^ screen.inverse() {
+                if cell.inverse() {
                     std::mem::swap(&mut fg, &mut bg);
                 }
                 if cell.dim() {
@@ -465,9 +485,9 @@ impl Terminal {
                     });
                     fg = rgb(if self.theme == 0 { 0x1b1b1b } else { 0xffffff });
                 }
-                if let Some((a, b)) = self.selection {
-                    let (a, b) = if a <= b { (a, b) } else { (b, a) };
-                    if (row, col) >= a && (row, col) < b {
+                if let Some((a, b)) = selection {
+                    let point = (first + usize::from(row), col);
+                    if point >= a && point < b {
                         let (r, g, b, alpha) = if self.theme == 0 {
                             (58, 111, 192, 0.2)
                         } else if self.theme == 3 {
@@ -796,6 +816,40 @@ mod tests {
             opened.borrow().as_slice(),
             &["https://example.test/", "https://target.test/guide"],
         );
+    }
+
+    #[test]
+    fn drag_selection_keeps_its_anchor_and_copies_history_and_live_rows() {
+        let mut terminal = Terminal::new(2, 8);
+        terminal.process("ab界cdefgh\r\nthird\r\nlast".as_bytes());
+        terminal.scroll(2);
+        terminal.select(0, 0, true);
+        terminal.scroll_selection(-1, 1, 5);
+        terminal.scroll_selection(-1, 1, 4);
+        terminal.select(1, 4, false);
+        assert_eq!(terminal.selected(), "ab界cdefgh\nthird\nlast");
+
+        terminal.select(1, 4, true);
+        terminal.scroll_selection(2, 0, 0);
+        assert_eq!(terminal.selected(), "ab界cdefgh\nthird\nlast");
+    }
+
+    #[test]
+    fn inverse_sgr_only_affects_the_cells_written_with_it() {
+        let mut terminal = Terminal::new(3, 10);
+        terminal.set_theme(3);
+        terminal.process(b"body\r\n\x1b[7mitem");
+        let palette = PALETTES[3];
+        let frame = terminal.frame();
+        assert_eq!(frame.len(), 2);
+        assert_eq!(frame[0].text, "body");
+        assert_eq!(frame[0].background, rgb(palette[0]));
+        assert_eq!(frame[1].text, "item");
+        assert_eq!(frame[1].background, rgb(palette[1]));
+        assert_eq!(frame[1].foreground, rgb(palette[0]));
+
+        terminal.process(b"\x1b[27m");
+        assert_eq!(terminal.frame(), frame);
     }
 
     #[test]

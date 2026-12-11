@@ -12,16 +12,19 @@ export component Action inherits Rectangle {
     in property <bool> primary;
     in property <bool> danger;
     in property <bool> ghost;
+    in property <bool> compact;
     in property <bool> enabled: true;
+    property <length> label-padding: root.compact && root.icon == "" ? 0px : 12px;
     callback clicked();
     height: 30px;
-    width: label.preferred-width + 26px + (root.icon == "" ? 0px : 20px);
+    width: label.preferred-width + 2 * root.label-padding + 2px + (root.icon == "" ? 0px : 20px);
     horizontal-stretch: 0; vertical-stretch: 0;
     border-radius: 7px;
-    border-width: 1px;
-    border-color: root.primary ? Theme.primary : root.ghost ? transparent : Theme.border;
+    border-width: Theme.variant == 0 && focus.has-focus ? 2px : 1px;
+    border-color: root.primary || (Theme.variant == 0 && focus.has-focus) ? Theme.primary
+        : root.ghost && !(Theme.variant == 0 && root.compact) ? transparent : Theme.control-border;
     background: root.primary ? Theme.primary : area.has-hover ? Theme.hover : root.ghost ? transparent : Theme.elevated;
-    opacity: root.enabled ? 1 : 0.5;
+    opacity: root.enabled ? 1 : Theme.variant == 0 ? 0.75 : 0.5;
     accessible-role: button;
     accessible-label: root.label=="" ? root.text:root.label;
     accessible-enabled: root.enabled;
@@ -38,10 +41,11 @@ export component Action inherits Rectangle {
         colorize: root.primary ? Theme.primary-text : root.danger ? Theme.red : Theme.text;
     }
     label := Text {
-        x: root.icon == "" ? 12px : 32px;
-        width: parent.width - self.x - 12px; height: parent.height;
+        x: root.label-padding + (root.icon == "" ? 0px : 20px);
+        width: parent.width - self.x - root.label-padding; height: parent.height;
         text: root.text; font-size: 13px; font-weight: Typography.medium;
         color: root.primary ? Theme.primary-text : root.danger ? Theme.red : Theme.text;
+        horizontal-alignment: root.compact && root.icon == "" ? center : left;
         vertical-alignment: center;
     }
     area := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
@@ -52,7 +56,7 @@ export component IconButton inherits Rectangle {
     in property <string> label;
     in property <bool> danger;
     in property <bool> enabled: true;
-    in property <color> ink: Theme.text-2;
+    in property <color> ink: Theme.variant == 0 && area.has-hover && root.enabled ? Theme.text : Theme.text-2;
     callback clicked();
     width: 28px; height: 28px; horizontal-stretch: 0; vertical-stretch: 0;
     border-radius: 7px;
@@ -81,7 +85,8 @@ export component Input inherits Rectangle {
     public function select-all() { edit.select-all(); }
     height: 32px;
     border-radius: 7px; border-width: root.bare ? 0px : 1px;
-    border-color: edit.has-focus ? (root.search ? Theme.border : Theme.text-3) : root.search ? transparent : Theme.border;
+    border-color: Theme.variant == 0 ? (edit.has-focus ? Theme.primary : Theme.control-border)
+        : edit.has-focus ? (root.search ? Theme.border : Theme.text-3) : root.search ? transparent : Theme.border;
     background: root.bare ? transparent : root.search && !edit.has-focus ? Theme.hover : Theme.input;
     forward-focus: edit;
     accessible-role: text-input;
@@ -121,9 +126,14 @@ export component Toggle inherits Rectangle {
     callback toggled(bool);
     width: 34px; height: 20px; horizontal-stretch: 0; vertical-stretch: 0;
     border-radius: 10px; background: root.checked ? Theme.green : Theme.active;
+    border-width: Theme.variant == 0 && !root.checked ? 1px : 0px;
+    border-color: Theme.control-border;
     accessible-role: switch; accessible-label: root.label; accessible-checked: root.checked;
     accessible-action-default => { root.checked = !root.checked; root.toggled(root.checked); }
-    Rectangle { x: root.checked ? 16px : 2px; y: 2px; width: 16px; height: 16px; border-radius: 8px; background: Theme.bg; }
+    Rectangle {
+        x: root.checked ? 16px : 2px; y: 2px; width: 16px; height: 16px; border-radius: 8px;
+        background: Theme.variant == 0 && !root.checked ? Theme.text-2 : Theme.bg;
+    }
     TouchArea { clicked => { root.checked = !root.checked; root.toggled(root.checked); } }
 }
 

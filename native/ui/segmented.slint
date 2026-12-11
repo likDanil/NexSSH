@@ -16,6 +16,8 @@ export component Segmented inherits Rectangle {
         for choice in root.choices: Rectangle {
             width:caption.preferred-width+22px;height:26px;border-radius:5px;
             background:choice.value==root.value ? Theme.elevated:transparent;
+            border-width:Theme.variant==0 && (choice.value==root.value || focus.has-focus) ? 1px:0px;
+            border-color:focus.has-focus ? Theme.primary:Theme.control-border;
             accessible-role:button;accessible-label:choice.label;accessible-checked:choice.value==root.value;
             accessible-action-default=>{root.value=choice.value;root.chosen(choice.value);}
             forward-focus:focus;

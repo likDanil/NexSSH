@@ -206,6 +206,7 @@ const en = {
   'local.missing': '{name} is not installed; opened {fallback}',
 
   'terminal.copy': 'Copy',
+  'terminal.copyScreen': 'Copy screen',
   'terminal.paste': 'Paste',
   'terminal.selectAll': 'Select all',
   'find.placeholder': 'Find',

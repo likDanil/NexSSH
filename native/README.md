@@ -1,7 +1,7 @@
 # NexSSH 2.0 — Slint preview
 
 Experimental native client on branch `codex/2.0.0-slint`. This is the first migration
-slice, version **2.0.0-alpha.5**, not a replacement for the 1.x release yet.
+slice, version **2.0.0-alpha.6**, not a replacement for the 1.x release yet.
 It renders with Slint/FemtoVG and uses `nexssh-core` directly, without Tauri or a WebView.
 
 ## Run
@@ -115,17 +115,19 @@ cargo run -p nexssh-slint
 - Session cleanup on exit, including local shell processes.
 - Hidden/minimized windows retain the PTY size and existing output; terminal frame
   construction waits until the window is visible, while protocol replies still run.
+- The main window restores its last position, size, and maximized state on restart.
 
 ## Migration plan / limitations
 
 1. **Terminal compatibility:** real-world vim, htop, tmux and ConPTY coverage;
    mouse reporting, IME, regex/whole-word search, links, resizing/reflow and rendering performance.
-   Selection is cleared when output changes or the viewport scrolls.
+   Dragging a selection to either edge scrolls through the buffer. New output
+   and scrolling with the mouse button released clear the selection.
 2. **Server management:** group management and remaining contextual actions.
    Some native notices and hints still need full localization.
 3. **Files and tools:** bulk selection, drag-and-drop transfers, sudo editing,
    forwarding controls. SSH/SFTP/editor interaction still needs live-server QA.
-4. **Desktop integration:** window state and drag-and-drop.
+4. **Desktop integration:** drag-and-drop.
    The installer uses the existing NexSSH identity and the same Explorer package
    handling as 1.x. Debug builds and instances with `NEXSSH_DATA_DIR` leave the
    Explorer menu alone unless `NEXSSH_EXPLORER_MENU` is set.

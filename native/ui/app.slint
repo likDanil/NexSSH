@@ -202,6 +202,7 @@ export component AppWindow inherits Window {
     callback copy-screen();
     callback paste();
     callback terminal-select(int,int,int);
+    callback scroll-selection(int, int, int);
     pure callback terminal-link-at(int, int) -> string;
     callback terminal-open-link(string);
     callback terminal-context(length, length);
@@ -373,7 +374,7 @@ export component AppWindow inherits Window {
                         for tab[index] in root.tabs: Rectangle {
                             width: min(200px, max(96px, tab-name.preferred-width + 57px)); height: 30px;
                             border-radius: 8px; border-width: 1px;
-                            border-color: index == root.active-tab ? Theme.border-soft : transparent;
+                            border-color: index == root.active-tab ? (Theme.variant == 0 ? Theme.control-border : Theme.border-soft) : transparent;
                             background: index == root.active-tab ? Theme.surface : tab-touch.has-hover ? Theme.hover : transparent;
                             accessible-role: AccessibleRole.tab; accessible-label: tab.title;
                             accessible-action-default => { root.select-tab(index); keyboard.focus(); }
@@ -471,6 +472,10 @@ export component AppWindow inherits Window {
                 terminal-pointer := TouchArea {
                     property <string> pressed-link;
                     property <bool> link-dragged;
+                    property <bool> selection-dragged;
+                    property <int> pointer-row: floor(self.mouse-y / root.cell-height);
+                    property <int> pointer-col: round(self.mouse-x / root.cell-width);
+                    property <int> edge-scroll: self.mouse-y < 8px ? 1 : self.mouse-y >= self.height - 8px ? -1 : 0;
                     property <string> hovered-link: self.has-hover && !self.pressed && root.overlay == "" && !root.prompt-visible
                         ? root.terminal-link-at(floor(self.mouse-y/root.cell-height), floor(self.mouse-x/root.cell-width)) : "";
                     mouse-cursor: self.hovered-link == "" ? text : pointer;
@@ -479,15 +484,16 @@ export component AppWindow inherits Window {
                             keyboard.focus();
                             if event.kind == PointerEventKind.down {
                                 self.link-dragged = false;
+                                self.selection-dragged = false;
                                 self.pressed-link = event.modifiers.control
                                     ? root.terminal-link-at(floor(self.mouse-y/root.cell-height), floor(self.mouse-x/root.cell-width)) : "";
                                 if self.pressed-link == "" {
-                                    root.terminal-select(floor(self.mouse-y/root.cell-height), round(self.mouse-x/root.cell-width), 0);
+                                    root.terminal-select(self.pointer-row, self.pointer-col, 0);
                                 }
                             }
                             if event.kind == PointerEventKind.up {
                                 if self.pressed-link == "" {
-                                    root.terminal-select(floor(self.mouse-y/root.cell-height), round(self.mouse-x/root.cell-width), 2);
+                                    root.terminal-select(self.pointer-row, self.pointer-col, 2);
                                 } else if event.modifiers.control && !self.link-dragged
                                     && self.mouse-x >= 0px && self.mouse-x < self.width && self.mouse-y >= 0px && self.mouse-y < self.height
                                     && abs(self.mouse-x - self.pressed-x) < 4px && abs(self.mouse-y - self.pressed-y) < 4px
@@ -508,7 +514,8 @@ export component AppWindow inherits Window {
                     moved => {
                         if self.pressed {
                             if self.pressed-link == "" {
-                                root.terminal-select(floor(self.mouse-y/root.cell-height), round(self.mouse-x/root.cell-width), 1);
+                                self.selection-dragged = true;
+                                root.terminal-select(self.pointer-row, self.pointer-col, 1);
                             } else if abs(self.mouse-x - self.pressed-x) >= 4px || abs(self.mouse-y - self.pressed-y) >= 4px {
                                 self.link-dragged = true;
                             }
@@ -516,8 +523,23 @@ export component AppWindow inherits Window {
                     }
                     scroll-event(event) => {
                         if event.modifiers.control {root.font-size=min(28,max(9,root.font-size+(event.delta-y>0px ? 1 : -1)));}
-                        else {root.scroll-terminal(event.delta-y > 0px ? 3 : -3);}
+                        else if event.delta-y != 0px {
+                            if self.pressed && self.pressed-link == "" {
+                                root.scroll-selection(event.delta-y > 0px ? 3 : -3, self.pointer-row, self.pointer-col);
+                            } else {
+                                root.scroll-terminal(event.delta-y > 0px ? 3 : -3);
+                            }
+                        }
                         accept
+                    }
+                }
+                Timer {
+                    interval: 45ms;
+                    running: terminal.visible && terminal-pointer.pressed && terminal-pointer.selection-dragged
+                        && terminal-pointer.edge-scroll != 0 && root.overlay == "" && !root.prompt-visible;
+                    triggered => {
+                        root.scroll-selection(terminal-pointer.edge-scroll,
+                            terminal-pointer.edge-scroll > 0 ? 0 : root.terminal-rows - 1, terminal-pointer.pointer-col);
                     }
                 }
                 for cell in root.cells: Rectangle {
@@ -616,7 +638,7 @@ export component AppWindow inherits Window {
             if root.active-tab >= 0 && root.active-state == 0: Rectangle {
                 x: (parent.width - self.width)/2; y: parent.height - 58px; width: min(500px, parent.width - 40px); height: 40px;
                 border-radius: 12px; border-width: 1px; border-color: Theme.border; background: Theme.bg;
-                HorizontalLayout { padding: 5px; spacing: 10px; Text { text: root.status; color: Theme.text-2; overflow: elide; vertical-alignment: center; } Action { text: root.active-local ? I18n.tr("session.restart") : "Переподключить"; clicked => { root.reconnect(); keyboard.focus(); } } }
+                HorizontalLayout { padding: 5px; spacing: 10px; Text { text: root.status; color: Theme.text-2; overflow: elide; vertical-alignment: center; } Action { text: root.active-local ? I18n.tr("session.restart") : I18n.tr("session.reconnect"); clicked => { root.reconnect(); keyboard.focus(); } } }
             }
         }
         if root.files-size > 0px: files-drawer := FilesDrawer {
@@ -659,9 +681,9 @@ export component AppWindow inherits Window {
                     width: min(self.preferred-width + 8px, 106px); font-size: 11.5px; vertical-alignment: center;
                     overflow: elide; color: root.find-status.invalid || root.find-status.count == 0 ? Theme.red : Theme.text-2;
                 }
-                Action { text: "Aa"; label: I18n.tr("find.caseSensitive"); width: 28px; primary: root.find-case; ghost: true; clicked => { root.find-case = !root.find-case; root.find(0); find-input.focus(); } }
-                Action { text: "ab"; label: I18n.tr("find.wholeWord"); width: 28px; primary: root.find-word; ghost: true; clicked => { root.find-word = !root.find-word; root.find(0); find-input.focus(); } }
-                Action { text: ".*"; label: I18n.tr("find.regex"); width: 28px; primary: root.find-regex; ghost: true; clicked => { root.find-regex = !root.find-regex; root.find(0); find-input.focus(); } }
+                Action { text: "Aa"; label: I18n.tr("find.caseSensitive"); compact: true; width: 28px; primary: root.find-case; ghost: true; clicked => { root.find-case = !root.find-case; root.find(0); find-input.focus(); } }
+                Action { text: "ab"; label: I18n.tr("find.wholeWord"); compact: true; width: 28px; primary: root.find-word; ghost: true; clicked => { root.find-word = !root.find-word; root.find(0); find-input.focus(); } }
+                Action { text: ".*"; label: I18n.tr("find.regex"); compact: true; width: 28px; primary: root.find-regex; ghost: true; clicked => { root.find-regex = !root.find-regex; root.find(0); find-input.focus(); } }
                 IconButton { icon: "arrowUp"; label: I18n.tr("find.previous"); enabled: root.find-status.count > 0; clicked => { root.find(-1); find-input.focus(); } }
                 IconButton { icon: "chevronDown"; label: I18n.tr("find.next"); enabled: root.find-status.count > 0; clicked => { root.find(1); find-input.focus(); } }
                 IconButton { icon: "x"; label: I18n.tr("find.close"); clicked => { root.close-find(); } }
@@ -722,8 +744,8 @@ export component AppWindow inherits Window {
                 padding: 8px; spacing: 4px;
                 if root.overlay == "new": NavLink { icon: "zap"; text: I18n.tr("nav.quickConnect"); clicked => { root.show-quick-connect(); } }
                 if root.overlay == "new": NavLink { icon: "terminal"; text: I18n.tr("nav.localTerminal"); clicked => { root.close-overlay(); root.open-local(); keyboard.focus(); } }
-                if root.session-menu: NavLink { icon: "refresh"; text: "Переподключить"; clicked => { root.close-overlay(); root.reconnect(); } }
-                if root.session-menu: NavLink { icon: "copy"; text: "Копировать экран"; clicked => { root.close-overlay(); root.copy-screen(); } }
+                if root.session-menu: NavLink { icon: "refresh"; text: root.active-local ? I18n.tr("session.restart") : I18n.tr("session.reconnect"); clicked => { root.close-overlay(); root.reconnect(); } }
+                if root.session-menu: NavLink { icon: "copy"; text: I18n.tr("terminal.copyScreen"); clicked => { root.close-overlay(); root.copy-screen(); } }
                 if root.session-menu: NavLink { icon: "search"; text: I18n.tr("shortcut.find"); clicked => { root.close-overlay(); root.open-find(); } }
                 if root.session-menu: NavLink { icon: "paste"; text: I18n.tr("terminal.paste"); clicked => { root.close-overlay(); root.paste(); } }
                 if root.session-menu: NavLink {icon:"folder";text:I18n.tr("files.title");clicked=>{root.close-overlay();root.file-action("toggle","");}}

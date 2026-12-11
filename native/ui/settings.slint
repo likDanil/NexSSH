@@ -50,9 +50,9 @@ component Field inherits Rectangle {
     if root.entry.kind==3 || root.entry.kind==4: Input {x:parent.width - root.control-width;y:6px;width:root.control-width;text<=>root.entry.value;label:root.entry.label;placeholder:root.entry.key=="fontFamily" ? I18n.tr("settings.fontPlaceholder"):root.entry.label;edited(value)=>{root.patch(root.entry.key,value);}}
     if root.entry.kind==5: ColorPicker {x:parent.width - 56px;y:7px;value<=>root.entry.value;label:root.entry.label;enabled:root.entry.enabled;presets:root.presets;saved:root.saved;picked(value)=>{root.patch(root.entry.key,value);}save-color(value,save)=>{root.save-color(value,save);}}
     if root.entry.kind==9: HorizontalLayout {x:parent.width - 100px;y:7px;width:100px;height:30px;spacing:8px;
-        Action {width:30px;text:"−";label:I18n.tr("settings.smaller");clicked=>{root.action("font-smaller","");}}
+        Action {width:30px;compact:true;text:"−";label:I18n.tr("settings.smaller");clicked=>{root.action("font-smaller","");}}
         Text {width:24px;text:root.entry.value;color:Theme.text;horizontal-alignment:center;vertical-alignment:center;}
-        Action {width:30px;text:"+";label:I18n.tr("settings.larger");clicked=>{root.action("font-larger","");}}
+        Action {width:30px;compact:true;text:"+";label:I18n.tr("settings.larger");clicked=>{root.action("font-larger","");}}
     }
     action:=Action {x:parent.width - self.width;y:6px;visible:root.entry.kind==6;text:root.entry.value;enabled:root.entry.enabled;clicked=>{root.action(root.entry.key,"");}}
     if root.entry.kind==7 && !root.shortcut: Text {x:parent.width - self.width;y:0px;width:self.preferred-width;height:parent.height;text:root.entry.value;color:Theme.text-2;vertical-alignment:center;horizontal-alignment:right;overflow:elide;font-size:root.shortcut ? 10.5px:12px;}
@@ -175,6 +175,8 @@ export component SettingsDialog inherits Rectangle {
                 for name in ["general","terminal","files","keyboard","agents","backup","about"]: Rectangle {
                     height: 26px; width: title.preferred-width + 22px; border-radius: 5px;
                     background: root.section == name ? Theme.elevated : area.has-hover ? Theme.hover : transparent;
+                    border-width: Theme.variant == 0 && root.section == name ? 1px : 0px;
+                    border-color: Theme.control-border;
                     accessible-role: tab; accessible-label: I18n.tr("settings." + name);
                     accessible-action-default => { root.section = name; root.select-section(name); }
                     title := Text { text: I18n.tr("settings." + name); color: root.section == name ? Theme.text : Theme.text-2; font-weight: Typography.medium; horizontal-alignment: center; vertical-alignment: center; }
@@ -317,7 +319,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role:slider;accessible-label:I18n.tr("settings.title");accessible-value:-scroll.content-y/1px;
             accessible-action-increment=>{scroll.content-y=max(-self.maximum,scroll.content-y - 40px);}
             accessible-action-decrement=>{scroll.content-y=min(0px,scroll.content-y+40px);}
-            thumb:=Rectangle {x:3px;y:(parent.height - self.height)*(-scroll.content-y)/max(1px,parent.maximum);width:4px;height:max(24px,parent.height*scroll.visible-height/max(1px,scroll.content-height));border-radius:2px;background:track.has-hover ? Theme.text-2:Theme.text-3.with-alpha(0.65);}
+            thumb:=Rectangle {x:3px;y:(parent.height - self.height)*(-scroll.content-y)/max(1px,parent.maximum);width:4px;height:max(24px,parent.height*scroll.visible-height/max(1px,scroll.content-height));border-radius:2px;background:track.has-hover ? Theme.text-2:Theme.variant==0 ? Theme.scrollbar:Theme.text-3.with-alpha(0.65);}
             track:=TouchArea {
                 property <length> start;
                 pointer-event(event)=>{if event.kind==PointerEventKind.down {

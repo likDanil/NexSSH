@@ -270,50 +270,60 @@ impl Screen {
         end_row: u16,
         end_col: u16,
     ) -> String {
-        match start_row.cmp(&end_row) {
-            core::cmp::Ordering::Less => {
-                let (_, cols) = self.size();
-                let cols = cols.get();
-                let mut contents = String::new();
-                for (i, row) in self
-                    .grid()
-                    .visible_rows()
-                    .enumerate()
-                    .skip(usize::from(start_row))
-                    .take(usize::from(end_row) - usize::from(start_row) + 1)
-                {
-                    if i == usize::from(start_row) {
-                        row.write_contents(
-                            &mut contents,
-                            start_col,
-                            cols - start_col,
-                            false,
-                        );
-                        if !row.wrapped() {
-                            contents.push('\n');
-                        }
-                    } else if i == usize::from(end_row) {
-                        row.write_contents(&mut contents, 0, end_col, false);
-                    } else {
-                        row.write_contents(&mut contents, 0, cols, false);
-                        if !row.wrapped() {
-                            contents.push('\n');
-                        }
-                    }
-                }
-                contents
-            }
-            core::cmp::Ordering::Equal => {
-                if start_col < end_col {
-                    self.rows(start_col, end_col - start_col)
-                        .nth(usize::from(start_row))
-                        .unwrap_or_default()
-                } else {
-                    String::new()
-                }
-            }
-            core::cmp::Ordering::Greater => String::new(),
+        self.contents_in_rows(
+            self.grid().visible_rows(),
+            (usize::from(start_row), start_col),
+            (usize::from(end_row), end_col),
+        )
+    }
+
+    /// Returns the text between two cells indexed from the oldest buffer row.
+    /// The end column is exclusive, and wrapped rows are joined.
+    #[must_use]
+    pub fn buffer_contents_between(
+        &self,
+        start: (usize, u16),
+        end: (usize, u16),
+    ) -> String {
+        self.contents_in_rows(self.grid().buffer_rows(), start, end)
+    }
+
+    fn contents_in_rows<'a>(
+        &self,
+        rows: impl Iterator<Item = &'a crate::row::Row>,
+        (start_row, start_col): (usize, u16),
+        (end_row, end_col): (usize, u16),
+    ) -> String {
+        let mut contents = String::new();
+        if (start_row, start_col) >= (end_row, end_col) {
+            return contents;
         }
+        let cols = self.size().1.get();
+        for (i, row) in rows.enumerate().skip(start_row) {
+            let from = if i == start_row {
+                start_col.min(cols)
+            } else {
+                0
+            };
+            let to = if i == end_row {
+                end_col.min(cols)
+            } else {
+                cols
+            };
+            row.write_contents(
+                &mut contents,
+                from,
+                to.saturating_sub(from),
+                false,
+            );
+            if i == end_row {
+                break;
+            }
+            if !row.wrapped() {
+                contents.push('\n');
+            }
+        }
+        contents
     }
 
     /// Return escape codes sufficient to reproduce the entire contents of the

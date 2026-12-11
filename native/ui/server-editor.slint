@@ -107,6 +107,7 @@ export component ServerEditor inherits Rectangle {
                 strip:=HorizontalLayout {padding:2px;spacing:2px;alignment:start;
                     for tab in [{value:"general",label:I18n.tr("editor.tabGeneral")},{value:"login",label:I18n.tr("editor.tabLogin")},{value:"connection",label:I18n.tr("editor.tabConnection")},{value:"forwarding",label:I18n.tr("editor.tabForwarding")},{value:"commands",label:I18n.tr("editor.tabCommands")},{value:"agents",label:I18n.tr("editor.tabAgents")}]: Rectangle {
                         width:caption.preferred-width+22px+(root.error-section==tab.value ? 10px:0px);height:26px;border-radius:5px;background:root.section==tab.value ? Theme.elevated:transparent;
+                        border-width:Theme.variant==0 && root.section==tab.value ? 1px:0px;border-color:Theme.control-border;
                         accessible-role:AccessibleRole.tab;accessible-label:tab.label;accessible-checked:root.section==tab.value;
                         accessible-action-default=>{root.section=tab.value;viewport.content-y=0px;}
                         caption:=Text {x:11px;height:26px;text:tab.label;color:root.section==tab.value || tab-touch.has-hover ? Theme.text:Theme.text-2;font-weight: Typography.medium;vertical-alignment:center;}

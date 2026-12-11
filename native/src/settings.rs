@@ -1,6 +1,8 @@
 //! Complete 1.x preference schema with native overrides and atomic, debounced persistence.
 use crate::{AppWindow, i18n};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use slint::{ComponentHandle, winit_030::WinitWindowAccessor};
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -21,6 +23,60 @@ pub struct Settings {
     path: PathBuf,
     dirty: Option<Instant>,
     pub recovery: Option<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct WindowPlacement {
+    position: Option<[i32; 2]>,
+    size: Option<[u32; 2]>,
+    maximized: bool,
+}
+
+impl WindowPlacement {
+    fn restore(&self, ui: &AppWindow) -> Result<(), slint::PlatformError> {
+        if let Some([width, height]) = self.size
+            && (2..=i32::MAX as u32).contains(&width)
+            && (2..=i32::MAX as u32).contains(&height)
+        {
+            ui.window()
+                .set_size(slint::PhysicalSize::new(width, height));
+        }
+        if let Some([x, y]) = self.position {
+            ui.window().set_position(slint::PhysicalPosition::new(x, y));
+        }
+        ui.show()?;
+        if let Some([x, y]) = self.position {
+            ui.window().with_winit_window(|window| {
+                // Bring the title bar back if the monitor used last time is gone.
+                let x = i64::from(x) + 60;
+                let y = i64::from(y) + 20;
+                let visible = window.available_monitors().any(|monitor| {
+                    let origin = monitor.position();
+                    let size = monitor.size();
+                    let left = i64::from(origin.x);
+                    let top = i64::from(origin.y);
+                    x >= left
+                        && x < left + i64::from(size.width)
+                        && y >= top
+                        && y < top + i64::from(size.height)
+                });
+                if !visible
+                    && let Some(monitor) = window
+                        .primary_monitor()
+                        .or_else(|| window.current_monitor())
+                {
+                    let origin = monitor.position();
+                    ui.window()
+                        .set_position(slint::PhysicalPosition::new(origin.x, origin.y));
+                }
+            });
+        }
+        if self.maximized {
+            ui.window().set_maximized(true);
+        }
+        Ok(())
+    }
 }
 
 fn merge(destination: &mut Value, patch: Value) {
@@ -266,6 +322,36 @@ impl Settings {
             self.set_value("sidebarHidden", ui.get_sidebar_hidden().into());
         }
     }
+    fn window_placement(&self) -> WindowPlacement {
+        WindowPlacement::deserialize(&self.value["windowPlacement"]).unwrap_or_default()
+    }
+
+    pub fn show_with_placement(&self, ui: &AppWindow) -> Result<(), slint::PlatformError> {
+        self.window_placement().restore(ui)
+    }
+
+    pub fn capture_window(&mut self, ui: &AppWindow) {
+        let window = ui.window();
+        if !window.is_visible() || window.is_minimized() || window.is_fullscreen() {
+            return;
+        }
+        window.with_winit_window(|native| {
+            let mut placement = self.window_placement();
+            placement.maximized = native.is_maximized();
+            if !placement.maximized {
+                let size = native.inner_size();
+                if size.width <= 1 || size.height <= 1 {
+                    return;
+                }
+                placement.size = Some([size.width, size.height]);
+                if let Ok(position) = native.outer_position() {
+                    placement.position = Some([position.x, position.y]);
+                }
+            }
+            self.set_value("windowPlacement", serde_json::json!(placement));
+        });
+    }
+
     pub fn flush_if_due(&mut self) -> std::io::Result<bool> {
         if self
             .dirty
@@ -308,6 +394,27 @@ pub fn valid_color(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_window_placement_restores_the_size_from_disk() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::load(dir.path()).unwrap();
+        assert!(settings.window_placement().size.is_none());
+        settings.set_value(
+            "windowPlacement",
+            serde_json::json!({"position": [-1040, 130], "size": [930, 610], "maximized": true}),
+        );
+        settings.flush().unwrap();
+        let reloaded = Settings::load(dir.path()).unwrap();
+        let placement = reloaded.window_placement();
+        assert_eq!(placement.position, Some([-1040, 130]));
+        assert!(placement.maximized);
+        let ui = AppWindow::new().unwrap();
+        reloaded.show_with_placement(&ui).unwrap();
+        assert_eq!(ui.window().size(), slint::PhysicalSize::new(930, 610));
+    }
+
     #[test]
     fn legacy_and_native_merge_without_losing_unknown_fields_or_secrets_policy() {
         let dir = tempfile::tempdir().unwrap();

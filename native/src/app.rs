@@ -911,6 +911,7 @@ impl App {
     fn request_close(&mut self, ui: &AppWindow) {
         match self.settings.text("closeAction") {
             "tray" if ui.get_tray_available() => {
+                self.settings.capture_window(ui);
                 report(ui, ui.hide());
             }
             "quit" => self.decide_close(
@@ -926,6 +927,7 @@ impl App {
         }
     }
     fn decide_close(&mut self, ui: &AppWindow, action: &str, remember: bool, reopen: bool) {
+        self.settings.capture_window(ui);
         if remember {
             self.settings.set_value("closeAction", action.into());
         }
@@ -2351,6 +2353,7 @@ impl App {
             }
             Some(Dialog::RestoreTabs) if accept => self.restore_tabs(ui),
             Some(Dialog::InstallUpdate) if accept => {
+                self.settings.capture_window(ui);
                 self.snapshot_tabs(true);
                 if let Err(error) = self
                     .settings
@@ -2827,6 +2830,14 @@ pub fn run(
     bind!(on_scroll_terminal, |state, _window, lines| {
         state.scroll(lines);
     });
+    bind!(on_scroll_selection, |state, _window, lines, row, col| {
+        if let Some(tab) = state.active() {
+            tab.terminal
+                .lock()
+                .unwrap()
+                .scroll_selection(lines, row, col);
+        }
+    });
     bind!(on_copy_screen, |state, window| {
         state.copy(&window);
     });
@@ -2948,10 +2959,22 @@ pub fn run(
             app.drop_local_files(&ui, &local_drops);
         }
     });
-    let result = ui.run();
+    let shown = app.borrow().settings.show_with_placement(&ui);
+    let placement_timer = Timer::default();
+    let placement_app = Rc::clone(&app);
+    let weak = ui.as_weak();
+    placement_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
+        if let Some(ui) = weak.upgrade() {
+            placement_app.borrow_mut().settings.capture_window(&ui);
+        }
+    });
+    let result = shown.and_then(|_| slint::run_event_loop());
+    placement_timer.stop();
     timer.stop();
     primary.stop_accepting();
     let mut app = app.borrow_mut();
+    app.settings.capture_window(&ui);
+    let result = result.and_then(|_| ui.hide());
     app.tunnel.shutdown();
     app.metrics.stop();
     app.files.cancel();
@@ -3026,6 +3049,47 @@ mod tests {
         assert_eq!(
             panel().absolute_position(),
             slint::LogicalPosition::new(800.0, 40.0)
+        );
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn terminal_drag_scrolls_at_either_edge_until_release() {
+        let (ui, _app, _dir) = setup();
+        ui.set_tabs(ModelRc::new(VecModel::from(vec![TabRow::default()])));
+        ui.set_active_tab(0);
+        ui.set_active_state(2);
+        let area = ElementHandle::find_by_element_id(&ui, "AppWindow::terminal-pointer")
+            .next()
+            .unwrap();
+        let origin = area.absolute_position();
+        let height = area.size().height;
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let received = Rc::clone(&events);
+        ui.on_scroll_selection(move |lines, row, _| received.borrow_mut().push((lines, row)));
+        let window = ui.window();
+        let button = PointerEventButton::Left;
+        let start = slint::LogicalPosition::new(origin.x + 30.0, origin.y + height / 2.0);
+        let top = slint::LogicalPosition::new(start.x, origin.y + 2.0);
+        let bottom = slint::LogicalPosition::new(start.x, origin.y + height - 2.0);
+        let advance = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: start,
+            button,
+        });
+        window.dispatch_event(WindowEvent::PointerMoved { position: top });
+        advance();
+        window.dispatch_event(WindowEvent::PointerMoved { position: bottom });
+        advance();
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: bottom,
+            button,
+        });
+        advance();
+        assert_eq!(
+            &*events.borrow(),
+            &[(1, 0), (-1, ui.get_terminal_rows() - 1)]
         );
     }
 
@@ -3216,6 +3280,24 @@ mod tests {
         release(Key::Shift.into());
         release(Key::Control.into());
         assert!(ui.get_find_open());
+
+        for key in ["find.caseSensitive", "find.wholeWord", "find.regex"] {
+            let name = i18n::tr(key, "ru");
+            let button = ElementHandle::find_by_accessible_label(&ui, &name)
+                .next()
+                .unwrap();
+            let label = button
+                .query_descendants()
+                .match_id("Action::label")
+                .find_first()
+                .unwrap();
+            assert_eq!(
+                button.absolute_position(),
+                label.absolute_position(),
+                "{key}"
+            );
+            assert_eq!(button.size(), label.size(), "{key}");
+        }
 
         let input = ElementHandle::find_by_element_id(&ui, "AppWindow::find-input")
             .next()

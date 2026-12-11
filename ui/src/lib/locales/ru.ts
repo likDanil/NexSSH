@@ -243,6 +243,7 @@ const ru: Catalog = {
   'local.missing': '«{name}» не найдена — открыта «{fallback}»',
 
   'terminal.copy': 'Копировать',
+  'terminal.copyScreen': 'Копировать экран',
   'terminal.paste': 'Вставить',
   'terminal.selectAll': 'Выделить всё',
   'find.placeholder': 'Найти',
