@@ -119,6 +119,62 @@ export component Input inherits Rectangle {
     }
 }
 
+export component CheckBox inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    min-height: max(22px, caption.preferred-height);
+    vertical-stretch: 0;
+
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.toggle(); }
+    forward-focus: keyboard;
+
+    function toggle() {
+        if root.enabled { root.checked = !root.checked; }
+    }
+
+    Rectangle {
+        x: 0px; y: (parent.height - self.height) / 2;
+        width: 18px; height: 18px; border-radius: 3px;
+        border-width: keyboard.has-focus ? 2px : 1px;
+        border-color: keyboard.has-focus ? Theme.focus : root.checked ? Theme.primary : Theme.text-2;
+        background: root.checked ? Theme.primary : pointer.has-hover ? Theme.hover : Theme.input;
+        if root.checked: Icon {
+            x: 2px; y: 2px; width: 14px; height: 14px;
+            name: "check"; colorize: Theme.primary-text;
+        }
+    }
+
+    caption := Text {
+        x: 29px; width: max(0px, parent.width - self.x); height: parent.height;
+        text: root.text;
+        color: root.enabled ? Theme.text : Theme.text-2;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+
+    keyboard := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        clicked => { keyboard.focus(); root.toggle(); }
+    }
+}
+
 // SettingsDialog.svelte .toggle (34x20, 16px thumb, 14px travel).
 export component Toggle inherits Rectangle {
     in-out property <bool> checked;
