@@ -138,6 +138,7 @@ export component SettingsDialog inherits Rectangle {
     in property <[Choice]> share-options;
     in property <[Choice]> snippets;
     in property <bool> agents-enabled;
+    in property <bool> show-agent-commands;
     in property <TunnelStatus> tunnel;
     in property <bool> tunnel-auto-start;
     in property <string> tunnel-saved-key;
@@ -272,6 +273,15 @@ export component SettingsDialog inherits Rectangle {
                         connect(id, key) => { root.tunnel-connect(id, key); }
                     }
                     if root.agents-enabled: VerticalLayout {spacing:0px;
+                        Row {
+                            label: I18n.tr("agents.showCommands");
+                            controls-width: 34px;
+                            Toggle {
+                                label: I18n.tr("agents.showCommands");
+                                checked: root.show-agent-commands;
+                                toggled(value) => { root.patch("showAgentCommands", value ? "true" : "false"); }
+                            }
+                        }
                         Rectangle {height:54px;
                             Text {x:0px;y:20px;text:I18n.tr("agents.connect");font-size:11.5px;color:Theme.text-2;}
                             Segmented {x:parent.width - self.width;y:16px;value<=>root.client;choices:[{value:"claude",label:"Claude Code"},{value:"codex",label:"Codex"},{value:"json",label:"JSON"},{value:"http",label:"HTTP"}];}

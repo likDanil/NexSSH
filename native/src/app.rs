@@ -1031,8 +1031,22 @@ impl App {
             report(ui, self.core.sessions.reconnect(self.tabs[index].id));
         }
     }
-    fn agent_events(&mut self, ui: &AppWindow) {
-        while let Ok(event) = self.agents.events.try_recv() {
+    fn refresh_agent_commands(&self, ui: &AppWindow) {
+        ui.set_agent_commands(
+            self.active()
+                .filter(|tab| !tab.local && self.settings.boolean("showAgentCommands"))
+                .map(|tab| self.agents.commands(tab.id, self.settings.text("language")))
+                .unwrap_or_default()
+                .into(),
+        );
+    }
+
+    fn agent_events(&mut self, ui: &AppWindow) -> bool {
+        let mut changed = false;
+        for _ in 0..128 {
+            let Ok(event) = self.agents.events.try_recv() else {
+                break;
+            };
             match event {
                 crate::agents::Event::Attention => {
                     let _ = ui.show();
@@ -1063,10 +1077,20 @@ impl App {
                             .join("\n\n")
                             .into(),
                     );
-                    self.agents.status = *status;
+                    self.agents.update_status(*status);
+                    changed = true;
                     if ui.get_overlay() == "settings" && ui.get_settings_section() == "agents" {
                         self.refresh_settings(ui);
                     }
+                }
+                crate::agents::Event::Output {
+                    id,
+                    stream,
+                    bytes,
+                    truncated,
+                } => {
+                    self.agents.append(id, stream, bytes, truncated);
+                    changed = true;
                 }
                 crate::agents::Event::Read(request) => {
                     let server = request["serverId"].as_str().unwrap_or("");
@@ -1199,6 +1223,7 @@ impl App {
             ui.set_prompt_visible(true);
             self.dialog = Some(Dialog::Agent { id: request.id });
         }
+        changed
     }
 
     fn refresh_saved_colors(&self, ui: &AppWindow) {
@@ -1366,6 +1391,9 @@ impl App {
         }
         if key.starts_with("files") || key == "language" {
             self.refresh_files(ui);
+        }
+        if matches!(key, "language" | "showAgentCommands") {
+            self.refresh_agent_commands(ui);
         }
         if key == "sidebarAutoHide" {
             ui.set_sidebar_hidden(if self.settings.boolean(key) && self.active.is_some() {
@@ -1967,7 +1995,7 @@ impl App {
             ui.set_resolved_font(font.into());
         }
         ui.set_render_scale(ui.window().scale_factor());
-        self.agent_events(ui);
+        let agents_changed = self.agent_events(ui);
         self.file_events(ui);
         self.settings.capture(ui);
         let saved = self.settings.flush_if_due();
@@ -2017,6 +2045,9 @@ impl App {
             if !replies.is_empty() {
                 let _ = self.core.sessions.write(tab.id, replies);
             }
+        }
+        if agents_changed || self.tabs_dirty {
+            self.refresh_agent_commands(ui);
         }
         if self.tabs_dirty {
             self.metrics

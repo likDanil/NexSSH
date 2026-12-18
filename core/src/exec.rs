@@ -113,10 +113,17 @@ impl Captured {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum ExecStream {
+    Stdout,
+    Stderr,
+}
+
 pub(crate) async fn run(
     handle: &Handle<ClientHandler>,
     command: &str,
     options: ExecOptions,
+    mut on_output: impl FnMut(ExecStream, &[u8]),
 ) -> Result<ExecOutput> {
     let channel = handle.channel_open_session().await?;
     let (mut reader, writer) = channel.split();
@@ -147,8 +154,14 @@ pub(crate) async fn run(
                 Some(ChannelMsg::Failure) if stdin.is_some() => {
                     return Err(Error::invalid(i18n::exec_refused()));
                 }
-                Some(ChannelMsg::Data { data }) => output.stdout.push(&data),
-                Some(ChannelMsg::ExtendedData { data, ext: 1 }) => output.stderr.push(&data),
+                Some(ChannelMsg::Data { data }) => {
+                    output.stdout.push(&data);
+                    on_output(ExecStream::Stdout, &data);
+                }
+                Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
+                    output.stderr.push(&data);
+                    on_output(ExecStream::Stderr, &data);
+                }
                 Some(ChannelMsg::ExitStatus { exit_status }) => {
                     output.exit = Some(Exit::Code(exit_status));
                 }

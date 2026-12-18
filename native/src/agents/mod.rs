@@ -67,6 +67,12 @@ impl Host {
 pub enum Event {
     Status(Box<Status>),
     Read(Value),
+    Output {
+        id: u64,
+        stream: nexssh_core::exec::ExecStream,
+        bytes: Vec<u8>,
+        truncated: bool,
+    },
     Attention,
 }
 
@@ -196,6 +202,8 @@ pub struct Activity {
     /// The tab's session it ran on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
     /// A command's exit code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
@@ -710,6 +718,7 @@ impl Agents {
             detail: tools::clip(detail, 500),
             status: ActivityStatus::Waiting,
             session_id: None,
+            started_at: None,
             exit_code: None,
             duration_ms: None,
             error: None,
@@ -728,7 +737,8 @@ impl Agents {
                 item.status,
                 ActivityStatus::Done | ActivityStatus::Failed | ActivityStatus::Denied
             ) {
-                item.duration_ms = Some(now_ms().saturating_sub(item.at));
+                item.duration_ms =
+                    Some(now_ms().saturating_sub(item.started_at.unwrap_or(item.at)));
             }
         }
         drop(inner);

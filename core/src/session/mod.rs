@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use self::handler::ClientHandler;
 use crate::error::{Error, Result};
-use crate::exec::{self, ExecOptions, ExecOutput};
+use crate::exec::{self, ExecOptions, ExecOutput, ExecStream};
 use crate::forward::ForwardInfo;
 use crate::i18n;
 use crate::known_hosts::{HostKeyStatus, KnownHosts};
@@ -352,6 +352,17 @@ impl SessionManager {
         command: &str,
         options: ExecOptions,
     ) -> Result<ExecOutput> {
+        self.exec_with_output(id, command, options, |_, _| {}).await
+    }
+
+    /// Runs an exec command and observes output as the SSH channel receives it.
+    pub async fn exec_with_output(
+        &self,
+        id: SessionId,
+        command: &str,
+        options: ExecOptions,
+        on_output: impl FnMut(ExecStream, &[u8]),
+    ) -> Result<ExecOutput> {
         let handle = {
             let live = lock(&self.shared.live);
             let entry = live
@@ -359,7 +370,7 @@ impl SessionManager {
                 .ok_or_else(|| Error::Disconnected(i18n::not_connected()))?;
             Arc::clone(&entry.handle)
         };
-        exec::run(&handle, command, options).await
+        exec::run(&handle, command, options, on_output).await
     }
 
     /// A connected session of the saved server `server_id` (the one connected first).

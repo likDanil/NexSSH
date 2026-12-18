@@ -11,7 +11,7 @@ use std::time::Duration;
 use common::Session;
 use local_server::{LocalServer, Options};
 use nexssh_core::SessionStatus;
-use nexssh_core::exec::{ExecOptions, ExecOutput, Exit};
+use nexssh_core::exec::{ExecOptions, ExecOutput, ExecStream, Exit};
 
 fn stdout(output: &ExecOutput) -> String {
     let (head, tail) = output.stdout.parts();
@@ -56,10 +56,20 @@ async fn runs_commands_next_to_the_terminal() {
     assert_eq!(out.exit, Some(Exit::Code(0)));
     assert!(!out.timed_out);
 
+    let mut observed = Vec::new();
     let out = sessions
-        .exec(session.id, "fail", ExecOptions::default())
+        .exec_with_output(
+            session.id,
+            "fail",
+            ExecOptions::default(),
+            |stream, bytes| {
+                assert!(matches!(stream, ExecStream::Stderr));
+                observed.extend_from_slice(bytes);
+            },
+        )
         .await
         .unwrap();
+    assert_eq!(observed, b"boom\n");
     assert_eq!(stderr(&out), "boom\n");
     assert_eq!(out.exit, Some(Exit::Code(3)));
 

@@ -13,13 +13,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::Host;
-use nexssh_core::exec::{Captured, ExecOptions, ExecOutput, Exit};
+use nexssh_core::exec::{Captured, ExecOptions, ExecOutput, ExecStream, Exit};
 use nexssh_core::sftp::{self, EntryKind, Sftp};
 use nexssh_core::{Server, SessionId};
 use serde_json::{Value, json};
 
 use super::rpc::{INVALID_PARAMS, RpcError};
-use super::{ActivityStatus, Agents, Caller, Screen};
+use super::{ActivityStatus, Agents, Caller, Event, Screen, now_ms};
 
 /// How long a question waits for the user.
 pub(super) const ANSWER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -445,7 +445,7 @@ async fn on_server<W, F>(
     work: W,
 ) -> Outcome
 where
-    W: FnOnce(SessionId) -> F,
+    W: FnOnce(SessionId, u64) -> F,
     F: Future<Output = Finished>,
 {
     let server = match resolve(app, args) {
@@ -481,8 +481,11 @@ where
     agents.update(noted.id, |a| {
         a.status = ActivityStatus::Running;
         a.session_id = Some(session);
+        if tool == "run_command" {
+            a.started_at = Some(now_ms());
+        }
     });
-    let finished = work(session).await;
+    let finished = work(session, noted.id).await;
     match finished.failure {
         None => {
             noted.end(ActivityStatus::Done, None, finished.exit_code);
@@ -574,14 +577,34 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         "run_command",
         command,
         Some(preview),
-        |session| async move {
+        |session, id| async move {
             let options = ExecOptions {
                 timeout: Duration::from_secs(timeout),
                 max_output: MAX_OUTPUT,
                 stdin: stdin.into_bytes(),
             };
             let started = Instant::now();
-            let result = app.core.sessions.exec(session, command, options).await;
+            let (mut stdout, mut stderr) = (Some(MAX_OUTPUT), Some(MAX_OUTPUT));
+            let result = app
+                .core
+                .sessions
+                .exec_with_output(session, command, options, |stream, bytes| {
+                    let remaining = match stream {
+                        ExecStream::Stdout => &mut stdout,
+                        ExecStream::Stderr => &mut stderr,
+                    };
+                    let Some(left) = *remaining else { return };
+                    let shown = bytes.len().min(left);
+                    let truncated = shown < bytes.len();
+                    *remaining = (!truncated).then_some(left - shown);
+                    let _ = app.events.send(Event::Output {
+                        id,
+                        stream,
+                        bytes: bytes[..shown].to_vec(),
+                        truncated,
+                    });
+                })
+                .await;
             match result {
                 Ok(output) => command_result(&output, started.elapsed(), timeout),
                 Err(e) => Finished::err(e.to_string()),
@@ -658,7 +681,7 @@ async fn read_file(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         "read_file",
         path,
         None,
-        |session| async move {
+        |session, _| async move {
             let read = async {
                 let sftp = sftp_of(app, session).await?;
                 let path = remote_path(&sftp, path).await?;
@@ -731,7 +754,7 @@ async fn write_file(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         "write_file",
         path,
         Some(preview),
-        |session| async move {
+        |session, _| async move {
             let write = async {
                 let sftp = sftp_of(app, session).await?;
                 let path = remote_path(&sftp, path).await?;
@@ -756,7 +779,7 @@ async fn list_directory(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         "list_directory",
         shown,
         None,
-        |session| async move {
+        |session, _| async move {
             let list = async {
                 let sftp = sftp_of(app, session).await?;
                 let path = remote_path(&sftp, path).await?;
@@ -925,7 +948,7 @@ async fn upload(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         "upload",
         &detail,
         Some(None),
-        |session| async move {
+        |session, _| async move {
             let sftp = match sftp_of(app, session).await {
                 Ok(sftp) => sftp,
                 Err(e) => return Finished::err(e),
@@ -976,7 +999,7 @@ async fn download(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         "download",
         remote,
         None,
-        |session| async move {
+        |session, _| async move {
             let sftp = match sftp_of(app, session).await {
                 Ok(sftp) => sftp,
                 Err(e) => return Finished::err(e),

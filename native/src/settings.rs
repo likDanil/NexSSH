@@ -15,6 +15,7 @@ pub fn defaults() -> Value {
     )))
     .expect("generated defaults");
     defaults["tunnelAutoStart"] = false.into();
+    defaults["showAgentCommands"] = true.into();
     defaults
 }
 
@@ -267,6 +268,7 @@ impl Settings {
         }
     }
     pub fn apply(&self, ui: &AppWindow) {
+        ui.set_show_agent_commands(self.boolean("showAgentCommands"));
         ui.set_theme(match self.text("theme") {
             "system" => -1,
             "graphite" => 1,
