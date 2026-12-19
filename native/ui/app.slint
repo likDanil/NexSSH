@@ -48,6 +48,8 @@ export component AppWindow inherits Window {
     default-font-family: Typography.family;
     default-font-weight: Typography.regular;
     default-font-size: 13px;
+    in property <bool> gpu-active;
+    in property <bool> gpu-selected;
     in-out property <string> settings-section: "general";
     in property <[SettingRow]> settings-rows;
     in property <[AssociationRow]> settings-associations;
@@ -755,6 +757,8 @@ export component AppWindow inherits Window {
         }
     if root.overlay == "settings" && !root.prompt-visible: SettingsDialog {
         section <=> root.settings-section;
+        gpu-selected: root.gpu-selected; gpu-active: root.gpu-active;
+        transferring: root.file-transfer-active;
         rows: root.settings-rows; associations: root.settings-associations; editor-choices: root.settings-editors;
         theme:root.theme;activity:root.agents-activity;show-agent-commands:root.show-agent-commands;
         color-presets:root.settings-color-presets;saved-colors:root.settings-saved-colors;save-color(value,save)=>{root.settings-save-color(value,save);}

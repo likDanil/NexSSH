@@ -61,6 +61,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let launch = instance::Launch::from_args(&args, &std::env::current_dir()?)?;
     match instance::start(&data_dir, &launch)? {
         instance::Start::Forwarded => Ok(()),
-        instance::Start::Primary(primary) => app::run(data_dir, primary, launch),
+        instance::Start::Primary(primary) => {
+            // run() owns the primary lock. Relaunch only once shutdown has
+            // released the profile and persisted the final window placement.
+            if app::run(data_dir, primary, launch)? {
+                std::process::Command::new(std::env::current_exe()?)
+                    .env_remove("SLINT_BACKEND")
+                    .spawn()?;
+            }
+            Ok(())
+        }
     }
 }

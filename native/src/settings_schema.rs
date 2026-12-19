@@ -266,14 +266,6 @@ pub fn rows(settings: &Settings, section: &str, context: &Context<'_>) -> ModelR
                     ("never", "settings.pasteNever"),
                 ],
             ));
-            let mut gpu = toggle("gpuAcceleration", "settings.gpu", "");
-            gpu.hint = if language == "ru" {
-                "Изменение отрисовки применяется после перезапуска приложения."
-            } else {
-                "Changing the renderer takes effect after restarting the application."
-            }
-            .into();
-            rows.push(gpu);
             rows.push(toggle(
                 "highlightKeywords",
                 "settings.highlight",

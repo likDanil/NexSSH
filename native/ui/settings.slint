@@ -30,21 +30,6 @@ component Field inherits Rectangle {
     opacity:root.entry.enabled ? 1:0.5;
     caption:=Text {x:root.entry.kind==5 ? 14px:0px;y:root.entry.hint=="" ? (parent.height - self.height)/2:6px;width:parent.width - root.control-width - 16px;height:self.preferred-height;text:root.entry.label;color:Theme.text;wrap:word-wrap;}
     hint:=Text {x:0px;y:caption.y+caption.height+2px;width:min(380px,parent.width - root.control-width - 16px);height:self.preferred-height;text:root.entry.hint;color:Theme.text-2;font-size:11.5px;wrap:word-wrap;}
-    if root.entry.key=="gpuAcceleration": Rectangle {
-        x:parent.width - 64px;y:5px;width:22px;height:22px;
-        accessible-role:groupbox;accessible-label:I18n.tr("settings.gpuMemoryHint");
-        Rectangle {x:4px;y:4px;width:14px;height:14px;border-radius:7px;border-width:1px;border-color:Theme.text-2;
-            Text {text:"i";color:Theme.text-2;font-size:11px;font-weight:Typography.semibold;horizontal-alignment:center;vertical-alignment:center;}
-        }
-        info-area:=TouchArea {mouse-cursor:help;}
-        // A popup captures pointer input. Keep the tooltip in the scene so hover
-        // continues to follow the icon and disappears as soon as the pointer leaves.
-        if info-area.has-hover: Rectangle {
-            x:-300px;y:-self.height - 6px;width:330px;height:tip-text.preferred-height+20px;
-            background:Theme.elevated;border-radius:7px;border-width:1px;border-color:Theme.border;
-            tip-text:=Text {x:10px;y:10px;width:parent.width - 20px;height:self.preferred-height;text:I18n.tr("settings.gpuMemoryHint");color:Theme.text;font-size:11.5px;wrap:word-wrap;}
-        }
-    }
     if root.entry.kind==1: Toggle {x:parent.width - 34px;y:root.entry.hint=="" ? (parent.height - self.height)/2:6px;label:root.entry.label;checked<=>root.entry.checked;toggled(value)=>{root.patch(root.entry.key,value ? "true":"false");}}
     if root.entry.kind==2: Select {x:parent.width - root.control-width;y:6px;width:root.control-width;choices:root.entry.choices;value<=>root.entry.value;label:root.entry.label;enabled:root.entry.enabled;chosen(value)=>{root.patch(root.entry.key,value);}}
     segments:=Segmented {x:parent.width - self.width;y:6px;visible:root.entry.kind==8;choices:root.entry.choices;value<=>root.entry.value;label:root.entry.label;chosen(value)=>{root.patch(root.entry.key,value);}}
@@ -119,6 +104,9 @@ component ServerChips inherits Rectangle {
 }
 
 export component SettingsDialog inherits Rectangle {
+    in property <bool> gpu-active;
+    in property <bool> gpu-selected;
+    in property <bool> transferring;
     in-out property <string> section: "general";
     in property <[SettingRow]> rows;
     in property <[AssociationRow]> associations;
@@ -195,6 +183,52 @@ export component SettingsDialog inherits Rectangle {
                 width: scroll.visible-width;
                 height: self.preferred-height;
                 spacing:0px;padding-top:4px;padding-bottom:0px;padding-right:10px;
+                if root.section == "terminal": VerticalLayout {
+                    padding-bottom: 12px;
+                    Rectangle {
+                        background: Theme.elevated;
+                        border-width: 1px; border-color: Theme.border; border-radius: 10px;
+                        height: renderer-content.preferred-height;
+                        renderer-content := VerticalLayout {
+                            padding: 14px; spacing: 9px;
+                            HorizontalLayout {
+                                Text {
+                                    text: I18n.tr("renderer.title"); color: Theme.text;
+                                    font-weight: Typography.semibold; vertical-alignment: center;
+                                }
+                                Segmented {
+                                    label: I18n.tr("renderer.title");
+                                    choices: [
+                                        { value: "false", label: "CPU · " + I18n.tr("renderer.cpu") },
+                                        { value: "true", label: "GPU · " + I18n.tr("renderer.gpu") }
+                                    ];
+                                    value: root.gpu-selected ? "true" : "false";
+                                    chosen(value) => { root.patch("gpuAcceleration",value); }
+                                }
+                            }
+                            Text {
+                                text: I18n.tr(root.gpu-selected ? "renderer.gpuHint" : "renderer.cpuHint");
+                                color: Theme.text-2; font-size: 12px; wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: I18n.tr("renderer.active") + " · " + (root.gpu-active ? "GPU" : "CPU")
+                                        + (root.gpu-active == root.gpu-selected ? "" : "     " + I18n.tr("renderer.next") + " · " + (root.gpu-selected ? "GPU" : "CPU"));
+                                    color: Theme.text; font-size: 12px; vertical-alignment: center;
+                                }
+                                if root.gpu-active != root.gpu-selected: Action {
+                                    text: I18n.tr("renderer.restart"); icon: "refresh"; primary: true;
+                                    enabled: !root.transferring;
+                                    clicked => { root.action("renderer-restart",""); }
+                                }
+                            }
+                            if root.transferring && root.gpu-active != root.gpu-selected: Text {
+                                text: I18n.tr("renderer.busy"); color: Theme.amber; wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
                 if root.section == "general": VerticalLayout {
                     for setting[index] in root.rows: VerticalLayout { if setting.key == "language": Field { entry <=> setting;presets:root.color-presets;saved:root.saved-colors;patch(key,value) => { root.patch(key,value); } } }
                     Rectangle {height:14px;}

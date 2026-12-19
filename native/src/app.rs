@@ -110,6 +110,7 @@ enum Dialog {
     },
     RenewToken,
     InstallUpdate,
+    RestartRenderer,
     RestoreTabs,
     DeleteServer {
         id: String,
@@ -145,6 +146,7 @@ struct App {
     collapsed: HashSet<String>,
     dialog: Option<Dialog>,
     tabs_dirty: bool,
+    restart_requested: bool,
 }
 
 impl App {
@@ -1404,11 +1406,14 @@ impl App {
             }
             return;
         }
-        let enabling_gpu = key == "gpuAcceleration"
-            && value == "true"
-            && !self.settings.boolean("gpuAcceleration");
         if let Err(error) = self.settings.set(key, value) {
             ui.set_notice(error.into());
+            return;
+        }
+        if key == "gpuAcceleration" {
+            // Renderer selection has no effect on existing terminal models.
+            ui.set_gpu_selected(self.settings.boolean(key));
+            report(ui, self.settings.flush());
             return;
         }
         self.settings.apply(ui);
@@ -1417,15 +1422,6 @@ impl App {
         }
         if key == "agentsEnabled" && value == "false" {
             self.core.sessions.revoke_server_sudo(None);
-        }
-        if enabling_gpu {
-            ui.set_notice(
-                i18n::tr(
-                    "settings.gpuEnabledNotice",
-                    i18n::resolve(self.settings.text("language")),
-                )
-                .into(),
-            );
         }
         if key.starts_with("files") || key == "language" {
             self.refresh_files(ui);
@@ -1467,7 +1463,9 @@ impl App {
             self.agents.controller.apply(&self.settings.value);
         }
         for tab in &self.tabs {
-            tab.terminal.lock().unwrap().dirty = true;
+            let mut terminal = tab.terminal.lock().unwrap();
+            self.configure_highlighting(&mut terminal);
+            terminal.dirty = true;
         }
     }
 
@@ -1520,6 +1518,27 @@ impl App {
     fn setting_action(&mut self, ui: &AppWindow, key: &str, value: &str) {
         self.settings.capture(ui);
         match key {
+            "renderer-restart" => {
+                if self.dialog.is_some()
+                    || ui.get_gpu_active() == self.settings.boolean("gpuAcceleration")
+                {
+                    return;
+                }
+                let lang = i18n::resolve(self.settings.text("language"));
+                if ui.get_file_transfer_active() {
+                    ui.set_notice(i18n::tr("renderer.busy", lang).into());
+                    return;
+                }
+                ui.set_prompt_title(i18n::tr("renderer.confirm", lang).into());
+                ui.set_prompt_detail(i18n::tr("renderer.warning", lang).into());
+                ui.set_prompt_accept_label(i18n::tr("renderer.restart", lang).into());
+                ui.set_prompt_fields(ModelRc::default());
+                ui.set_prompt_auth(false);
+                ui.set_prompt_host_key(false);
+                ui.set_prompt_can_accept(true);
+                self.dialog = Some(Dialog::RestartRenderer);
+                ui.set_prompt_visible(true);
+            }
             "tunnel-install" => self.tunnel_action(ui, TunnelAction::Install),
             "tunnel-browse" => self.tunnel_action(ui, TunnelAction::Browse),
             "tunnel-remove" => self.tunnel_action(ui, TunnelAction::Remove),
@@ -2014,6 +2033,18 @@ impl App {
         self.tabs_dirty = true;
     }
 
+    fn configure_highlighting(&self, terminal: &mut Terminal) {
+        terminal.highlighting = self.settings.boolean("highlightKeywords");
+        if terminal.highlighting {
+            let colors = &self.settings.value["highlightColors"];
+            terminal.highlight_colors = crate::highlight::KINDS.map(|kind| {
+                let hex = colors[kind].as_str().unwrap_or("").trim_start_matches('#');
+                let rgb = u32::from_str_radix(hex, 16).unwrap_or_default();
+                slint::Color::from_rgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+            });
+        }
+    }
+
     fn tick(&mut self, ui: &AppWindow) {
         self.server_editor_events(ui);
         self.service_events(ui);
@@ -2180,12 +2211,9 @@ impl App {
         };
         let mut terminal = tab.terminal.lock().unwrap();
         terminal.set_theme(ui.get_resolved_theme());
-        terminal.highlighting = self.settings.boolean("highlightKeywords");
-        terminal.highlight_colors = crate::highlight::KINDS.map(|kind| {
-            let value = self.settings.text(&format!("highlightColors.{kind}"));
-            let value = u32::from_str_radix(value.trim_start_matches('#'), 16).unwrap_or(0);
-            slint::Color::from_rgb_u8((value >> 16) as u8, (value >> 8) as u8, value as u8)
-        });
+        if terminal.dirty {
+            self.configure_highlighting(&mut terminal);
+        }
         let size = size(ui);
         if terminal.resize(size.rows as u16, size.cols as u16) {
             let _ = self.core.sessions.resize(tab.id, size);
@@ -2430,6 +2458,23 @@ impl App {
                 });
             }
             Some(Dialog::RestoreTabs) if accept => self.restore_tabs(ui),
+            Some(Dialog::RestartRenderer) if accept => {
+                if ui.get_file_transfer_active() {
+                    let lang = i18n::resolve(self.settings.text("language"));
+                    ui.set_notice(i18n::tr("renderer.busy", lang).into());
+                } else if ui.get_gpu_active() != self.settings.boolean("gpuAcceleration") {
+                    self.settings.capture_window(ui);
+                    self.settings.capture(ui);
+                    self.snapshot_tabs(self.settings.text("restoreTabs") != "never");
+                    match self.settings.flush() {
+                        Err(error) => ui.set_notice(error.to_string().into()),
+                        Ok(_) => match slint::quit_event_loop() {
+                            Ok(()) => self.restart_requested = true,
+                            Err(error) => ui.set_notice(error.to_string().into()),
+                        },
+                    }
+                }
+            }
             Some(Dialog::InstallUpdate) if accept => {
                 self.settings.capture_window(ui);
                 self.snapshot_tabs(true);
@@ -2621,9 +2666,14 @@ pub fn run(
     data_dir: std::path::PathBuf,
     mut primary: crate::instance::Primary,
     launch: crate::instance::Launch,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error>> {
     crate::logger::init();
     let settings = Settings::load(&data_dir)?;
+    let gpu_active = match std::env::var("SLINT_BACKEND").as_deref() {
+        Ok("winit-skia-software" | "winit-software" | "headless") => false,
+        Ok("winit-skia" | "winit-skia-wgpu" | "winit-skia-opengl" | "winit-femtovg") => true,
+        _ => settings.boolean("gpuAcceleration"),
+    };
     #[cfg(windows)]
     let (drop_sender, local_drops) = mpsc::channel();
     let before_redraw = Rc::new(std::cell::OnceCell::new());
@@ -2653,15 +2703,13 @@ pub fn run(
         }
         if std::env::var_os("SLINT_BACKEND").is_none() {
             backend = backend.backend_name("winit".into());
-            if !settings.boolean("gpuAcceleration") {
-                backend = backend.renderer_name("software".into());
-            } else {
-                backend = backend.renderer_name("skia".into());
-            }
+            let renderer = if gpu_active { "skia" } else { "skia-software" };
+            backend = backend.renderer_name(renderer.into());
         }
         backend.select()?;
     }
     let ui = AppWindow::new()?;
+    ui.set_gpu_active(gpu_active);
     ui.set_find_command_shift(!cfg!(target_os = "macos"));
     ui.set_file_drag_out_enabled(cfg!(windows));
     i18n::init(&ui, settings.text("language"));
@@ -2706,6 +2754,7 @@ pub fn run(
         collapsed,
         dialog: None,
         tabs_dirty: true,
+        restart_requested: false,
         server_editor: crate::server_editor::Editor::default(),
     }));
     app.borrow().servers(&ui);
@@ -3048,7 +3097,8 @@ pub fn run(
             }
         }
     }
-    let timer = Timer::default();
+    let timer = Rc::new(Timer::default());
+    let cadence = Rc::downgrade(&timer);
     let launches = primary.take_requests();
     let weak = ui.as_weak();
     let tick_app = Rc::clone(&app);
@@ -3060,6 +3110,21 @@ pub fn run(
                 open_launch_folders(&mut app, &ui, launch);
             }
             app.tick(&ui);
+            // Terminal output wakes the renderer directly. Slow service polling
+            // only when there are no live tabs and no transfer to service.
+            let delay = if !app.tabs.is_empty() || ui.get_file_transfer_active() {
+                16
+            } else if ui.window().is_minimized() || !ui.window().is_visible() {
+                150
+            } else {
+                50
+            };
+            let interval = Duration::from_millis(delay);
+            if let Some(timer) = cadence.upgrade()
+                && timer.interval() != interval
+            {
+                timer.set_interval(interval);
+            }
             #[cfg(windows)]
             app.drop_local_files(&ui, &local_drops);
         }
@@ -3100,7 +3165,7 @@ pub fn run(
     app.settings.capture(&ui);
     app.settings.flush()?;
     result?;
-    Ok(())
+    Ok(app.restart_requested)
 }
 
 #[cfg(test)]
@@ -3726,6 +3791,60 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(debug_assertions)]
+    fn renderer_settings_persist_reverse_and_confirm_safely() {
+        let (ui, app, dir) = setup();
+        let state = Rc::new(RefCell::new(app));
+        assert!(!state.borrow().settings.boolean("gpuAcceleration"));
+        ui.window().set_size(slint::LogicalSize::new(780., 480.));
+        ui.set_settings_section("terminal".into());
+        ui.set_overlay("settings".into());
+        state.borrow().refresh_settings(&ui);
+        let weak = ui.as_weak();
+        let app = Rc::clone(&state);
+        ui.on_settings_update(move |k, v| app.borrow_mut().patch_setting(&weak.unwrap(), &k, &v));
+        let weak = ui.as_weak();
+        let app = Rc::clone(&state);
+        ui.on_settings_action(move |k, v| app.borrow_mut().setting_action(&weak.unwrap(), &k, &v));
+        let item = |name| ElementHandle::find_by_accessible_label(&ui, name).next();
+        let click = |name| {
+            let button = item(name).unwrap_or_else(|| panic!("missing {name}"));
+            let pos = button.absolute_position();
+            assert!(pos.y > 0. && pos.y + button.size().height <= 480.);
+            assert!(pos.x > 0. && pos.x + button.size().width <= 780.);
+            button.invoke_accessible_default_action();
+        };
+        assert!(item("Перезапустить").is_none());
+        click("GPU · Ускоренный");
+        assert!(
+            Settings::load(dir.path())
+                .unwrap()
+                .boolean("gpuAcceleration")
+        );
+        assert!(!ui.get_gpu_active());
+        click("Перезапустить");
+        assert!(matches!(
+            state.borrow().dialog,
+            Some(Dialog::RestartRenderer)
+        ));
+        state.borrow_mut().answer(&ui, false);
+        assert!(!state.borrow().restart_requested);
+        click("CPU · Экономичный");
+        assert!(item("Перезапустить").is_none());
+        assert!(
+            !Settings::load(dir.path())
+                .unwrap()
+                .boolean("gpuAcceleration")
+        );
+        ui.set_gpu_active(true);
+        click("Перезапустить");
+        ui.set_file_transfer_active(true);
+        state.borrow_mut().answer(&ui, true);
+        assert!(!state.borrow().restart_requested);
+        assert!(!ui.get_prompt_visible());
+    }
+
     fn setup() -> (AppWindow, App, tempfile::TempDir) {
         i_slint_backend_testing::init_no_event_loop();
         let ui = AppWindow::new().unwrap();
@@ -3770,6 +3889,7 @@ mod tests {
             collapsed: HashSet::new(),
             dialog: None,
             tabs_dirty: true,
+            restart_requested: false,
             server_editor: crate::server_editor::Editor::default(),
         };
         (ui, app, dir)
