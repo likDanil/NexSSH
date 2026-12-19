@@ -543,6 +543,7 @@ async fn run_sudo(
         }
         let args: Vec<&str> = rest.iter().map(String::as_str).collect();
         match args.as_slice() {
+            ["--", "false"] => (Vec::new(), String::new(), 1),
             ["--", "sudo-test"] => {
                 let expected = password.as_deref().unwrap_or_default();
                 let half = expected.len() / 2;

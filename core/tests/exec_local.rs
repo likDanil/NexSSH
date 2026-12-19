@@ -71,6 +71,12 @@ async fn sudo_requires_approval_redacts_the_password_and_expires_on_reconnect() 
     let (result, _, _) = task.await.unwrap();
     assert_eq!(result.unwrap().exit, Some(Exit::Code(1)));
 
+    // A silent nonzero exit must not create a reusable grant.
+    let task = start_sudo(&session, "agent-1", "sudo false");
+    approve_sudo(&mut session, "sudo -- false", "sudo false", PASSWORD, true).await;
+    assert_eq!(task.await.unwrap().0.unwrap().exit, Some(Exit::Code(1)));
+    assert!(!session.core.sessions.sudo_active(session.id));
+
     for session_grant in [false, true] {
         let task = start_sudo(&session, "agent-1", "sudo true");
         approve_sudo(

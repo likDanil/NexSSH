@@ -149,7 +149,11 @@ impl SessionManager {
                         || (!selected.non_interactive() && automatic && sent_password && !accepted)
                     {
                         entry.sudo_grants.remove(caller_key);
-                    } else if remember && accepted {
+                    } else if remember
+                        && result.as_ref().is_ok_and(|output| {
+                            !output.timed_out && output.exit == Some(Exit::Code(0))
+                        })
+                    {
                         entry.sudo_grants.insert(
                             caller_key.into(),
                             if sent_password { password } else { None },

@@ -67,7 +67,7 @@ impl SudoCommand {
         // The password stays local until sudo itself emits this invocation's prompt.
         // Use the system binary rather than resolving a password recipient through PATH.
         let flags = if self.non_interactive {
-            "-n".to_owned()
+            "-k -n".to_owned()
         } else {
             format!("-k -S -p '{marker}'")
         };
@@ -232,7 +232,7 @@ mod tests {
         }
         let probe = SudoCommand::parse("sudo -n id").unwrap().unwrap();
         assert!(probe.non_interactive());
-        assert!(probe.remote_command("test").ends_with("-n -- id"));
+        assert!(probe.remote_command("test").ends_with("-k -n -- id"));
         assert!(
             SudoCommand::parse("sudo grep 'a|b' /var/log/messages").is_ok_and(|cmd| cmd.is_some())
         );
