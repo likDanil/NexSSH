@@ -147,6 +147,8 @@ export component AppWindow inherits Window {
     in property <bool> prompt-auth;
     in property <bool> prompt-host-key;
     in property <bool> prompt-agent;
+    in property <bool> prompt-sudo;
+    in property <bool> sudo-active;
     in property <bool> prompt-can-accept: true;
     in property <string> prompt-title;
     in property <string> prompt-detail;
@@ -154,6 +156,7 @@ export component AppWindow inherits Window {
     in-out property <[PromptField]> prompt-fields;
     in-out property <bool> remember-host;
     in-out property <bool> remember-agent;
+    in-out property <bool> remember-sudo;
     out property <int> terminal-cols: max(2, min(400, floor((root.width - root.sidebar-size - root.files-size - 36px) / root.cell-width)));
     out property <int> terminal-rows: max(2, min(150, floor((root.workspace-height - 22px) / root.cell-height)));
     property <length> sidebar-size: root.sidebar-hidden ? 0px : root.sidebar-width * 1px;
@@ -246,6 +249,7 @@ export component AppWindow inherits Window {
         root.focus-terminal();
     }
     callback answer-prompt(bool);
+    callback revoke-sudo();
     callback close-window();
     in property <bool> tray-available;
     in-out property <bool> close-remember;
@@ -363,7 +367,7 @@ export component AppWindow inherits Window {
                 IconButton { x: parent.width - 38px; y: 6px; icon: "sidebar"; label: I18n.tr("sidebar.hide"); clicked => { root.sidebar-hidden = true; } }
             }
             Rectangle {
-                x: root.sidebar-size + 4px; width: root.width - self.x - 176px; height: 40px;
+                x: root.sidebar-size + 4px; width: max(0px, root.width - self.x - 176px - (root.sudo-active ? 134px : 0px)); height: 40px;
                 if root.sidebar-hidden: IconButton { x:0px; y: 6px; icon: "sidebar"; label: I18n.tr("tabs.showSidebar"); clicked => { root.sidebar-hidden = false; } }
                 Flickable {
                     x: root.sidebar-hidden ? 32px : 0px; width: parent.width - self.x; height: 40px;
@@ -388,6 +392,11 @@ export component AppWindow inherits Window {
                         IconButton { width: 20px; icon: "chevronDown"; label: "Новая вкладка"; clicked => { root.overlay = root.overlay == "new" ? "" : "new"; } }
                     }
                 }
+            }
+            if root.sudo-active: Action {
+                x: root.width - 308px; y: 6px; width: 128px; height: 28px;
+                text: I18n.tr("agents.sudo.revoke"); label: I18n.tr("agents.sudo.active"); compact: true;
+                clicked => { root.revoke-sudo(); }
             }
             if root.active-tab >= 0: IconButton { x: root.width - 176px; y: 6px; icon: "more"; label: "Действия с сессией"; clicked => { root.overlay = root.overlay == "menu" ? "" : "menu"; } }
             IconButton { x: root.width - 138px; height: 40px; width: 46px; border-radius: 0px; icon: "winMin"; label: I18n.tr("window.minimize"); clicked => { root.minimized = true; } }
@@ -826,7 +835,7 @@ export component AppWindow inherits Window {
         Rectangle {
             x: (parent.width - self.width)/2;
             y: root.prompt-visible && root.prompt-auth ? (parent.height - self.height)/2 : root.height * 0.11;
-            width: min(root.prompt-visible && root.prompt-auth ? 420px : root.overlay == "settings" ? 700px : 560px, parent.width - 40px);
+            width: min(root.prompt-sudo ? 590px : root.prompt-auth ? 420px : root.overlay == "settings" ? 700px : 560px, parent.width - 40px);
             height: dialog.preferred-height;
             border-radius: 12px; border-width: 1px; border-color: Theme.border; background: Theme.bg;
             drop-shadow-blur: 32px; drop-shadow-offset-y: 10px; drop-shadow-color: root.resolved-theme == 0 ? #1a212834 : #60000000;
@@ -853,7 +862,13 @@ export component AppWindow inherits Window {
                         for field[index] in root.prompt-fields: VerticalLayout {
                             spacing: 5px;
                             Text { text: field.label; color: Theme.text-2; wrap: char-wrap; font-size: 12px; }
-                            Input { init => { if index == 0 { self.focus(); } } label:field.label;text <=> field.value; input-type: field.secret ? password : text; accepted(text) => { root.answer-prompt(true); } }
+                            Input {
+                                init => { if index == 0 { self.focus(); } }
+                                label: field.label; text <=> field.value; input-type: field.secret ? password : text;
+                                accepted(text) => {
+                                    if !root.prompt-sudo || field.secret { root.answer-prompt(true); }
+                                }
+                            }
                         }
                         if root.prompt-host-key: CheckBox { text: "Запомнить ключ сервера"; checked <=> root.remember-host; }
                     }
@@ -867,7 +882,15 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         alignment: end; spacing: 8px;
                         Action { text: I18n.tr("common.cancel"); clicked => { root.answer-prompt(false); } }
-                        Action { text: root.prompt-accept-label!="" ? root.prompt-accept-label:root.prompt-host-key ? "Доверять ключу" : I18n.tr("common.continue"); enabled: root.prompt-can-accept; primary: true; clicked => { root.answer-prompt(true); } }
+                        if !root.prompt-sudo: Action { text: root.prompt-accept-label!="" ? root.prompt-accept-label:root.prompt-host-key ? "Доверять ключу" : I18n.tr("common.continue"); enabled: root.prompt-can-accept; primary: true; clicked => { root.answer-prompt(true); } }
+                        if root.prompt-sudo: Action {
+                            text: I18n.tr("agents.sudo.untilDisconnect");
+                            clicked => { root.remember-sudo = true; root.answer-prompt(true); }
+                        }
+                        if root.prompt-sudo: Action {
+                            text: I18n.tr("agents.sudo.once"); primary: true;
+                            clicked => { root.remember-sudo = false; root.answer-prompt(true); }
+                        }
                     }
                 }
             }

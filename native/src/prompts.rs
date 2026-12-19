@@ -1,10 +1,12 @@
-use nexssh_core::{Prompt, PromptReply, known_hosts::HostKeyStatus};
-use slint::{Model, ModelRc, VecModel};
+use nexssh_core::{Prompt, PromptReply, exec::SudoPassword, known_hosts::HostKeyStatus};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::{AppWindow, PromptField};
+use crate::{AppWindow, I18n, PromptField, i18n};
 
 pub fn show(ui: &AppWindow, prompt: &Prompt) {
     ui.set_prompt_auth(true);
+    ui.set_prompt_sudo(matches!(prompt, Prompt::Sudo { .. }));
+    ui.set_remember_sudo(false);
     let field = |label: &str, secret: bool, value: &str| PromptField {
         label: label.into(),
         secret,
@@ -69,6 +71,30 @@ pub fn show(ui: &AppWindow, prompt: &Prompt) {
                 .map(|p| field(&p.text, !p.echo, ""))
                 .collect(),
         ),
+        Prompt::Sudo {
+            agent,
+            server,
+            host,
+            user,
+            command,
+        } => {
+            let language = ui.global::<I18n>().get_language();
+            let tr = |key| i18n::tr(key, &language);
+            let help = tr("agents.sudo.session");
+            let address = if user.is_empty() {
+                host.clone()
+            } else {
+                format!("{user}@{host}")
+            };
+            (
+                tr("agents.sudo.title").into(),
+                format!("{agent} · {server} ({address})\n\n{help}"),
+                vec![
+                    field(&tr("agents.sudo.command"), false, command),
+                    field(&tr("agents.sudo.password"), true, ""),
+                ],
+            )
+        }
     };
     ui.set_prompt_title(title);
     ui.set_prompt_detail(detail.into());
@@ -88,6 +114,27 @@ pub fn show(ui: &AppWindow, prompt: &Prompt) {
 pub fn reply(ui: &AppWindow, prompt: &Prompt, accept: bool) -> PromptReply {
     if !accept {
         return PromptReply::Cancel;
+    }
+    if matches!(prompt, Prompt::Sudo { .. }) {
+        let fields = ui.get_prompt_fields();
+        let command = fields
+            .row_data(0)
+            .map(|field| field.value.to_string())
+            .unwrap_or_default();
+        let password = fields
+            .row_data(1)
+            .map(|mut field| {
+                let value = SudoPassword::new(field.value.to_string());
+                field.value = "".into();
+                fields.set_row_data(1, field);
+                value
+            })
+            .unwrap_or_else(|| SudoPassword::new(String::new()));
+        return PromptReply::Sudo {
+            command,
+            password,
+            until_disconnect: ui.get_remember_sudo(),
+        };
     }
     let values: Vec<String> = ui
         .get_prompt_fields()
@@ -111,10 +158,19 @@ pub fn reply(ui: &AppWindow, prompt: &Prompt, accept: bool) -> PromptReply {
 }
 
 pub fn clear(ui: &AppWindow) {
+    if ui.get_prompt_sudo() {
+        let fields = ui.get_prompt_fields();
+        if let Some(mut field) = fields.row_data(1) {
+            field.value = "".into();
+            fields.set_row_data(1, field);
+        }
+    }
     ui.set_prompt_accept_label("".into());
     ui.set_prompt_visible(false);
     ui.set_prompt_auth(false);
     ui.set_prompt_agent(false);
+    ui.set_prompt_sudo(false);
+    ui.set_remember_sudo(false);
     ui.set_remember_agent(false);
     ui.set_prompt_fields(ModelRc::default());
     ui.set_prompt_detail("".into());

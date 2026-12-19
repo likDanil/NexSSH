@@ -22,6 +22,7 @@ thiserror = "2"
 dirs = "7"
 getrandom = "0.4"
 zeroize = "1"
+shell-words = "1"
 # Hashed known_hosts entries (HMAC-SHA1); already part of russh's dependency tree.
 hmac = "0.13"
 sha1 = "0.11"

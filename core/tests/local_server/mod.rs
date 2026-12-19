@@ -312,7 +312,9 @@ impl russh::server::Handler for SshHandler {
                     session.data(id, b"early\n".to_vec())?;
                 }
                 session.channel_success(id)?;
-                if command.starts_with("sudo ") {
+                if command.starts_with("sudo ")
+                    || command.starts_with("nexssh_sudo=/usr/bin/sudo; ")
+                {
                     let password = self.options.sudo_password.clone();
                     tokio::spawn(run_sudo(channel, command, self.root.clone(), password));
                 } else {
@@ -483,21 +485,37 @@ async fn run_sudo(
     root: PathBuf,
     password: Option<String>,
 ) {
-    let words = shell_words(&command);
+    let managed = command.strip_prefix("nexssh_sudo=/usr/bin/sudo; if [ ! -x \"$nexssh_sudo\" ]; then nexssh_sudo=/bin/sudo; fi; LC_ALL=C \"$nexssh_sudo\" ");
+    let managed_command = managed.map(|args| format!("sudo {args}"));
+    let words = shell_words(managed_command.as_deref().unwrap_or(&command));
     let mut rest = &words[1..];
     let (mut reads_password, mut no_prompt) = (false, false);
+    let mut prompt = "";
     while let Some(flag) = rest.first() {
         match flag.as_str() {
             "-n" => no_prompt = true,
             "-S" => reads_password = true,
             "-k" => {}
-            "-p" => rest = &rest[1..],
+            "-p" => {
+                rest = &rest[1..];
+                prompt = &rest[0];
+            }
             _ => break,
         }
         rest = &rest[1..];
     }
+    if managed.is_some() && password.is_some() && !no_prompt {
+        // A sudo prompt is not line-oriented and may come in separate SSH messages.
+        let half = prompt.len() / 2;
+        let _ = channel
+            .extended_data_bytes(1, prompt.as_bytes()[..half].to_vec())
+            .await;
+        let _ = channel
+            .extended_data_bytes(1, prompt.as_bytes()[half..].to_vec())
+            .await;
+    }
     let mut input = Vec::new();
-    loop {
+    while managed.is_none() || password.is_some() {
         match channel.wait().await {
             Some(russh::ChannelMsg::Data { data }) => input.extend_from_slice(&data),
             Some(russh::ChannelMsg::Eof) | None => break,
@@ -525,6 +543,18 @@ async fn run_sudo(
         }
         let args: Vec<&str> = rest.iter().map(String::as_str).collect();
         match args.as_slice() {
+            ["--", "sudo-test"] => {
+                let expected = password.as_deref().unwrap_or_default();
+                let half = expected.len() / 2;
+                // Simulate accidental input echo on both streams. No real credentials are used.
+                let _ = channel
+                    .data_bytes(expected.as_bytes()[..half].to_vec())
+                    .await;
+                let _ = channel
+                    .data_bytes(expected.as_bytes()[half..].to_vec())
+                    .await;
+                (b"\nuid=0\n".to_vec(), format!("echo: {expected}\n"), 0)
+            }
             ["true"] | ["-v"] => (Vec::new(), String::new(), 0),
             ["cat", "--", path] => match std::fs::read(on_disk(&root, path)) {
                 Ok(data) => (data, String::new(), 0),
