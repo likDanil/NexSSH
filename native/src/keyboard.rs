@@ -13,6 +13,7 @@ use slint::winit_030::{
 
 #[derive(Default)]
 pub struct Shortcuts {
+    pub before_redraw: std::rc::Rc<std::cell::OnceCell<Box<dyn Fn()>>>,
     windows: HashMap<WindowId, WindowKeys>,
     #[cfg(windows)]
     pub file_drops: Option<std::sync::mpsc::Sender<crate::drag::LocalDrop>>,
@@ -156,6 +157,11 @@ impl CustomApplicationHandler for Shortcuts {
         event: &WindowEvent,
     ) -> EventResult {
         match event {
+            WindowEvent::RedrawRequested => {
+                if let Some(draw) = self.before_redraw.get() {
+                    draw();
+                }
+            }
             #[cfg(windows)]
             WindowEvent::Focused(true) | WindowEvent::Occluded(false) => {
                 if let Some(window) = _winit_window {

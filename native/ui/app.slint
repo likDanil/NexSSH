@@ -1,3 +1,4 @@
+import { FloatingPanel } from "controls.slint";
 import { ScrollView, Palette } from "std-widgets.slint";
 import { Theme, Icon, Action, IconButton, Input, NavLink, Toggle, CheckBox } from "controls.slint";
 import { ThemeCatalog } from "theme.slint";
@@ -14,6 +15,7 @@ export { StatusMetric } from "status-bar.slint";
 export { ServerForm,ForwardRow } from "server-editor.slint";
 export { I18n,ColorTools } from "settings.slint";
 
+import { GridShape } from "grid-shape.slint";
 // Layout values come from App.svelte, Sidebar, TabBar, ServerRow, Home and Modal.
 export struct ServerRow {
     id: string, name: string, address: string, host: string, group: string,
@@ -21,7 +23,7 @@ export struct ServerRow {
 }
 export struct TabRow { title: string, status: string, state: int, local: bool }
 export struct TerminalCell {
-    row: int, col: int, span: int, text: string,
+    row: int, col: int, span: int, shape: int, text: string,
     foreground: color, background: color, bold: bool, underline: bool, ascii: bool, link: string,
 }
 export struct PromptField { label: string, secret: bool, value: string }
@@ -170,6 +172,10 @@ export component AppWindow inherits Window {
     property <length> workspace-height: max(0px, root.height - root.workspace-top - root.workspace-gutter - root.status-height);
     in property <string> resolved-font:"JetBrains Mono";
     in property <float> render-scale:1;
+    property <length> hairline: 1px / max(1, root.render-scale);
+    pure function snap(v: length) -> length {
+        return round(v / 1px * root.render-scale) * 1px / root.render-scale;
+    }
     // preferred-width is rounded up by Slint: averaging a long sample avoids
     // treating a 7.8px glyph as 8px, then accumulating drift across a text run.
     property <length> regular-advance:metrics.preferred-width/256;
@@ -307,7 +313,7 @@ export component AppWindow inherits Window {
             if key == "" { root.settings-tunnel-key-visible = false; }
         }
     }
-    changed active-tab => {if root.overlay=="" && !root.prompt-visible {root.focus-terminal();}}
+    changed active-tab => {terminal-pointer.wheel-remainder = 0px; if root.overlay=="" && !root.prompt-visible {root.focus-terminal();}}
 
     metrics := Text {width:0px;height:0px;text:"MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";font-family:root.resolved-font;font-size:root.font-size*1px;font-weight:400;visible:false;}
     bold-metrics:=Text {width:0px;height:0px;text:metrics.text;font-family:root.resolved-font;font-size:root.font-size*1px;font-weight:650;visible:false;}
@@ -384,9 +390,17 @@ export component AppWindow inherits Window {
                             border-radius: 8px; border-width: 1px;
                             border-color: index == root.active-tab ? (Theme.variant == 0 ? Theme.control-border : Theme.border-soft) : transparent;
                             background: index == root.active-tab ? Theme.surface : tab-touch.has-hover ? Theme.hover : transparent;
+                            animate background, border-color { duration: 115ms; easing: ease-out; }
+                            Rectangle {
+                                height: root.snap(2px); y: parent.height - self.height;
+                                width: index == root.active-tab ? min(42px, parent.width * 0.38) : 0px;
+                                x: root.snap((parent.width - self.width) / 2);
+                                background: Theme.primary; border-radius: 1px;
+                                animate width { duration: 145ms; easing: ease-out; }
+                            }
                             accessible-role: AccessibleRole.tab; accessible-label: tab.title;
                             accessible-action-default => { root.select-tab(index); keyboard.focus(); }
-                            if !tab.local: Rectangle { x: 11px; y: 11.5px; width: 7px; height: 7px; border-radius: 4px; border-width: tab.state == 0 ? 1.5px : 0px; border-color: Theme.text-3; background: tab.state == 2 ? Theme.green : tab.state == 1 ? Theme.amber : transparent; }
+                            if !tab.local: Rectangle { x: 11px; y: 11px; width: 8px; height: 8px; border-radius: 4px; border-width: tab.state == 0 ? 1.5px : 0px; border-color: Theme.text-3; background: tab.state == 2 ? Theme.green : tab.state == 1 ? Theme.amber : transparent; }
                             if tab.local: Icon { name: "terminal"; x: 7px; y: 8px; width: 14px; height: 14px; colorize: tab.state == 2 ? Theme.green : Theme.text-2; }
                             tab-name := Text { x: 26px; width: parent.width - 50px; height: parent.height; text: tab.title; font-weight: Typography.medium; color: index == root.active-tab ? Theme.text : Theme.text-2; vertical-alignment: center; overflow: elide; }
                             tab-touch := TouchArea { clicked => { root.select-tab(index); keyboard.focus(); } }
@@ -428,18 +442,23 @@ export component AppWindow inherits Window {
                         visible: !server.hidden;
                         border-radius: server.header ? 6px : 8px;
                         background: !server.header && root.selected-server == server.id ? Theme.active : row-touch.has-hover ? Theme.hover : transparent;
+                        animate background { duration: 95ms; easing: ease-out; }
+                        if !server.header && root.selected-server == server.id: Rectangle {
+                            x: 1px; y: 10px; height: 20px; width: root.snap(3px);
+                            background: Theme.primary; border-radius: 2px;
+                        }
                         accessible-role: button; accessible-label: server.name;
                         accessible-action-default => { if server.header { root.toggle-group(server.group); } else { root.connect-server(server.id); keyboard.focus(); } }
                         if server.header: Rectangle {
                             y: 4px; height: 28px;
                             Icon { name: server.collapsed ? "chevronRight" : "chevronDown"; x: 4px; y: 8px; width: 12px; height: 12px; colorize: Theme.text-2; }
-                            Text { x: 24px; width: parent.width - 50px; height: 28px; text: server.name; color: Theme.text-2; font-size: 11.5px; font-weight: Typography.semibold; vertical-alignment: center; overflow: elide; }
-                            Text { x: parent.width - 28px; width: 22px; height: 28px; text: server.count; color: Theme.text-3; font-size: 11.5px; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { x: 24px; width: parent.width - 50px; height: 28px; text: server.name; color: Theme.text-2; font-size: 12px; font-weight: Typography.semibold; vertical-alignment: center; overflow: elide; }
+                            Text { x: parent.width - 28px; width: 22px; height: 28px; text: server.count; color: Theme.text-3; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
                         }
                         if !server.header: Rectangle {
                             Rectangle { x: 12px; y: 17px; width: 7px; height: 7px; border-radius: 4px; background: server.state == 2 ? Theme.green : server.state == 1 ? Theme.amber : Theme.text-3; }
                             Text { x: 29px; y: 4px; width: parent.width - 63px; height: 17px; text: server.name; color: Theme.text; font-weight: Typography.medium; overflow: elide; }
-                            Text { x: 29px; y: 21px; width: parent.width - 63px; height: 15px; text: server.host; color: Theme.text-2; font-size: 11.5px; overflow: elide; }
+                            Text { x: 29px; y: 21px; width: parent.width - 63px; height: 15px; text: server.host; color: Theme.text-2; font-size: 12px; overflow: elide; }
                         }
                         row-touch := TouchArea { clicked => { if server.header { root.toggle-group(server.group); } else { root.connect-server(server.id); keyboard.focus(); } } pointer-event(event)=>{if !server.header && event.button==PointerEventButton.right && event.kind==PointerEventKind.up {row-menu.show();}} }
                         row-menu:=ServerMenu {x:parent.width - 30px;y:6px;visible:!server.header;open-session:server.open-session;server-name:server.name;action(command)=>{root.server-action(command,server.id);}}
@@ -472,11 +491,12 @@ export component AppWindow inherits Window {
             x: root.sidebar-size + root.workspace-gutter; y: root.workspace-top;
             width: root.width - root.sidebar-size - root.files-size - 2 * root.workspace-gutter;
             height: root.workspace-height;
-            border-radius: 10px; border-width: 1px; border-color: Theme.border;
+            border-radius: 10px; border-width: root.hairline; border-color: Theme.border;
             background: Theme.surface;
             clip: true;
             terminal := Rectangle {
-                x: 17px; y: 13px; width: parent.width - 24px; height: max(0px, parent.height - root.agent-commands-height - 22px);
+                x: root.snap(surface.x + 17px) - surface.x;
+                y: root.snap(surface.y + 13px) - surface.y; width: parent.width - 24px; height: max(0px, parent.height - root.agent-commands-height - 22px);
                 clip: true;
                 visible: root.active-tab >= 0;
                 keyboard := FocusScope {
@@ -484,6 +504,7 @@ export component AppWindow inherits Window {
                     key-pressed(event) => { root.terminal-key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift); accept }
                 }
                 terminal-pointer := TouchArea {
+                    property <length> wheel-remainder;
                     property <string> pressed-link;
                     property <bool> link-dragged;
                     property <bool> selection-dragged;
@@ -541,7 +562,13 @@ export component AppWindow inherits Window {
                             if self.pressed && self.pressed-link == "" {
                                 root.scroll-selection(event.delta-y > 0px ? 3 : -3, self.pointer-row, self.pointer-col);
                             } else {
-                                root.scroll-terminal(event.delta-y > 0px ? 3 : -3);
+                                // Winit delivers 60 logical pixels per wheel notch.
+                                self.wheel-remainder += event.delta-y;
+                                let rows = floor(abs(self.wheel-remainder) / 20px) * (self.wheel-remainder < 0px ? -1 : 1);
+                                if rows != 0 {
+                                    self.wheel-remainder -= rows * 20px;
+                                    root.scroll-terminal(rows);
+                                }
                             }
                         }
                         accept
@@ -559,8 +586,12 @@ export component AppWindow inherits Window {
                 for cell in root.cells: Rectangle {
                     x: cell.col * root.cell-width; y: cell.row * root.cell-height;
                     width: cell.span * root.cell-width; height: root.cell-height; background: cell.background;
-                    Text {x:0px;y:0px;width:parent.width;height:parent.height;text:cell.text;color:cell.foreground;font-family:root.resolved-font;font-size:root.font-size*1px;font-weight:cell.bold ? 650:400;horizontal-alignment:left;vertical-alignment:center;wrap:no-wrap;letter-spacing:cell.ascii ? root.cell-width - (cell.bold ? root.bold-advance:root.regular-advance):0px;}
-                    if cell.underline: Rectangle { y: parent.height - 2px; height: 1px; background: cell.foreground; }
+                    if cell.shape != 0: GridShape {
+                        width: parent.width; height: parent.height;
+                        shape: cell.shape; ink: cell.foreground; scale-factor: root.render-scale;
+                    }
+                    if cell.shape == 0: Text {x:0px;y:0px;width:parent.width;height:parent.height;text:cell.text;color:cell.foreground;font-family:root.resolved-font;font-size:root.font-size*1px;font-weight:cell.bold ? 650:400;horizontal-alignment:left;vertical-alignment:center;wrap:no-wrap;letter-spacing:cell.ascii ? root.cell-width - (cell.bold ? root.bold-advance:root.regular-advance):0px;}
+                    if cell.underline: Rectangle { y: parent.height - 2px; height: root.hairline; background: cell.foreground; }
                 }
                 if root.cursor-visible && (!root.cursor-blink || root.cursor-phase): Rectangle {
                     x: root.cursor-col * root.cell-width; y: root.cursor-row * root.cell-height + (root.cursor-style == "underline" ? root.cell-height - 1px : 0px);
@@ -583,7 +614,7 @@ export component AppWindow inherits Window {
                     link-target := Text {
                         x: 8px; width: parent.width - 16px; height: parent.height;
                         text: terminal-pointer.hovered-link;
-                        color: Theme.text; font-size: 11.5px; vertical-alignment: center; overflow: elide;
+                        color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide;
                     }
                 }
             }
@@ -648,11 +679,12 @@ export component AppWindow inherits Window {
                     for server in root.home-servers: Rectangle {
                         height: server.header ? 32px : 38px;
                         border-radius: 8px; background: home-row.has-hover && !server.header ? Theme.hover : transparent;
-                        if server.header: Text { x: 10px; height: 32px; text: server.name; color: Theme.text-2; font-size: 11.5px; font-weight: Typography.semibold; vertical-alignment: center; }
+                        animate background { duration: 95ms; easing: ease-out; }
+                        if server.header: Text { x: 10px; height: 32px; text: server.name; color: Theme.text-2; font-size: 12px; font-weight: Typography.semibold; vertical-alignment: center; }
                         if !server.header: Rectangle {
                             Rectangle { x: 12px; y: 16px; width: 6px; height: 6px; border-radius: 3px; background: server.state == 2 ? Theme.green : Theme.text-3; }
                             Text { x: 32px; width: parent.width * 0.28 - 32px; height: 38px; text: server.name; color: Theme.text; font-weight: Typography.medium; vertical-alignment: center; overflow: elide; }
-                            Text { x: parent.width * 0.28; width: parent.width * 0.45; height: 38px; text: server.address; color: Theme.text-2; font-family: root.resolved-font; font-size: 11.5px; vertical-alignment: center; overflow: elide; }
+                            Text { x: parent.width * 0.28; width: parent.width * 0.45; height: 38px; text: server.address; color: Theme.text-2; font-family: root.resolved-font; font-size: 12px; vertical-alignment: center; overflow: elide; }
                             Text { x: parent.width * 0.75; width: parent.width * 0.25 - 34px; height: 38px; text: server.auth; color: Theme.text-2; horizontal-alignment: right; vertical-alignment: center; font-size: 11px; }
                         }
                         home-row := TouchArea { enabled: !server.header; clicked => { root.connect-server(server.id); keyboard.focus(); } pointer-event(event)=>{if !server.header && event.button==PointerEventButton.right && event.kind==PointerEventKind.up {home-menu.show();}} }
@@ -704,7 +736,7 @@ export component AppWindow inherits Window {
                     text: root.find-text == "" ? "" : root.find-status.invalid ? I18n.tr("find.invalid")
                         : root.find-status.count == 0 ? I18n.tr("find.none")
                         : root.find-status.index + " / " + root.find-status.count;
-                    width: min(self.preferred-width + 8px, 106px); font-size: 11.5px; vertical-alignment: center;
+                    width: min(self.preferred-width + 8px, 106px); font-size: 12px; vertical-alignment: center;
                     overflow: elide; color: root.find-status.invalid || root.find-status.count == 0 ? Theme.red : Theme.text-2;
                 }
                 Action { text: "Aa"; label: I18n.tr("find.caseSensitive"); compact: true; width: 28px; primary: root.find-case; ghost: true; clicked => { root.find-case = !root.find-case; root.find(0); find-input.focus(); } }
@@ -736,7 +768,7 @@ export component AppWindow inherits Window {
     Timer { interval: 500ms; running: root.cursor-blink && root.active-tab >= 0; triggered => { root.cursor-phase = !root.cursor-phase; } }
     if root.overlay == "close": Rectangle {
         background:Theme.overlay;TouchArea {}
-        Rectangle {
+        FloatingPanel {
             x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:430px;height:close-content.preferred-height;
             background:Theme.bg;border-radius:12px;border-width:1px;border-color:Theme.border;
             close-content:=VerticalLayout {
@@ -756,7 +788,8 @@ export component AppWindow inherits Window {
     // Popup actions keep the working surface as uncluttered as TabBar.svelte.
     if root.session-menu || root.overlay == "new": Rectangle {
         TouchArea { clicked => { root.close-overlay(); } }
-        menu-panel := Rectangle {
+        menu-panel := FloatingPanel {
+            compact-shadow: true;
             x: root.overlay == "terminal-menu"
                 ? max(0px, root.terminal-menu-x + self.width <= root.width
                     ? root.terminal-menu-x : root.terminal-menu-x - self.width)
@@ -781,12 +814,11 @@ export component AppWindow inherits Window {
     if root.overlay == "quick" && !root.prompt-visible: Rectangle {
         background: Theme.overlay;
         TouchArea { clicked => { root.close-overlay(); } }
-        Rectangle {
+        FloatingPanel {
             x: (parent.width - self.width)/2; y: root.height * 0.12;
             width: min(580px, parent.width - 32px);
             height: min(root.height * 0.62, 50px + 28px + 36px * (root.palette-servers.length + (root.palette-text == "" ? 0 : 1)) + 34px);
             border-radius: 14px; border-width: 1px; border-color: Theme.border; background: Theme.bg;
-            drop-shadow-blur: 32px; drop-shadow-offset-y: 10px; drop-shadow-color: root.resolved-theme == 0 ? #1a212834 : #60000000;
             TouchArea { }
             Input {
                 x: 6px; y: 0px; width: parent.width - 22px; height: 50px;
@@ -813,7 +845,7 @@ export component AppWindow inherits Window {
                         height: 36px; border-radius: 8px; background: root.palette-index == index + (root.palette-text == "" ? 0 : 1) ? Theme.hover : transparent;
                         Rectangle { x: 15px; y: 15px; width: 6px; height: 6px; border-radius: 3px; background: server.state == 2 ? Theme.green : Theme.text-3; }
                         Text { x: 38px; width: parent.width * 0.45 - 38px; height: 36px; text: server.name; color: Theme.text; vertical-alignment: center; overflow: elide; }
-                        Text { x: parent.width * 0.45; width: parent.width * 0.55 - 10px; height: 36px; text: server.address; color: Theme.text-2; font-family: root.resolved-font; font-size: 11.5px; vertical-alignment: center; overflow: elide; }
+                        Text { x: parent.width * 0.45; width: parent.width * 0.55 - 10px; height: 36px; text: server.address; color: Theme.text-2; font-family: root.resolved-font; font-size: 12px; vertical-alignment: center; overflow: elide; }
                         accessible-role: button; accessible-label: server.name;
                         accessible-action-default => { root.connect-server(server.id); }
                         TouchArea {
@@ -832,7 +864,7 @@ export component AppWindow inherits Window {
                 y: parent.height - 34px; width: parent.width; height: 34px;
                 background: Theme.frame; border-bottom-left-radius: 14px; border-bottom-right-radius: 14px;
                 Rectangle { width: parent.width; y: 0px; height: 1px; background: Theme.border-soft; }
-                Text { x: 14px; width: parent.width - 28px; height: parent.height; text: "↑  ↓  Навигация      ↵  Открыть      Ctrl+↵  Новая вкладка      esc  Закрыть"; color: Theme.text-3; font-size: 11.5px; vertical-alignment: center; }
+                Text { x: 14px; width: parent.width - 28px; height: parent.height; text: "↑  ↓  Навигация      ↵  Открыть      Ctrl+↵  Новая вкладка      esc  Закрыть"; color: Theme.text-3; font-size: 12px; vertical-alignment: center; }
             }
         }
     }
@@ -849,13 +881,12 @@ export component AppWindow inherits Window {
         height: root.prompt-visible && root.prompt-auth ? root.height - 46px - root.status-height : root.height;
         background: root.prompt-visible && root.prompt-auth ? Theme.surface.with-alpha(0.72) : Theme.overlay;
         TouchArea { clicked => { if !root.prompt-visible { root.close-overlay(); } } }
-        Rectangle {
+        FloatingPanel {
             x: (parent.width - self.width)/2;
             y: root.prompt-visible && root.prompt-auth ? (parent.height - self.height)/2 : root.height * 0.11;
             width: min(root.prompt-sudo ? 590px : root.prompt-auth ? 420px : root.overlay == "settings" ? 700px : 560px, parent.width - 40px);
             height: dialog.preferred-height;
             border-radius: 12px; border-width: 1px; border-color: Theme.border; background: Theme.bg;
-            drop-shadow-blur: 32px; drop-shadow-offset-y: 10px; drop-shadow-color: root.resolved-theme == 0 ? #1a212834 : #60000000;
             TouchArea { }
             dialog := VerticalLayout {
                 padding: root.prompt-visible && root.prompt-auth ? 18px : 20px;
@@ -934,7 +965,6 @@ export component AppWindow inherits Window {
         x:root.width - self.width - 16px;y:root.height - self.height - 16px - (root.notice!="" ? 78px:0px) - (root.update-offer && root.overlay=="" && !root.prompt-visible ? 88px:0px);
         width:min(420px,root.width - 32px,copy-measure.preferred-width+53px);height:max(40px,copy-caption.preferred-height+16px);
         border-radius:10px;border-width:1px;border-color:Theme.border;background:Theme.elevated;
-        drop-shadow-blur:24px;drop-shadow-offset-y:4px;drop-shadow-color:#40000000;
         copy-caption:=Text {x:12px;y:8px;width:parent.width - 53px;height:self.preferred-height;text:root.copy-feedback;color:Theme.text;wrap:word-wrap;}
         IconButton {x:parent.width - 32px;y:(parent.height - 24px)/2;width:24px;height:24px;icon:"x";label:I18n.tr("common.dismiss");clicked=>{root.copy-feedback="";copy-timer.stop();}}
     }

@@ -1,3 +1,4 @@
+import { FloatingPanel } from "controls.slint";
 import { Typography } from "typography.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Action, IconButton, Input, Toggle } from "controls.slint";
@@ -160,11 +161,10 @@ export component SettingsDialog inherits Rectangle {
     property <string> association-command;
     background: Theme.overlay;
     TouchArea { clicked => { root.close(); } }
-    Rectangle {
+    FloatingPanel {
         x: (parent.width - self.width)/2; y: parent.height * 0.11;
         width:min(700px,parent.width - 32px);height:min(parent.height*0.8,content.preferred-height+114px);
         border-radius: 12px; border-width: 1px; border-color: Theme.border; background: Theme.bg;
-        drop-shadow-blur: 32px; drop-shadow-offset-y: 10px; drop-shadow-color: #30000000;
         TouchArea { }
         Text { x: 20px; y: 18px; text: I18n.tr("settings.title"); color: Theme.text; font-size: 15px; font-weight: Typography.semibold; }
         Rectangle {x:20px;y:52px;width:min(parent.width - 40px,tabs.preferred-width);height:30px;border-radius:7px;background:Theme.hover;}
@@ -176,6 +176,7 @@ export component SettingsDialog inherits Rectangle {
                 for name in ["general","terminal","files","keyboard","agents","backup","about"]: Rectangle {
                     height: 26px; width: title.preferred-width + 22px; border-radius: 5px;
                     background: root.section == name ? Theme.elevated : area.has-hover ? Theme.hover : transparent;
+                    animate background { duration: 95ms; easing: ease-out; }
                     border-width: Theme.variant == 0 && root.section == name ? 1px : 0px;
                     border-color: Theme.control-border;
                     accessible-role: tab; accessible-label: I18n.tr("settings." + name);

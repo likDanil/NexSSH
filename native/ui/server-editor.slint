@@ -1,3 +1,4 @@
+import { FloatingPanel } from "controls.slint";
 import { Typography } from "typography.slint";
 import { Theme, Action, IconButton, Input, CheckBox } from "controls.slint";
 import { Select, Choice } from "select.slint";
@@ -93,11 +94,10 @@ export component ServerEditor inherits Rectangle {
     callback save(bool);
     background:Theme.overlay;
     TouchArea {clicked=>{if !root.busy {root.action("cancel");}}}
-    dialog:=Rectangle {
+    dialog:=FloatingPanel {
         x:(parent.width - self.width)/2;y:parent.height*0.11;
         width:min(600px,parent.width - 40px);height:min(parent.height*0.8,106px+max(268px,content.preferred-height)+20px+54px);
         background:Theme.bg;border-radius:12px;border-width:1px;border-color:Theme.border;
-        drop-shadow-blur:32px;drop-shadow-offset-y:10px;drop-shadow-color:#60000000;
         TouchArea {}
         Text {x:20px;y:20px;width:parent.width - 40px;height:20px;text:I18n.tr(root.form.id=="" ? "editor.titleNew":"editor.titleEdit");color:Theme.text;font-size:15px;font-weight: Typography.semibold;}
         Flickable {

@@ -100,7 +100,7 @@ fn main() {
         let stroke = if name.starts_with("win") {
             "1.2"
         } else {
-            "1.7"
+            "1.8"
         };
         let svg = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"black\" stroke-width=\"{stroke}\" stroke-linecap=\"round\" stroke-linejoin=\"round\">{}</svg>",

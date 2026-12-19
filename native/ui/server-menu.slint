@@ -7,6 +7,7 @@ component Item inherits Rectangle {
     in property <bool> danger;
     callback clicked();
     height:30px;border-radius:6px;background:area.has-hover ? Theme.hover:transparent;
+    animate background { duration: 95ms; easing: ease-out; }
     accessible-role:button;accessible-label:root.label;accessible-action-default=>{root.clicked();}
     Icon {x:9px;y:8px;width:14px;height:14px;name:root.icon;colorize:root.danger ? Theme.red:Theme.text-2;}
     Text {x:33px;width:parent.width - 42px;height:30px;text:root.label;color:root.danger ? Theme.red:Theme.text;vertical-alignment:center;}
@@ -25,8 +26,8 @@ export component ServerMenu inherits Rectangle {
     Timer {interval:1ms;running:root.action-pending;triggered=>{root.action-pending=false;root.action(root.pending);}}
     IconButton {icon:"more";label:I18n.tr("server.actions")+": "+root.server-name;clicked=>{popup.show();}}
     popup:=PopupWindow {
-        x:0px;y:root.height;width:210px;height:208px;
-        Rectangle {background:Theme.elevated;border-radius:10px;border-width:1px;border-color:Theme.border;
+        x:-10px;y:root.height - 8px;width:230px;height:230px;
+        Rectangle {x:10px;y:8px;width:210px;height:208px;drop-shadow-offset-y:3px;drop-shadow-blur:10px;drop-shadow-color:#00000038;background:Theme.elevated;border-radius:10px;border-width:1px;border-color:Theme.border;
             VerticalLayout {padding:6px;spacing:2px;
                 Item {label:I18n.tr(root.open-session ? "server.goToSession":"server.connect");icon:"terminal";clicked=>{root.choose("connect");}}
                 Item {label:I18n.tr("server.newSession");icon:"plus";clicked=>{root.choose("new-session");}}

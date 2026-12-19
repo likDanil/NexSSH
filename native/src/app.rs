@@ -23,6 +23,7 @@ use crate::{
 type SharedTerminal = Arc<Mutex<Terminal>>;
 
 struct Sink {
+    window: slint::Weak<AppWindow>,
     token: u64,
     terminal: SharedTerminal,
     events: mpsc::Sender<(u64, SessionEvent)>,
@@ -34,7 +35,38 @@ impl EventSink for Sink {
     }
     fn output(&self, data: Vec<u8>) {
         // Keep raw output off the UI queue: memory is bounded by the parser's scrollback.
-        self.terminal.lock().unwrap().process(&data);
+        let mut terminal = self.terminal.lock().unwrap();
+        let wake = !terminal.dirty;
+        terminal.process(&data);
+        drop(terminal);
+        // Only the first packet of a pending frame wakes the event loop.
+        if wake {
+            let _ = self
+                .window
+                .upgrade_in_event_loop(|ui| ui.window().request_redraw());
+        }
+    }
+}
+
+fn present_terminal(ui: &AppWindow, mut terminal: std::sync::MutexGuard<'_, Terminal>) {
+    if terminal.dirty {
+        let cells = terminal.frame();
+        let screen = terminal.parser.screen();
+        let (row, col) = screen.cursor_position();
+        let hidden = screen.hide_cursor();
+        let offset = screen.scrollback();
+
+        let character: slint::SharedString = screen
+            .cell(row, col)
+            .map_or("", |cell| cell.contents())
+            .into();
+        drop(terminal);
+        terminal::present(ui, cells);
+        ui.set_cursor_row(row.into());
+        ui.set_cursor_col(col.into());
+        ui.set_cursor_character(character);
+        ui.set_cursor_visible(!hidden && offset == 0);
+        ui.set_scrollback(offset as i32);
     }
 }
 
@@ -1891,6 +1923,7 @@ impl App {
         let token = self.next_token;
         self.next_token += 1;
         let sink = Arc::new(Sink {
+            window: ui.as_weak(),
             token,
             terminal: Arc::clone(&terminal),
             events: self.sender.clone(),
@@ -2160,22 +2193,7 @@ impl App {
         if ui.get_find_open() {
             ui.set_find_status(terminal.find_status());
         }
-        if terminal.dirty {
-            terminal::present(ui, terminal.frame());
-            let screen = terminal.parser.screen();
-            let (row, col) = screen.cursor_position();
-            ui.set_cursor_row(row.into());
-            ui.set_cursor_col(col.into());
-            ui.set_cursor_character(
-                screen
-                    .cell(row, col)
-                    .map_or("", |cell| cell.contents())
-                    .into(),
-            );
-            ui.set_cursor_visible(!screen.hide_cursor() && screen.scrollback() == 0);
-            ui.set_scrollback(screen.scrollback() as i32);
-        }
-        drop(terminal);
+        present_terminal(ui, terminal);
         if self.dialog.is_none()
             && let Some((id, prompt)) = tab.prompts.front()
         {
@@ -2608,9 +2626,11 @@ pub fn run(
     let settings = Settings::load(&data_dir)?;
     #[cfg(windows)]
     let (drop_sender, local_drops) = mpsc::channel();
+    let before_redraw = Rc::new(std::cell::OnceCell::new());
     // The inspector installs its own headless backend when the first window is made.
     if std::env::var("SLINT_BACKEND").as_deref() != Ok("headless") {
-        let shortcuts = crate::keyboard::Shortcuts::default();
+        let mut shortcuts = crate::keyboard::Shortcuts::default();
+        shortcuts.before_redraw = before_redraw.clone();
         #[cfg(windows)]
         let shortcuts = {
             let mut shortcuts = shortcuts;
@@ -2635,6 +2655,8 @@ pub fn run(
             backend = backend.backend_name("winit".into());
             if !settings.boolean("gpuAcceleration") {
                 backend = backend.renderer_name("software".into());
+            } else {
+                backend = backend.renderer_name("skia".into());
             }
         }
         backend.select()?;
@@ -2701,6 +2723,22 @@ pub fn run(
         app.borrow_mut().services.check_updates();
     }
     // Each callback owns a weak UI handle so closing the window releases its component tree.
+    // Present once per native redraw. The service timer remains a fallback
+    // for headless windows, PTY resize, control events and protocol replies.
+    let weak_app = Rc::downgrade(&app);
+    let weak_ui = ui.as_weak();
+    let _ = before_redraw.set(Box::new(move || {
+        if let (Some(app), Some(ui)) = (weak_app.upgrade(), weak_ui.upgrade())
+            && let Ok(state) = app.try_borrow()
+            && let Some(tab) = state.active()
+            && let Ok(terminal) = tab.terminal.try_lock()
+            && terminal.dirty
+            && ui.window().is_visible()
+            && !ui.window().is_minimized()
+        {
+            present_terminal(&ui, terminal);
+        }
+    }));
     macro_rules! bind {
         ($callback:ident, |$state:ident, $window:ident $(, $arg:ident)*| $body:block) => {{
             let state = Rc::clone(&app);
@@ -2887,8 +2925,9 @@ pub fn run(
     bind!(on_terminal_key, |state, window, text, ctrl, alt, shift| {
         state.key(&window, &text, ctrl, alt, shift);
     });
-    bind!(on_scroll_terminal, |state, _window, lines| {
+    bind!(on_scroll_terminal, |state, window, lines| {
         state.scroll(lines);
+        window.window().request_redraw();
     });
     bind!(on_scroll_selection, |state, _window, lines, row, col| {
         if let Some(tab) = state.active() {

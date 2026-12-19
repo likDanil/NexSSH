@@ -23,7 +23,10 @@ export component Action inherits Rectangle {
     border-width: Theme.variant == 0 && focus.has-focus ? 2px : 1px;
     border-color: root.primary || (Theme.variant == 0 && focus.has-focus) ? Theme.primary
         : root.ghost && !(Theme.variant == 0 && root.compact) ? transparent : Theme.control-border;
-    background: root.primary ? Theme.primary : area.has-hover ? Theme.hover : root.ghost ? transparent : Theme.elevated;
+    background: area.pressed && root.enabled ? (root.primary ? Theme.primary.darker(12%) : Theme.active)
+        : root.primary ? (area.has-hover ? Theme.primary.brighter(7%) : Theme.primary)
+        : area.has-hover ? Theme.hover : root.ghost ? transparent : Theme.elevated;
+    animate background, border-color { duration: 95ms; easing: ease-out; }
     opacity: root.enabled ? 1 : Theme.variant == 0 ? 0.75 : 0.5;
     accessible-role: button;
     accessible-label: root.label=="" ? root.text:root.label;
@@ -61,6 +64,7 @@ export component IconButton inherits Rectangle {
     width: 28px; height: 28px; horizontal-stretch: 0; vertical-stretch: 0;
     border-radius: 7px;
     background: area.has-hover && root.enabled ? (root.danger ? #c42b1c : Theme.hover) : transparent;
+    animate background { duration: 95ms; easing: ease-out; }
     accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     Icon { name: root.icon; width: 16px; height: 16px; x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; colorize: area.has-hover && root.danger ? white : root.ink; }
@@ -88,6 +92,7 @@ export component Input inherits Rectangle {
     border-color: Theme.variant == 0 ? (edit.has-focus ? Theme.primary : Theme.control-border)
         : edit.has-focus ? (root.search ? Theme.border : Theme.text-3) : root.search ? transparent : Theme.border;
     background: root.bare ? transparent : root.search && !edit.has-focus ? Theme.hover : Theme.input;
+    animate background, border-color { duration: 105ms; easing: ease-out; }
     forward-focus: edit;
     accessible-role: text-input;
     accessible-label:root.label=="" ? root.placeholder:root.label;
@@ -144,6 +149,7 @@ export component CheckBox inherits Rectangle {
         border-width: keyboard.has-focus ? 2px : 1px;
         border-color: keyboard.has-focus ? Theme.focus : root.checked ? Theme.primary : Theme.text-2;
         background: root.checked ? Theme.primary : pointer.has-hover ? Theme.hover : Theme.input;
+        animate background { duration: 95ms; easing: ease-out; }
         if root.checked: Icon {
             x: 2px; y: 2px; width: 14px; height: 14px;
             name: "check"; colorize: Theme.primary-text;
@@ -184,9 +190,11 @@ export component Toggle inherits Rectangle {
     border-radius: 10px; background: root.checked ? Theme.green : Theme.active;
     border-width: Theme.variant == 0 && !root.checked ? 1px : 0px;
     border-color: Theme.control-border;
+    animate background { duration: 95ms; easing: ease-out; }
     accessible-role: switch; accessible-label: root.label; accessible-checked: root.checked;
     accessible-action-default => { root.checked = !root.checked; root.toggled(root.checked); }
     Rectangle {
+        animate x { duration: 135ms; easing: ease-out; }
         x: root.checked ? 16px : 2px; y: 2px; width: 16px; height: 16px; border-radius: 8px;
         background: Theme.variant == 0 && !root.checked ? Theme.text-2 : Theme.bg;
     }
@@ -201,12 +209,29 @@ export component NavLink inherits Rectangle {
     callback pointer-moved();
     height: 30px; border-radius: 7px;
     background: root.selected ? Theme.active : area.has-hover ? Theme.hover : transparent;
+    animate background { duration: 95ms; easing: ease-out; }
     accessible-role: button; accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
-    Icon { x: 10px; y: 7.5px; width: 15px; height: 15px; name: root.icon; colorize: Theme.text-2; }
+    Icon { x: 10px; y: 7px; width: 16px; height: 16px; name: root.icon; colorize: Theme.text-2; }
     Text { x: 35px; width: parent.width - 43px; height: parent.height; text: root.text; color: Theme.text; font-size: 13px; vertical-alignment: center; }
     area := TouchArea {
         pointer-event(event) => { if event.kind == PointerEventKind.move { root.pointer-moved(); } }
         clicked => { root.clicked(); }
     }
+}
+
+// Fade only the card, keeping the scrim and input handling immediate.
+export component FloatingPanel inherits Rectangle {
+    in property <bool> compact-shadow;
+    property <bool> entered: false;
+    opacity: entered ? 1 : 0.84;
+    animate opacity { duration: 110ms; easing: ease-out; }
+    Timer { interval: 1ms; running: !root.entered; triggered => { root.entered = true; } }
+    background: Theme.bg;
+    border-radius: compact-shadow ? 9px : 12px;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: compact-shadow ? 16px : 28px;
+    drop-shadow-offset-y: compact-shadow ? 4px : 9px;
+    drop-shadow-color: Theme.variant == 0 ? #14233a26 : #00000052;
 }

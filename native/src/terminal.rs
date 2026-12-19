@@ -196,6 +196,7 @@ pub struct Terminal {
     pub highlighting: bool,
     pub highlight_colors: [Color; 6],
     search: search::Search,
+    glyphs: std::collections::HashMap<char, SharedString>,
 }
 
 impl Terminal {
@@ -218,6 +219,7 @@ impl Terminal {
             highlighting: false,
             highlight_colors: [Color::default(); 6],
             search: search::Search::default(),
+            glyphs: Default::default(),
         }
     }
 
@@ -536,11 +538,24 @@ impl Terminal {
                     last.span += span;
                     continue;
                 }
+                // Intern single non-ASCII scalars only. Multi-codepoint clusters
+                // keep their original shaping and never enter the cache.
+                let mut chars = text.chars();
+                let single = chars.next().filter(|_| chars.next().is_none());
+                let glyph = if let Some(ch) = single.filter(|ch| !ch.is_ascii()) {
+                    if self.glyphs.len() >= 1024 && !self.glyphs.contains_key(&ch) {
+                        self.glyphs.clear();
+                    }
+                    self.glyphs.entry(ch).or_insert_with(|| text.into()).clone()
+                } else {
+                    text.into()
+                };
                 cells.push(TerminalCell {
                     row: row.into(),
                     col: col.into(),
                     span,
-                    text: text.into(),
+                    text: glyph,
+                    shape: single.map_or(0, cell_shape),
                     foreground: fg,
                     background: bg,
                     bold: cell.bold(),
@@ -551,6 +566,32 @@ impl Terminal {
             }
         }
         cells
+    }
+}
+
+// Bits L/R/U/D describe orthogonal strokes. Filled blocks and
+// Powerline separators use their own cell-sized primitives.
+fn cell_shape(ch: char) -> i32 {
+    match ch {
+        '─' => 3,
+        '│' => 12,
+        '┌' => 10,
+        '┐' => 9,
+        '└' => 6,
+        '┘' => 5,
+        '├' => 14,
+        '┤' => 13,
+        '┬' => 11,
+        '┴' => 7,
+        '┼' => 15,
+        '█' => 16,
+        '▀' => 17,
+        '▄' => 18,
+        '▌' => 19,
+        '▐' => 20,
+        '\u{e0b0}' => 21,
+        '\u{e0b2}' => 22,
+        _ => 0,
     }
 }
 
@@ -664,6 +705,21 @@ pub fn encode_key(text: &str, control: bool, alt: bool, shift: bool, application
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_shapes_preserve_unicode_text_and_cell_offsets() {
+        let mut term = Terminal::new(2, 30);
+        term.process("Я┌─┐█\u{e0b0}界".as_bytes());
+        let cells = term.frame();
+        assert_eq!(
+            cells.iter().map(|c| c.shape).collect::<Vec<_>>(),
+            [0, 10, 3, 9, 16, 21, 0]
+        );
+        assert_eq!(cells[6].col, 6);
+        assert_eq!(cells[6].span, 2);
+        assert_eq!(cells[1].text.as_str(), "┌");
+        assert_eq!(term.frame(), cells);
+    }
 
     #[test]
     fn presentation_reuses_model_and_handles_edits_growth_shrink_and_clear() {
