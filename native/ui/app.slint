@@ -638,7 +638,13 @@ export component AppWindow inherits Window {
                     Rectangle { height: 18px; }
                     Text { text: I18n.tr("home.welcome"); color: Theme.text; font-size: 20px; font-weight: Typography.semibold; horizontal-alignment: center; }
                     Rectangle { height: 8px; }
-                    Text { text: "Добавьте первый сервер или импортируйте хосты, которые уже есть в ~/.ssh/config."; max-width: 400px; color: Theme.text-2; wrap: word-wrap; horizontal-alignment: center; }
+                    Text {
+                        text: I18n.tr("home.welcomeBody");
+                        color: Theme.text-2;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        horizontal-stretch: 1;
+                    }
                     Rectangle { height: 22px; }
                     if surface.width >= 740px: HorizontalLayout {
                         alignment: center; spacing: 8px;

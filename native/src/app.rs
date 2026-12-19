@@ -3704,6 +3704,28 @@ mod tests {
         assert_eq!(saved.text("filesSort"), "size");
     }
 
+    #[test]
+    #[cfg(debug_assertions)]
+    fn welcome_body_tracks_heading_center() {
+        let (ui, _app, _dir) = setup();
+        ui.set_active_tab(-1);
+        for lang in ["ru", "en"] {
+            i18n::apply(&ui, lang);
+            for width in [780.0, 1180.0, 1688.0] {
+                ui.window().set_size(slint::LogicalSize::new(width, 740.0));
+                let center = |key| {
+                    let label = i18n::tr(key, lang).replace("{file}", "~/.ssh/config");
+                    let item = ElementHandle::find_by_accessible_label(&ui, &label)
+                        .next()
+                        .unwrap_or_else(|| panic!("missing {label}"));
+                    assert!(item.size().width > 0.0);
+                    item.absolute_position().x + item.size().width / 2.0
+                };
+                assert!((center("home.welcome") - center("home.welcomeBody")).abs() < 1.0);
+            }
+        }
+    }
+
     fn setup() -> (AppWindow, App, tempfile::TempDir) {
         i_slint_backend_testing::init_no_event_loop();
         let ui = AppWindow::new().unwrap();

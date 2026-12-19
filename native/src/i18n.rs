@@ -24,8 +24,14 @@ pub fn tr(key: &str, language: &str) -> String {
 }
 
 pub fn init(ui: &AppWindow, language: &str) {
-    ui.global::<I18n>()
-        .on_translate(|key, language| tr(&key, &language).into());
+    ui.global::<I18n>().on_translate(|key, language| {
+        let text = tr(&key, &language);
+        if key.as_str() == "home.welcomeBody" {
+            text.replace("{file}", "~/.ssh/config").into()
+        } else {
+            text.into()
+        }
+    });
     apply(ui, language);
 }
 
