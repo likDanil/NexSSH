@@ -16,6 +16,13 @@ export { ServerForm,ForwardRow } from "server-editor.slint";
 export { I18n,ColorTools } from "settings.slint";
 
 import { GridShape } from "grid-shape.slint";
+component TabClose inherits IconButton {
+    in property <bool> tab-highlighted;
+    show-icon: root.tab-highlighted || root.hovered;
+    icon: "x";
+    label: I18n.tr("session.closeTab");
+}
+
 // Layout values come from App.svelte, Sidebar, TabBar, ServerRow, Home and Modal.
 export struct ServerRow {
     id: string, name: string, address: string, host: string, group: string,
@@ -391,7 +398,7 @@ export component AppWindow inherits Window {
                             width: min(200px, max(96px, tab-name.preferred-width + 57px)); height: 30px;
                             border-radius: 8px; border-width: 1px;
                             border-color: index == root.active-tab ? (Theme.variant == 0 ? Theme.control-border : Theme.border-soft) : transparent;
-                            background: index == root.active-tab ? Theme.surface : tab-touch.has-hover ? Theme.hover : transparent;
+                            background: index == root.active-tab ? Theme.surface : (tab-touch.has-hover || tab-close.hovered) ? Theme.hover : transparent;
                             animate background, border-color { duration: 115ms; easing: ease-out; }
                             Rectangle {
                                 height: root.snap(2px); y: parent.height - self.height;
@@ -406,7 +413,11 @@ export component AppWindow inherits Window {
                             if tab.local: Icon { name: "terminal"; x: 7px; y: 8px; width: 14px; height: 14px; colorize: tab.state == 2 ? Theme.green : Theme.text-2; }
                             tab-name := Text { x: 26px; width: parent.width - 50px; height: parent.height; text: tab.title; font-weight: Typography.medium; color: index == root.active-tab ? Theme.text : Theme.text-2; vertical-alignment: center; overflow: elide; }
                             tab-touch := TouchArea { clicked => { root.select-tab(index); keyboard.focus(); } }
-                            IconButton { x: parent.width - 24px; y: 6px; width: 18px; height: 18px; icon: "x"; label: I18n.tr("session.closeTab"); opacity: index == root.active-tab || tab-touch.has-hover ? 1 : 0; clicked => { root.close-tab(index); keyboard.focus(); } }
+                            tab-close := TabClose {
+                                x: parent.width - 24px; y: 6px; width: 18px; height: 18px;
+                                tab-highlighted: index == root.active-tab || tab-touch.has-hover;
+                                clicked => { root.close-tab(index); keyboard.focus(); }
+                            }
                         }
                         IconButton { icon: "plus"; label: "Новое подключение"; clicked => { root.show-quick-connect(); } }
                         IconButton { width: 20px; icon: "chevronDown"; label: "Новая вкладка"; clicked => { root.overlay = root.overlay == "new" ? "" : "new"; } }

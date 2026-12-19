@@ -55,6 +55,8 @@ export component Action inherits Rectangle {
 }
 
 export component IconButton inherits Rectangle {
+    in property <bool> show-icon: true;
+    out property <bool> hovered: area.has-hover || area.pressed;
     in property <string> icon;
     in property <string> label;
     in property <bool> danger;
@@ -67,7 +69,7 @@ export component IconButton inherits Rectangle {
     animate background { duration: 95ms; easing: ease-out; }
     accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
-    Icon { name: root.icon; width: 16px; height: 16px; x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; colorize: area.has-hover && root.danger ? white : root.ink; }
+    if root.show-icon: Icon { name: root.icon; width: 16px; height: 16px; x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; colorize: area.has-hover && root.danger ? white : root.ink; }
     area := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
 }
 

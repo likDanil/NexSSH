@@ -3845,6 +3845,42 @@ mod tests {
         assert!(!ui.get_prompt_visible());
     }
 
+    #[test]
+    #[cfg(debug_assertions)]
+    fn inactive_tab_close_stays_shown_under_pointer() {
+        let (ui, _app, _dir) = setup();
+        ui.set_tabs(ModelRc::new(VecModel::from(vec![TabRow::default(); 2])));
+        ui.set_active_tab(0);
+        let closed = Rc::new(std::cell::Cell::new(-1));
+        let capture = closed.clone();
+        ui.on_close_tab(move |index| capture.set(index));
+        let buttons =
+            ElementHandle::find_by_accessible_label(&ui, "Закрыть вкладку").collect::<Vec<_>>();
+        assert_eq!(buttons.len(), 2);
+        let shown = |n: usize| {
+            buttons[n]
+                .query_descendants()
+                .match_type_name("Icon")
+                .find_first()
+                .is_some()
+        };
+        let origin = buttons[1].absolute_position();
+        let position = slint::LogicalPosition::new(origin.x + 9., origin.y + 9.);
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(origin.x - 20., position.y),
+        });
+        assert!(shown(0) && shown(1));
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        assert!(shown(0) && shown(1));
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        assert!(shown(1));
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert_eq!(closed.get(), 1);
+        assert_eq!(ui.get_active_tab(), 0);
+    }
+
     fn setup() -> (AppWindow, App, tempfile::TempDir) {
         i_slint_backend_testing::init_no_event_loop();
         let ui = AppWindow::new().unwrap();
