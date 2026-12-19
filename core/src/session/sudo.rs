@@ -119,7 +119,7 @@ impl SessionManager {
                 }
 
                 let secret = (!selected.non_interactive())
-                    .then(|| password.as_ref())
+                    .then_some(password.as_ref())
                     .flatten();
                 let mut input = SudoInput::new(secret.map(|secret| secret.as_str()));
                 let remote = selected.remote_command(input.marker());
