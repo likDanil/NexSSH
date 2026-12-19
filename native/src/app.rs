@@ -223,6 +223,7 @@ impl App {
                 } => {
                     if access_changed {
                         self.agents.controller.forget_server(&server.id);
+                        self.core.sessions.revoke_server_sudo(Some(&server.id));
                     }
                     self.servers(ui);
                     if connect {
@@ -231,6 +232,7 @@ impl App {
                 }
                 crate::server_editor::Outcome::Deleted { id, name } => {
                     self.agents.controller.forget_server(&id);
+                    self.core.sessions.revoke_server_sudo(Some(&id));
                     self.servers(ui);
                     if ui.get_overlay() == "server" && ui.get_server_form().id == id {
                         self.server_editor.cancel(ui);
@@ -1365,6 +1367,7 @@ impl App {
                 };
                 report(ui, self.core.store.save_server(server));
                 self.agents.controller.forget_server(id);
+                self.core.sessions.revoke_server_sudo(Some(id));
                 self.refresh_settings(ui);
             }
             return;
@@ -1379,6 +1382,9 @@ impl App {
         self.settings.apply(ui);
         if (key == "tunnelAutoStart" || key == "agentsEnabled") && value == "false" {
             self.tunnel.send(TunnelAction::CancelStartup);
+        }
+        if key == "agentsEnabled" && value == "false" {
+            self.core.sessions.revoke_server_sudo(None);
         }
         if enabling_gpu {
             ui.set_notice(
@@ -2020,7 +2026,14 @@ impl App {
                     tab.message = message.unwrap_or_else(|| status_text(status).into());
                     self.tabs_dirty = true;
                 }
-                SessionEvent::Prompt { id, prompt } => tab.prompts.push_back((id, prompt)),
+                SessionEvent::Prompt { id, prompt } => {
+                    let sudo = matches!(&prompt, Prompt::Sudo { .. });
+                    tab.prompts.push_back((id, prompt));
+                    if sudo {
+                        let _ = ui.show();
+                        ui.window().set_minimized(false);
+                    }
+                }
                 SessionEvent::PromptClosed { id } => {
                     tab.prompts.retain(|(p, _)| *p != id);
                     if matches!(self.dialog, Some(Dialog::Auth { id: current, .. }) if current == id)
@@ -2039,6 +2052,15 @@ impl App {
                 _ => {}
             }
         }
+        if self.dialog.is_none()
+            && let Some(index) = self
+                .tabs
+                .iter()
+                .position(|tab| matches!(tab.prompts.front(), Some((_, Prompt::Sudo { .. }))))
+            && self.active != Some(index)
+        {
+            self.select(ui, index);
+        }
         // Replies such as ConPTY's initial cursor query must also work in background tabs.
         for tab in &self.tabs {
             let replies = tab.terminal.lock().unwrap().replies();
@@ -2048,6 +2070,12 @@ impl App {
         }
         if agents_changed || self.tabs_dirty {
             self.refresh_agent_commands(ui);
+        }
+        let sudo_active = self
+            .active()
+            .is_some_and(|tab| self.core.sessions.sudo_active(tab.id));
+        if ui.get_sudo_active() != sudo_active {
+            ui.set_sudo_active(sudo_active);
         }
         if self.tabs_dirty {
             self.metrics
@@ -2374,6 +2402,7 @@ impl App {
                     .answer(id, accept, accept && ui.get_remember_agent());
             }
             Some(Dialog::RenewToken) if accept => {
+                self.core.sessions.revoke_server_sudo(None);
                 self.tunnel.send(TunnelAction::Stop);
                 let agents = Arc::clone(&self.agents.controller);
                 let core = Arc::clone(&self.core);
@@ -2914,6 +2943,12 @@ pub fn run(
     });
     bind!(on_answer_prompt, |state, window, accept| {
         state.answer(&window, accept);
+    });
+    bind!(on_revoke_sudo, |state, window| {
+        if let Some(tab) = state.active() {
+            state.core.sessions.revoke_sudo(tab.id);
+            window.set_sudo_active(false);
+        }
     });
 
     let tray = if std::env::var("SLINT_BACKEND").is_ok_and(|s| s == "headless") {

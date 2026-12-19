@@ -18,6 +18,10 @@ use crate::error::{Error, Result};
 use crate::i18n;
 use crate::session::handler::ClientHandler;
 
+mod sudo;
+pub(crate) use sudo::SudoInput;
+pub use sudo::{SudoCommand, SudoEvent, SudoPassword};
+
 /// How a command is run.
 #[derive(Debug, Clone)]
 pub struct ExecOptions {
@@ -123,6 +127,16 @@ pub(crate) async fn run(
     handle: &Handle<ClientHandler>,
     command: &str,
     options: ExecOptions,
+    on_output: impl FnMut(ExecStream, &[u8]),
+) -> Result<ExecOutput> {
+    run_channel(handle, command, options, None, on_output).await
+}
+
+pub(crate) async fn run_channel(
+    handle: &Handle<ClientHandler>,
+    command: &str,
+    options: ExecOptions,
+    mut sudo: Option<&mut SudoInput<'_>>,
     mut on_output: impl FnMut(ExecStream, &[u8]),
 ) -> Result<ExecOutput> {
     let channel = handle.channel_open_session().await?;
@@ -131,7 +145,8 @@ pub(crate) async fn run(
     writer.exec(true, command).await?;
 
     // The input waits until the server took the command.
-    let mut stdin = Some(options.stdin);
+    let mut waiting_for_acceptance = true;
+    let mut stdin = sudo.is_none().then_some(options.stdin);
     let mut input: Option<tokio::task::JoinHandle<()>> = None;
     let mut output = ExecOutput {
         stdout: Captured::new(options.max_output),
@@ -147,20 +162,62 @@ pub(crate) async fn run(
                 // The answer to the request is taken wherever it comes: other messages may
                 // come first (OpenSSH widens a new channel's window right away).
                 Some(ChannelMsg::Success) => {
+                    waiting_for_acceptance = false;
                     if let Some(stdin) = stdin.take() {
                         input = Some(send_input(Arc::clone(&writer), stdin));
                     }
+                    if let Some(sudo) = sudo.as_deref_mut()
+                        && !sudo.has_password() {
+                        writer.eof().await?;
+                    }
                 }
-                Some(ChannelMsg::Failure) if stdin.is_some() => {
+                Some(ChannelMsg::Failure) if waiting_for_acceptance => {
                     return Err(Error::invalid(i18n::exec_refused()));
                 }
                 Some(ChannelMsg::Data { data }) => {
-                    output.stdout.push(&data);
-                    on_output(ExecStream::Stdout, &data);
+                    let filtered;
+                    let data = if let Some(sudo) = sudo.as_deref_mut() {
+                        filtered = sudo.stdout(&data);
+                        filtered.as_slice()
+                    } else { &data };
+                    if !data.is_empty() {
+                        output.stdout.push(data);
+                        on_output(ExecStream::Stdout, data);
+                    }
                 }
                 Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
-                    output.stderr.push(&data);
-                    on_output(ExecStream::Stderr, &data);
+                    let filtered;
+                    let data = if let Some(sudo) = sudo.as_deref_mut() {
+                        let (bytes, prompts) = sudo.stderr(&data);
+                        if prompts > 0 {
+                            if prompts > 1 || sudo.sent_password() {
+                                let _ = writer.close().await;
+                                return Err(Error::AuthFailed(i18n::sudo_wrong_password()));
+                            }
+                            let Some(password) = sudo.password_line() else {
+                                let _ = writer.close().await;
+                                return Err(Error::SudoNeedsPassword);
+                            };
+                            let sent = tokio::time::timeout_at(deadline.deadline(), async {
+                                writer.data(password.as_slice()).await?;
+                                writer.eof().await
+                            }).await;
+                            match sent {
+                                Ok(result) => result?,
+                                Err(_) => {
+                                    output.timed_out = true;
+                                    let _ = writer.close().await;
+                                    break;
+                                }
+                            }
+                        }
+                        filtered = bytes;
+                        filtered.as_slice()
+                    } else { &data };
+                    if !data.is_empty() {
+                        output.stderr.push(data);
+                        on_output(ExecStream::Stderr, data);
+                    }
                 }
                 Some(ChannelMsg::ExitStatus { exit_status }) => {
                     output.exit = Some(Exit::Code(exit_status));
@@ -170,7 +227,7 @@ pub(crate) async fn run(
                 }
                 Some(ChannelMsg::Close) | None => {
                     let nothing = output.exit.is_none() && output.stdout.total() == 0;
-                    if stdin.is_some() && nothing {
+                    if waiting_for_acceptance && nothing {
                         return Err(Error::Disconnected(i18n::connection_closed()));
                     }
                     break;

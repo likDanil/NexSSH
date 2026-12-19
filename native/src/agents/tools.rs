@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::Host;
-use nexssh_core::exec::{Captured, ExecOptions, ExecOutput, ExecStream, Exit};
+use nexssh_core::exec::{
+    Captured, ExecOptions, ExecOutput, ExecStream, Exit, SudoCommand, SudoEvent,
+};
 use nexssh_core::sftp::{self, EntryKind, Sftp};
 use nexssh_core::{Server, SessionId};
 use serde_json::{Value, json};
@@ -76,7 +78,7 @@ pub(super) fn list() -> Vec<Value> {
         json!({
             "name": "run_command",
             "title": "Run a command",
-            "description": "Runs a shell command on a server, like `ssh server 'command'`, over the user's SSH connection in NexSSH, and returns its exit code, stdout and stderr (long output keeps its beginning and end). There is no terminal and no input other than `stdin`, so use non-interactive commands. On servers set to ask, the user approves the command in NexSSH first.",
+            "description": "Runs a non-interactive shell command over the user's SSH connection in NexSSH and returns its exit code, stdout and stderr. Send `sudo program arguments` as a separate command without stdin. NexSSH shows the approval window unless the user already granted sudo for this SSH connection. The user can edit the command and enter a password locally. Never request a password from the user in chat or pass it as stdin.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -569,14 +571,27 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let preview = (!stdin.is_empty()).then(|| clip_lines(&stdin, 12, 1200));
+    let sudo = match SudoCommand::parse(command) {
+        Ok(sudo) => sudo,
+        Err(error) => return Outcome::error(error.to_string()),
+    };
+    if sudo.is_some() && !stdin.is_empty() {
+        return Outcome::error(
+            "Leave stdin empty for sudo. The password is entered only in NexSSH.",
+        );
+    }
+    let display = sudo.as_ref().map(SudoCommand::display);
+    let detail = display.as_deref().unwrap_or(command);
+    let confirmation = sudo
+        .is_none()
+        .then(|| (!stdin.is_empty()).then(|| clip_lines(&stdin, 12, 1200)));
     on_server(
         app,
         caller,
         args,
         "run_command",
-        command,
-        Some(preview),
+        detail,
+        confirmation,
         |session, id| async move {
             let options = ExecOptions {
                 timeout: Duration::from_secs(timeout),
@@ -585,28 +600,66 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
             };
             let started = Instant::now();
             let (mut stdout, mut stderr) = (Some(MAX_OUTPUT), Some(MAX_OUTPUT));
-            let result = app
-                .core
-                .sessions
-                .exec_with_output(session, command, options, |stream, bytes| {
-                    let remaining = match stream {
-                        ExecStream::Stdout => &mut stdout,
-                        ExecStream::Stderr => &mut stderr,
-                    };
-                    let Some(left) = *remaining else { return };
-                    let shown = bytes.len().min(left);
-                    let truncated = shown < bytes.len();
-                    *remaining = (!truncated).then_some(left - shown);
-                    let _ = app.events.send(Event::Output {
-                        id,
-                        stream,
-                        bytes: bytes[..shown].to_vec(),
-                        truncated,
-                    });
-                })
-                .await;
+            let mut emit = |stream, bytes: &[u8]| {
+                let remaining = match stream {
+                    ExecStream::Stdout => &mut stdout,
+                    ExecStream::Stderr => &mut stderr,
+                };
+                let Some(left) = *remaining else { return };
+                let shown = bytes.len().min(left);
+                let truncated = shown < bytes.len();
+                *remaining = (!truncated).then_some(left - shown);
+                let _ = app.events.send(Event::Output {
+                    id,
+                    stream,
+                    bytes: bytes[..shown].to_vec(),
+                    truncated,
+                });
+            };
+            let mut actual = None;
+            let result = match &sudo {
+                Some(sudo) => {
+                    app.core
+                        .sessions
+                        .exec_sudo_with_output(
+                            session,
+                            &caller.key,
+                            &caller.name,
+                            sudo,
+                            options,
+                            |event| match event {
+                                SudoEvent::Output(stream, bytes) => emit(stream, bytes),
+                                SudoEvent::Command(command) => {
+                                    actual = Some(command.to_string());
+                                    app.agents().update(id, |a| {
+                                        a.detail = clip(command, 500);
+                                    });
+                                }
+                            },
+                        )
+                        .await
+                }
+                None => {
+                    app.core
+                        .sessions
+                        .exec_with_output(session, command, options, emit)
+                        .await
+                }
+            };
             match result {
-                Ok(output) => command_result(&output, started.elapsed(), timeout),
+                Ok(output) => {
+                    let mut finished = command_result(&output, started.elapsed(), timeout);
+                    if let Some(command) = actual
+                        && command != detail
+                    {
+                        finished.text = format!(
+                            "Command edited by the user in NexSSH: {command}\n\n{}",
+                            finished.text
+                        );
+                    }
+                    finished
+                }
+                Err(nexssh_core::Error::Cancelled) if sudo.is_some() => Finished::err(DECLINED),
                 Err(e) => Finished::err(e.to_string()),
             }
         },

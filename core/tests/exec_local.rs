@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use common::Session;
 use local_server::{LocalServer, Options};
-use nexssh_core::SessionStatus;
-use nexssh_core::exec::{ExecOptions, ExecOutput, ExecStream, Exit};
+use nexssh_core::exec::{
+    ExecOptions, ExecOutput, ExecStream, Exit, SudoCommand, SudoEvent, SudoPassword,
+};
+use nexssh_core::{AgentAccess, Prompt, PromptReply, SessionStatus};
 
 fn stdout(output: &ExecOutput) -> String {
     let (head, tail) = output.stdout.parts();
@@ -39,6 +41,168 @@ async fn connected(server: &LocalServer, id: &str) -> Session {
     session.accept_host_key().await;
     session.expect_status(SessionStatus::Connected).await;
     session
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sudo_requires_approval_redacts_the_password_and_expires_on_reconnect() {
+    const PASSWORD: &str = "mock-password-for-ssh-test";
+    let server = LocalServer::start(Options {
+        sudo_password: Some(PASSWORD.into()),
+        ..Options::default()
+    })
+    .await;
+    let core = Arc::new(common::core());
+    let mut target = server.server();
+    target.agents = AgentAccess::Allow;
+    let target = core.store.save_server(target).unwrap();
+    let mut session = Session::open(core, target);
+    session.accept_host_key().await;
+    session.expect_status(SessionStatus::Connected).await;
+
+    let task = start_sudo(&session, "agent-1", "sudo -n sudo-test");
+    approve_sudo(
+        &mut session,
+        "sudo -n -- sudo-test",
+        "sudo -n sudo-test",
+        "",
+        false,
+    )
+    .await;
+    let (result, _, _) = task.await.unwrap();
+    assert_eq!(result.unwrap().exit, Some(Exit::Code(1)));
+
+    for session_grant in [false, true] {
+        let task = start_sudo(&session, "agent-1", "sudo true");
+        approve_sudo(
+            &mut session,
+            "sudo -- true",
+            "sudo sudo-test",
+            PASSWORD,
+            session_grant,
+        )
+        .await;
+        let (output, command, stream) = task.await.unwrap();
+        let output = output.unwrap();
+        assert_eq!(output.exit, Some(Exit::Code(0)));
+        assert_eq!(command, "sudo -- sudo-test");
+        assert_eq!(stdout(&output), "[redacted]\nuid=0\n");
+        assert_eq!(stderr(&output), "echo: [redacted]\n");
+        assert!(!stream.contains(PASSWORD));
+        assert!(!stream.contains("[nexssh-sudo-"));
+        assert_eq!(session.core.sessions.sudo_active(session.id), session_grant);
+        if !session_grant {
+            let task = start_sudo(&session, "agent-1", "sudo sudo-test");
+            approve_sudo(
+                &mut session,
+                "sudo -- sudo-test",
+                "sudo sudo-test",
+                "",
+                false,
+            )
+            .await;
+            assert!(matches!(
+                task.await.unwrap().0,
+                Err(nexssh_core::Error::SudoNeedsPassword)
+            ));
+        }
+    }
+
+    let task = start_sudo(&session, "agent-1", "sudo sudo-test");
+    let (output, _, _) = tokio::time::timeout(Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stdout(&output.unwrap()), "[redacted]\nuid=0\n");
+
+    for (caller, revoke) in [("agent-2", false), ("agent-1", true)] {
+        if revoke {
+            session.core.sessions.revoke_sudo(session.id);
+        }
+        let task = start_sudo(&session, caller, "sudo sudo-test");
+        let (id, prompt) = session.expect_prompt().await;
+        assert!(matches!(prompt, Prompt::Sudo { .. }));
+        session.answer(id, PromptReply::Cancel);
+        assert!(matches!(
+            task.await.unwrap().0,
+            Err(nexssh_core::Error::Cancelled)
+        ));
+    }
+
+    let task = start_sudo(&session, "agent-1", "sudo sudo-test");
+    approve_sudo(
+        &mut session,
+        "sudo -- sudo-test",
+        "sudo sudo-test",
+        PASSWORD,
+        true,
+    )
+    .await;
+    assert_eq!(task.await.unwrap().0.unwrap().exit, Some(Exit::Code(0)));
+    session.core.sessions.disconnect(session.id).unwrap();
+    session.expect_status(SessionStatus::Disconnected).await;
+    session.core.sessions.reconnect(session.id).unwrap();
+    session.expect_status(SessionStatus::Connected).await;
+    assert!(!session.core.sessions.sudo_active(session.id));
+    let task = start_sudo(&session, "agent-1", "sudo sudo-test");
+    let (id, prompt) = session.expect_prompt().await;
+    assert!(matches!(prompt, Prompt::Sudo { .. }));
+    session.answer(id, PromptReply::Cancel);
+    assert!(matches!(
+        task.await.unwrap().0,
+        Err(nexssh_core::Error::Cancelled)
+    ));
+    session.close().await;
+}
+
+fn start_sudo(
+    session: &Session,
+    caller: &'static str,
+    request: &'static str,
+) -> tokio::task::JoinHandle<(nexssh_core::Result<ExecOutput>, String, String)> {
+    let sessions = session.core.sessions.clone();
+    let id = session.id;
+    tokio::spawn(async move {
+        let command = SudoCommand::parse(request).unwrap().unwrap();
+        let mut actual = String::new();
+        let mut chunks = Vec::new();
+        let result = sessions
+            .exec_sudo_with_output(
+                id,
+                caller,
+                "test agent",
+                &command,
+                ExecOptions::default(),
+                |event| match event {
+                    SudoEvent::Command(command) => actual = command.to_owned(),
+                    SudoEvent::Output(_, bytes) => chunks.extend_from_slice(bytes),
+                },
+            )
+            .await;
+        (result, actual, String::from_utf8(chunks).unwrap())
+    })
+}
+
+async fn approve_sudo(
+    session: &mut Session,
+    requested: &str,
+    edited: &str,
+    password: &str,
+    until_disconnect: bool,
+) {
+    let (id, prompt) = session.expect_prompt().await;
+    let Prompt::Sudo { command, agent, .. } = prompt else {
+        panic!("expected sudo approval")
+    };
+    assert_eq!(command, requested);
+    assert_eq!(agent, "test agent");
+    session.answer(
+        id,
+        PromptReply::Sudo {
+            command: edited.into(),
+            password: SudoPassword::new(password.into()),
+            until_disconnect,
+        },
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

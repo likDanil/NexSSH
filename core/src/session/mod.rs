@@ -14,11 +14,12 @@ mod connect;
 pub(crate) mod handler;
 mod local;
 mod shell;
+mod sudo;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use russh::client::Handle;
 use serde::{Deserialize, Serialize};
@@ -27,7 +28,7 @@ use zeroize::Zeroizing;
 
 use self::handler::ClientHandler;
 use crate::error::{Error, Result};
-use crate::exec::{self, ExecOptions, ExecOutput, ExecStream};
+use crate::exec::{self, ExecOptions, ExecOutput, ExecStream, SudoPassword};
 use crate::forward::ForwardInfo;
 use crate::i18n;
 use crate::known_hosts::{HostKeyStatus, KnownHosts};
@@ -103,6 +104,14 @@ pub enum Prompt {
         instructions: String,
         prompts: Vec<KbdPrompt>,
     },
+    #[serde(rename_all = "camelCase")]
+    Sudo {
+        agent: String,
+        server: String,
+        host: String,
+        user: String,
+        command: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -125,6 +134,12 @@ pub enum PromptReply {
         value: String,
         #[serde(default)]
         remember: bool,
+    },
+    #[serde(skip)]
+    Sudo {
+        command: String,
+        password: SudoPassword,
+        until_disconnect: bool,
     },
     Answers {
         values: Vec<String>,
@@ -392,23 +407,37 @@ impl SessionManager {
 pub(crate) struct Live {
     /// The saved server it is (empty for quick connections).
     server_id: String,
+    server_name: String,
+    server_address: String,
+    user: String,
     handle: Arc<Handle<ClientHandler>>,
     sftp: Arc<tokio::sync::OnceCell<Arc<Sftp>>>,
+    ctx: Weak<SessionCtx>,
+    sudo_grants: HashMap<String, Option<SudoPassword>>,
+    sudo_revision: u64,
+    sudo_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Shared {
     pub(crate) fn set_live(
         &self,
-        id: SessionId,
-        server_id: &str,
+        ctx: &Arc<SessionCtx>,
+        server: &Server,
         handle: Arc<Handle<ClientHandler>>,
     ) {
         lock(&self.live).insert(
-            id,
+            ctx.id,
             Live {
-                server_id: server_id.to_string(),
+                server_id: server.id.clone(),
+                server_name: server.name.clone(),
+                server_address: crate::util::host_port(&server.host, server.port),
+                user: server.user.clone(),
                 handle,
                 sftp: Arc::default(),
+                ctx: Arc::downgrade(ctx),
+                sudo_grants: HashMap::new(),
+                sudo_revision: 0,
+                sudo_gate: Arc::default(),
             },
         );
         self.live_changes.send_modify(|n| *n += 1);
