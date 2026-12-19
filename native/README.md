@@ -1,8 +1,8 @@
 # NexSSH 2.0 — Slint preview
 
 Experimental native client on branch `codex/2.0.0-slint`. This is the first migration
-slice, version **2.0.0-alpha.6**, not a replacement for the 1.x release yet.
-It renders with Slint/FemtoVG and uses `nexssh-core` directly, without Tauri or a WebView.
+slice, version **2.0.0-alpha.7**, not a replacement for the 1.x release yet.
+It renders with Slint/Skia and uses `nexssh-core` directly, without Tauri or a WebView.
 
 ## Run
 
@@ -62,7 +62,7 @@ cargo run -p nexssh-slint
   backup and agent layouts. Colour swatches open an HSV picker with Hex, RGB, HSL,
   presets and saved colours. The themed scrollbar has a dedicated gutter outside
   the controls; the hidden-sidebar button stays at the left edge of the title bar.
-- CPU or GPU renderer (after restart); configurable history for new tabs.
+- Skia CPU (default for new profiles) or GPU rendering in Settings → Terminal. Restart from the settings panel to apply the change. New tabs use the configured history limit.
 - Quick SSH connection (`user@host:port`, including bracketed IPv6).
 - Multiple local and SSH sessions, switching/closing tabs and reconnecting.
 - Username, password, private-key passphrase, keyboard-interactive/2FA and host-key dialogs.
