@@ -68,13 +68,13 @@ impl AgentUi {
         let lang = i18n::resolve(language);
         let mut text = String::new();
         // Activity is stored newest first, but the transcript grows toward the bottom.
-        for entry in self
-            .status
-            .activity
-            .iter()
-            .rev()
-            .filter(|entry| entry.session_id == Some(session_id) && entry.tool == "run_command")
-        {
+        for entry in self.status.activity.iter().rev().filter(|entry| {
+            entry.session_id == Some(session_id)
+                && matches!(
+                    entry.tool.as_str(),
+                    "run_command" | crate::agents::local::TOOL
+                )
+        }) {
             if !text.is_empty() {
                 text.push_str("\n\n");
             }

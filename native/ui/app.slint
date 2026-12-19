@@ -3,7 +3,7 @@ import { ScrollView, Palette } from "std-widgets.slint";
 import { Theme, Icon, Action, IconButton, Input, NavLink, Toggle, CheckBox } from "controls.slint";
 import { ThemeCatalog } from "theme.slint";
 import "../assets/fonts/JetBrainsMono.ttf";
-import { SettingsDialog, SettingRow, AssociationRow, Choice, I18n,ColorTools,ColorValue,ColorSwatch } from "settings.slint";
+import { SettingsDialog, LocalAgentAccess, SettingRow, AssociationRow, Choice, I18n,ColorTools,ColorValue,ColorSwatch } from "settings.slint";
 import { TunnelStatus } from "secure-tunnel.slint";
 import { FilesDrawer,FileRow,EditRow } from "files.slint";
 import { ServerEditor,ServerForm,ForwardRow } from "server-editor.slint";
@@ -85,6 +85,10 @@ export component AppWindow inherits Window {
     in property <[Choice]> settings-share-options;
     in property <[Choice]> settings-snippets;
     in property <bool> settings-agents-enabled;
+    in property <bool> local-agent-supported;
+    in property <string> local-agent-access: "off";
+    property <bool> local-agent-menu: root.active-local && root.local-agent-supported && root.settings-agents-enabled;
+    property <bool> local-agent-granted: root.local-agent-menu && root.local-agent-access == "allow";
     in property <TunnelStatus> settings-tunnel;
     in property <bool> settings-tunnel-auto-start;
     in-out property <bool> settings-tunnel-key-visible;
@@ -162,6 +166,9 @@ export component AppWindow inherits Window {
     in property <bool> prompt-auth;
     in property <bool> prompt-host-key;
     in property <bool> prompt-agent;
+    in property <bool> prompt-local;
+    in property <bool> prompt-local-can-remember;
+    in property <bool> prompt-local-remembers-by-name;
     in property <bool> prompt-sudo;
     in property <bool> sudo-active;
     in property <bool> prompt-can-accept: true;
@@ -386,7 +393,7 @@ export component AppWindow inherits Window {
                 IconButton { x: parent.width - 38px; y: 6px; icon: "sidebar"; label: I18n.tr("sidebar.hide"); clicked => { root.sidebar-hidden = true; } }
             }
             Rectangle {
-                x: root.sidebar-size + 4px; width: max(0px, root.width - self.x - 176px - (root.sudo-active ? 134px : 0px)); height: 40px;
+                x: root.sidebar-size + 4px; width: max(0px, root.width - self.x - 176px - (root.sudo-active || root.local-agent-granted ? 134px : 0px)); height: 40px;
                 if root.sidebar-hidden: IconButton { x:0px; y: 6px; icon: "sidebar"; label: I18n.tr("tabs.showSidebar"); clicked => { root.sidebar-hidden = false; } }
                 Flickable {
                     x: root.sidebar-hidden ? 32px : 0px; width: parent.width - self.x; height: 40px;
@@ -423,6 +430,11 @@ export component AppWindow inherits Window {
                         IconButton { width: 20px; icon: "chevronDown"; label: "Новая вкладка"; clicked => { root.overlay = root.overlay == "new" ? "" : "new"; } }
                     }
                 }
+            }
+            if root.local-agent-granted: Action {
+                x: root.width - 308px; y: 6px; width: 128px; height: 28px;
+                text: I18n.tr("agents.localRevoke"); label: I18n.tr("agents.localFullHint"); compact: true;
+                clicked => { root.settings-update("localAgentAccess","off"); }
             }
             if root.sudo-active: Action {
                 x: root.width - 308px; y: 6px; width: 128px; height: 28px;
@@ -775,6 +787,7 @@ export component AppWindow inherits Window {
         color-presets:root.settings-color-presets;saved-colors:root.settings-saved-colors;save-color(value,save)=>{root.settings-save-color(value,save);}
         data-path:root.settings-data-path;version:root.settings-version;update-status:root.settings-update-status;update-action:root.settings-update-action;update-enabled:root.settings-update-enabled;keychain-status:root.settings-keychain-status;keychain-ok:root.settings-keychain-ok;
         agents-summary:root.settings-agents-summary;agents-error:root.settings-agents-error;share-options:root.settings-share-options;snippets:root.settings-snippets;agents-enabled:root.settings-agents-enabled;token:root.settings-agent-token;
+        local-agent-supported:root.local-agent-supported;local-agent-access:root.local-agent-access;
         select-section(section) => { root.settings-select(section); }
         patch(key,value) => { root.settings-update(key,value); }
         action(key,value) => { root.settings-action(key,value); }
@@ -818,7 +831,7 @@ export component AppWindow inherits Window {
             y: root.overlay == "terminal-menu"
                 ? max(0px, root.terminal-menu-y + self.height <= root.height
                     ? root.terminal-menu-y : root.terminal-menu-y - self.height) : 40px;
-            width: 210px; height: root.session-menu ? 194px : 86px;
+            width: 210px; height: root.session-menu ? (root.local-agent-menu ? 242px : 194px) : 86px;
             background: Theme.bg; border-radius: 10px; border-width: 1px; border-color: Theme.border;
             VerticalLayout {
                 padding: 8px; spacing: 4px;
@@ -829,6 +842,14 @@ export component AppWindow inherits Window {
                 if root.session-menu: NavLink { icon: "search"; text: I18n.tr("shortcut.find"); clicked => { root.close-overlay(); root.open-find(); } }
                 if root.session-menu: NavLink { icon: "paste"; text: I18n.tr("terminal.paste"); clicked => { root.close-overlay(); root.paste(); } }
                 if root.session-menu: NavLink {icon:"folder";text:I18n.tr("files.title");clicked=>{root.close-overlay();root.file-action("toggle","");}}
+                if root.session-menu && root.local-agent-menu: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: I18n.tr("agents.localAccess"); color: Theme.text-2; font-size: 11.5px; }
+                    LocalAgentAccess {
+                        value: root.local-agent-access;
+                        chosen(value) => { root.settings-update("localAgentAccess",value); root.close-overlay(); }
+                    }
+                }
             }
         }
     }
@@ -948,10 +969,25 @@ export component AppWindow inherits Window {
                         text: I18n.tr("agents.ask.rememberUntilExit");
                         checked <=> root.remember-agent;
                     }
+                    if root.prompt-local && !root.prompt-local-can-remember: Text {
+                        text: I18n.tr("agents.localUnnamed"); color: Theme.text-2; wrap: word-wrap;
+                    }
+                    if root.prompt-local && root.prompt-local-remembers-by-name: Text {
+                        text: I18n.tr("agents.localByName"); color: Theme.text-2; wrap: word-wrap;
+                    }
                     HorizontalLayout {
                         alignment: end; spacing: 8px;
                         Action { text: I18n.tr("common.cancel"); clicked => { root.answer-prompt(false); } }
-                        if !root.prompt-sudo: Action { text: root.prompt-accept-label!="" ? root.prompt-accept-label:root.prompt-host-key ? "Доверять ключу" : I18n.tr("common.continue"); enabled: root.prompt-can-accept; primary: true; clicked => { root.answer-prompt(true); } }
+                        if !root.prompt-sudo && !root.prompt-local: Action { text: root.prompt-accept-label!="" ? root.prompt-accept-label:root.prompt-host-key ? "Доверять ключу" : I18n.tr("common.continue"); enabled: root.prompt-can-accept; primary: true; clicked => { root.answer-prompt(true); } }
+                        if root.prompt-local: Action {
+                            text: I18n.tr("agents.localUntilClose");
+                            enabled: root.prompt-local-can-remember;
+                            clicked => { root.remember-agent = true; root.answer-prompt(true); }
+                        }
+                        if root.prompt-local: Action {
+                            text: I18n.tr("agents.localOnce"); primary: true;
+                            clicked => { root.remember-agent = false; root.answer-prompt(true); }
+                        }
                         if root.prompt-sudo: Action {
                             text: I18n.tr("agents.sudo.untilDisconnect");
                             clicked => { root.remember-sudo = true; root.answer-prompt(true); }

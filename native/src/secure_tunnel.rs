@@ -605,7 +605,7 @@ impl Running {
 }
 
 #[cfg(windows)]
-fn child_job() -> Result<std::os::windows::io::OwnedHandle> {
+pub(crate) fn child_job() -> Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows::Win32::System::JobObjects::{
         CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,

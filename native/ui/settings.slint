@@ -103,6 +103,15 @@ component ServerChips inherits Rectangle {
     }
 }
 
+export component LocalAgentAccess inherits Select {
+    label: I18n.tr("agents.localAccess");
+    choices: [
+        {value:"off",label:I18n.tr("editor.agentsOff")},
+        {value:"ask",label:I18n.tr("editor.agentsAsk")},
+        {value:"allow",label:I18n.tr("editor.agentsAllow")},
+    ];
+}
+
 export component SettingsDialog inherits Rectangle {
     in property <bool> gpu-active;
     in property <bool> gpu-selected;
@@ -127,6 +136,8 @@ export component SettingsDialog inherits Rectangle {
     in property <[Choice]> share-options;
     in property <[Choice]> snippets;
     in property <bool> agents-enabled;
+    in property <bool> local-agent-supported;
+    in property <string> local-agent-access: "off";
     in property <bool> show-agent-commands;
     in property <TunnelStatus> tunnel;
     in property <bool> tunnel-auto-start;
@@ -297,6 +308,18 @@ export component SettingsDialog inherits Rectangle {
                 }
                 if root.section=="agents": VerticalLayout {spacing:0px;
                     Row {label:I18n.tr("agents.enable");hint:I18n.tr("agents.enableHint");status:root.agents-enabled ? root.agents-summary:"";status-color:root.agents-error ? Theme.amber:Theme.green;controls-width:34px;Toggle {label:I18n.tr("agents.enable");checked:root.agents-enabled;toggled(value)=>{root.patch("agentsEnabled",value ? "true":"false");}}}
+                    if root.local-agent-supported: Row {
+                        label: I18n.tr("agents.localAccess");
+                        hint: root.local-agent-access == "allow"
+                            ? I18n.tr("agents.localFullHint") : I18n.tr("agents.localHint");
+                        controls-width: 154px;
+                        LocalAgentAccess {
+                            width: 154px;
+                            value: root.local-agent-access;
+                            enabled: root.agents-enabled;
+                            chosen(value) => { root.patch("localAgentAccess", value); }
+                        }
+                    }
                     SecureTunnel {
                         state: root.tunnel;
                         auto-start: root.tunnel-auto-start;

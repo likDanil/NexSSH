@@ -10,7 +10,7 @@ repository.workspace = true
 
 [dependencies]
 nexssh-core.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync", "net", "io-util", "io-std", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync", "net", "io-util", "io-std", "macros", "process"] }
 vt100 = { version = "0.18.1", path = "vendor/vt100" }
 arboard = { version = "3.7", default-features = false }
 serde_json.workspace = true

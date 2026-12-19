@@ -76,6 +76,7 @@ struct Tab {
     title: String,
     address: String,
     local: bool,
+    local_shell: Option<nexssh_core::LocalCommand>,
     server_id: Option<String>,
     status: SessionStatus,
     message: String,
@@ -1032,6 +1033,7 @@ impl App {
                     title: item["title"].as_str().unwrap_or("Terminal").into(),
                     address: target_address(&pending),
                     local,
+                    local_shell: None,
                     server_id,
                     status: SessionStatus::Disconnected,
                     message: i18n::tr(
@@ -1070,7 +1072,7 @@ impl App {
     fn refresh_agent_commands(&self, ui: &AppWindow) {
         ui.set_agent_commands(
             self.active()
-                .filter(|tab| !tab.local && self.settings.boolean("showAgentCommands"))
+                .filter(|_| self.settings.boolean("showAgentCommands"))
                 .map(|tab| self.agents.commands(tab.id, self.settings.text("language")))
                 .unwrap_or_default()
                 .into(),
@@ -1127,6 +1129,12 @@ impl App {
                 } => {
                     self.agents.append(id, stream, bytes, truncated);
                     changed = true;
+                }
+                crate::agents::Event::OpenLocal { revision, answer } => {
+                    if !answer.is_closed() {
+                        let target = self.agent_local_tab(ui, revision);
+                        let _ = answer.send(target);
+                    }
                 }
                 crate::agents::Event::Read(request) => {
                     let server = request["serverId"].as_str().unwrap_or("");
@@ -1240,11 +1248,19 @@ impl App {
         if self.dialog.is_none()
             && let Some(request) = self.agents.status.requests.first()
         {
+            let local = request.tool == crate::agents::local::TOOL;
             ui.set_prompt_title(format!("{} · {}", request.agent, request.server_name).into());
             ui.set_prompt_detail(
                 format!(
                     "{}\n{}\n{}",
-                    request.tool,
+                    if local {
+                        i18n::tr(
+                            "agents.localRun",
+                            i18n::resolve(self.settings.text("language")),
+                        )
+                    } else {
+                        request.tool.clone()
+                    },
                     request.detail,
                     request.preview.as_deref().unwrap_or("")
                 )
@@ -1253,13 +1269,69 @@ impl App {
             ui.set_prompt_fields(ModelRc::default());
             ui.set_prompt_host_key(false);
             ui.set_prompt_auth(false);
-            ui.set_prompt_agent(true);
+            ui.set_prompt_agent(!local);
+            ui.set_prompt_local(local);
+            ui.set_prompt_local_can_remember(local && request.can_remember);
+            ui.set_prompt_local_remembers_by_name(request.remembers_by_name);
             ui.set_remember_agent(false);
             ui.set_prompt_can_accept(true);
             ui.set_prompt_visible(true);
             self.dialog = Some(Dialog::Agent { id: request.id });
         }
         changed
+    }
+
+    fn agent_local_tab(
+        &mut self,
+        ui: &AppWindow,
+        revision: u64,
+    ) -> Result<crate::agents::local::Target, String> {
+        use crate::agents::local::{DISABLED, REVOKED, Target};
+        let scope = self.agents.controller.local.scope();
+        if !cfg!(windows) || !self.settings.boolean("agentsEnabled") || scope.mode.is_off() {
+            return Err(DISABLED.into());
+        }
+        if revision != scope.revision {
+            return Err(REVOKED.into());
+        }
+        let live_local = |tab: &&Tab| {
+            tab.local_shell.is_some()
+                && matches!(
+                    tab.status,
+                    SessionStatus::Connecting | SessionStatus::Connected
+                )
+        };
+        let existing = match scope.tab {
+            Some(id) => Some(
+                self.tabs
+                    .iter()
+                    .find(|t| t.id == id)
+                    .filter(live_local)
+                    .ok_or(REVOKED)?,
+            ),
+            None => self
+                .active()
+                .filter(live_local)
+                .or_else(|| self.tabs.iter().rev().find(live_local)),
+        };
+        let tab = if let Some(tab) = existing {
+            tab
+        } else {
+            self.open(ui, None).map_err(|e| e.to_string())?;
+            self.active()
+                .filter(live_local)
+                .ok_or("Could not open the local terminal.")?
+        };
+        let shell = tab
+            .local_shell
+            .clone()
+            .ok_or("The local shell is unavailable.")?;
+        self.agents.controller.local.claim(revision, tab.id)?;
+        Ok(Target {
+            id: tab.id,
+            shell,
+            title: tab.title.clone(),
+        })
     }
 
     fn refresh_saved_colors(&self, ui: &AppWindow) {
@@ -1392,6 +1464,42 @@ impl App {
     }
 
     fn patch_setting(&mut self, ui: &AppWindow, key: &str, value: &str) {
+        if key == "localAgentAccess" {
+            if !cfg!(windows) || !self.settings.boolean("agentsEnabled") {
+                return;
+            }
+            use nexssh_core::AgentAccess::{Allow, Ask, Off};
+            let mode = match value {
+                "off" => Off,
+                "ask" => Ask,
+                "allow" => Allow,
+                _ => return,
+            };
+            // Only Ask/Off are preferences. Full access never survives a tab or app restart.
+            if mode != Allow {
+                report(ui, self.settings.set(key, value));
+            }
+            self.agents.controller.local.choose(mode);
+            let local = |tab: &&Tab| {
+                tab.local_shell.is_some()
+                    && matches!(
+                        tab.status,
+                        SessionStatus::Connecting | SessionStatus::Connected
+                    )
+            };
+            if mode == Allow
+                && let Some(tab) = self
+                    .active()
+                    .filter(local)
+                    .or_else(|| self.tabs.iter().rev().find(local))
+            {
+                let scope = self.agents.controller.local.scope();
+                let _ = self.agents.controller.local.claim(scope.revision, tab.id);
+            }
+            self.refresh_local_agent_access(ui);
+            return;
+        }
+
         if let Some(id) = key.strip_prefix("agent-server:") {
             if let Some(mut server) = self.core.store.get(id) {
                 server.agents = match value {
@@ -1728,6 +1836,12 @@ impl App {
                     Ok(passwords) => {
                         self.files.cancel();
                         self.files.edits.stop_all();
+                        let local = &self.agents.controller.local;
+                        if let Some(id) = local.scope().tab {
+                            local.close(id);
+                        } else {
+                            local.reset();
+                        }
                         self.core.sessions.close_all();
                         self.tabs.clear();
                         self.active = None;
@@ -1919,6 +2033,10 @@ impl App {
     }
 
     fn start(&mut self, ui: &AppWindow, target: Target) {
+        let local_shell = match &target {
+            Target::Local { command, .. } => Some(command.clone()),
+            Target::Ssh(_) => None,
+        };
         let address = target_address(&target);
         let saved_target = match &target {
             Target::Ssh(s) if self.core.store.get(&s.id).is_some() => {
@@ -1957,12 +2075,19 @@ impl App {
                 (self.core.sessions.open_local(command, size, sink), title)
             }
         };
+        if local {
+            let scope = self.agents.controller.local.scope();
+            if scope.mode == nexssh_core::AgentAccess::Allow && scope.tab.is_none() {
+                let _ = self.agents.controller.local.claim(scope.revision, id);
+            }
+        }
         self.tabs.push(Tab {
             token,
             id,
             title,
             address,
             local,
+            local_shell,
             server_id,
             terminal,
             status: SessionStatus::Connecting,
@@ -2012,6 +2137,7 @@ impl App {
             ui.set_find_open(false);
         }
         let tab = self.tabs.remove(index);
+        self.agents.controller.local.close(tab.id);
         self.files.edits.stop_session(tab.id);
         self.core.sessions.close(tab.id);
         self.dialog = None;
@@ -2042,6 +2168,18 @@ impl App {
                 let rgb = u32::from_str_radix(hex, 16).unwrap_or_default();
                 slint::Color::from_rgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
             });
+        }
+    }
+
+    fn refresh_local_agent_access(&self, ui: &AppWindow) {
+        use nexssh_core::AgentAccess::{Allow, Ask, Off};
+        let mode = match self.agents.controller.local.scope().mode {
+            Off => "off",
+            Ask => "ask",
+            Allow => "allow",
+        };
+        if ui.get_local_agent_access() != mode {
+            ui.set_local_agent_access(mode.into());
         }
     }
 
@@ -2086,6 +2224,11 @@ impl App {
                 SessionEvent::Status {
                     status, message, ..
                 } => {
+                    if tab.local
+                        && matches!(status, SessionStatus::Disconnected | SessionStatus::Closed)
+                    {
+                        self.agents.controller.local.close(tab.id);
+                    }
                     tab.status = status;
                     tab.message = message.unwrap_or_else(|| status_text(status).into());
                     self.tabs_dirty = true;
@@ -2116,6 +2259,7 @@ impl App {
                 _ => {}
             }
         }
+        self.refresh_local_agent_access(ui);
         if self.dialog.is_none()
             && let Some(index) = self
                 .tabs
@@ -2712,6 +2856,7 @@ pub fn run(
     ui.set_gpu_active(gpu_active);
     ui.set_find_command_shift(!cfg!(target_os = "macos"));
     ui.set_file_drag_out_enabled(cfg!(windows));
+    ui.set_local_agent_supported(cfg!(windows));
     i18n::init(&ui, settings.text("language"));
     crate::colors::init(&ui);
     settings.apply(&ui);
@@ -3426,6 +3571,7 @@ mod tests {
             title: "Search test".into(),
             address: String::new(),
             local: true,
+            local_shell: None,
             server_id: None,
             status: SessionStatus::Connected,
             message: String::new(),
@@ -3640,6 +3786,7 @@ mod tests {
             title: "Fixture".into(),
             address: "first@fixture".into(),
             local: false,
+            local_shell: None,
             server_id: None,
             status: SessionStatus::Connected,
             message: String::new(),
@@ -4024,6 +4171,7 @@ mod tests {
             title: "Test".into(),
             address: "Test shell".into(),
             local: true,
+            local_shell: None,
             server_id: None,
             status: SessionStatus::Connected,
             message: String::new(),
@@ -4100,6 +4248,7 @@ mod tests {
                 title: format!("Tab {token}"),
                 address: format!("test@host{token}"),
                 local: false,
+                local_shell: None,
                 server_id: None,
                 status: SessionStatus::Connecting,
                 message: String::new(),
