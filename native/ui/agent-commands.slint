@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Action, Theme } from "controls.slint";
+import { Action, IconButton, Theme } from "controls.slint";
 import { I18n } from "i18n.slint";
 
 export component AgentCommandsPanel inherits Rectangle {
@@ -10,6 +10,7 @@ export component AgentCommandsPanel inherits Rectangle {
     in property <length> output-font-size: 11px;
     in property <length> output-line-height: 17px;
     in property <length> available-height;
+    callback close();
 
     property <bool> expanded: true;
     property <bool> follow-output: true;
@@ -25,6 +26,11 @@ export component AgentCommandsPanel inherits Rectangle {
     clip: true;
 
     changed active-tab => { root.follow-output = true; }
+
+    public function show-output() {
+        root.expanded = true;
+        root.follow-output = true;
+    }
 
     Rectangle { x: 0px; y: 0px; height: 1px; width: parent.width; background: Theme.border; }
     Rectangle {
@@ -64,18 +70,28 @@ export component AgentCommandsPanel inherits Rectangle {
         icon: root.expanded ? "chevronDown" : "chevronRight";
         text: I18n.tr("agents.commands");
         clicked => {
-            root.expanded = !root.expanded;
-            if root.expanded { root.follow-output = true; }
+            if root.expanded {
+                root.expanded = false;
+            } else {
+                root.show-output();
+            }
         }
     }
     Action {
         visible: root.expanded && !root.follow-output;
-        x: max(12px, parent.width - self.width - 14px);
+        x: close-button.x - self.width - 4px;
         y: 8px; height: 26px;
         compact: true; ghost: true;
         icon: "arrowDown";
         text: I18n.tr("agents.jumpToLatest");
         clicked => { root.follow-output = true; }
+    }
+    close-button := IconButton {
+        x: parent.width - self.width - 12px;
+        y: 8px; width: 26px; height: 26px;
+        icon: "x";
+        label: I18n.tr("agents.closeCommands");
+        clicked => { root.close(); }
     }
 
     // Slint sets line spacing as a factor of the font's natural line height.

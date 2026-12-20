@@ -64,6 +64,10 @@ export component AppWindow inherits Window {
     in property <string> agents-activity;
     in property <string> agent-commands;
     in property <bool> show-agent-commands: true;
+    in property <bool> agent-commands-hidden;
+    property <bool> can-reopen-agent-commands: root.show-agent-commands
+        && root.agent-commands-hidden && root.active-tab >= 0 && root.agent-commands != "";
+    callback set-agent-commands-hidden(bool);
     property <length> agent-commands-height: agent-panel.height;
     in property <[ColorSwatch]> settings-color-presets;
     in property <[ColorSwatch]> settings-saved-colors;
@@ -490,7 +494,7 @@ export component AppWindow inherits Window {
                 accessible-action-default => { root.add-server(); }
                 add-touch := TouchArea { clicked => { root.add-server(); } }
             }
-            IconButton { x: parent.width - 38px; y: parent.height - 40px; icon: "import"; label: "Импорт SSH config"; clicked => { root.import-servers(); } }
+            IconButton { x: parent.width - 38px; y: parent.height - 40px; icon: "import"; label: I18n.tr("import.sshConfig"); clicked => { root.import-servers(); } }
             TouchArea {
                 x: parent.width - 3px; width: 6px; mouse-cursor: col-resize;
                 property <float> start-width;
@@ -636,12 +640,13 @@ export component AppWindow inherits Window {
                 y: parent.height - self.height;
                 width: parent.width - 2px;
                 available-height: parent.height;
-                enabled: root.show-agent-commands && root.active-tab >= 0;
+                enabled: root.show-agent-commands && root.active-tab >= 0 && !root.agent-commands-hidden;
                 active-tab: root.active-tab;
                 transcript: root.agent-commands;
                 terminal-font: root.resolved-font;
                 output-font-size: (root.font-size - 2) * 1px;
                 output-line-height: root.cell-height;
+                close => { root.set-agent-commands-hidden(true); keyboard.focus(); }
             }
             if root.active-tab < 0 && root.servers.length == 0: Rectangle {
                 width: parent.width; height: parent.height;
@@ -652,7 +657,7 @@ export component AppWindow inherits Window {
                     Text { text: I18n.tr("home.welcome"); color: Theme.text; font-size: 20px; font-weight: Typography.semibold; horizontal-alignment: center; }
                     Rectangle { height: 8px; }
                     Text {
-                        text: I18n.tr("home.welcomeBody");
+                        text: I18n.tr("import.sshConfigWelcome");
                         color: Theme.text-2;
                         wrap: word-wrap;
                         horizontal-alignment: center;
@@ -662,7 +667,7 @@ export component AppWindow inherits Window {
                     if surface.width >= 740px: HorizontalLayout {
                         alignment: center; spacing: 8px;
                         Action { text: I18n.tr("sidebar.addServer"); icon: "plus"; primary: true; clicked => { root.add-server(); } }
-                        Action { text: I18n.tr("home.importConfig"); icon: "import"; clicked => { root.import-servers(); } }
+                        Action { text: I18n.tr("import.sshConfig"); icon: "import"; clicked => { root.import-servers(); } }
                         Action { text: I18n.tr("home.quickConnect"); icon: "zap"; ghost: true; clicked => { root.show-quick-connect(); } }
                         Action { text: I18n.tr("nav.localTerminal"); icon: "terminal"; ghost: true; clicked => { root.open-local(); keyboard.focus(); } }
                     }
@@ -671,7 +676,7 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             alignment: center; spacing: 8px;
                             Action { text: I18n.tr("sidebar.addServer"); icon: "plus"; primary: true; clicked => { root.add-server(); } }
-                            Action { text: I18n.tr("home.importConfig"); icon: "import"; clicked => { root.import-servers(); } }
+                            Action { text: I18n.tr("import.sshConfig"); icon: "import"; clicked => { root.import-servers(); } }
                         }
                         HorizontalLayout {
                             alignment: center; spacing: 8px;
@@ -818,7 +823,7 @@ export component AppWindow inherits Window {
             y: root.overlay == "terminal-menu"
                 ? max(0px, root.terminal-menu-y + self.height <= root.height
                     ? root.terminal-menu-y : root.terminal-menu-y - self.height) : 40px;
-            width: 210px; height: root.session-menu ? 194px : 86px;
+            width: 210px; height: root.session-menu ? (root.can-reopen-agent-commands ? 228px : 194px) : 86px;
             background: Theme.bg; border-radius: 10px; border-width: 1px; border-color: Theme.border;
             VerticalLayout {
                 padding: 8px; spacing: 4px;
@@ -829,6 +834,15 @@ export component AppWindow inherits Window {
                 if root.session-menu: NavLink { icon: "search"; text: I18n.tr("shortcut.find"); clicked => { root.close-overlay(); root.open-find(); } }
                 if root.session-menu: NavLink { icon: "paste"; text: I18n.tr("terminal.paste"); clicked => { root.close-overlay(); root.paste(); } }
                 if root.session-menu: NavLink {icon:"folder";text:I18n.tr("files.title");clicked=>{root.close-overlay();root.file-action("toggle","");}}
+                if root.session-menu && root.can-reopen-agent-commands: NavLink {
+                    icon: "terminal";
+                    text: I18n.tr("agents.openCommands");
+                    clicked => {
+                        root.close-overlay();
+                        agent-panel.show-output();
+                        root.set-agent-commands-hidden(false);
+                    }
+                }
             }
         }
     }
@@ -980,11 +994,10 @@ export component AppWindow inherits Window {
         IconButton { x: parent.width - 32px; y: 5px; icon: "x"; label: "Закрыть уведомление"; clicked => { root.dismiss-notice(); } }
     }
     copy-timer:=Timer {interval:3600ms;running:false;triggered=>{root.copy-feedback="";self.stop();}}
-    copy-measure:=Text {text:root.copy-feedback;visible:false;}
-    // Toasts.svelte: 16px inset, 420px maximum, 8px/12px padding and a close action.
     if root.copy-feedback!="": Rectangle {
         x:root.width - self.width - 16px;y:root.height - self.height - 16px - (root.notice!="" ? 78px:0px) - (root.update-offer && root.overlay=="" && !root.prompt-visible ? 88px:0px);
-        width:min(420px,root.width - 32px,copy-measure.preferred-width+53px);height:max(40px,copy-caption.preferred-height+16px);
+        width: min(root.width - 32px, clamp(copy-caption.preferred-width + 53px, 160px, 420px));
+        height: max(40px, copy-caption.preferred-height + 16px);
         border-radius:10px;border-width:1px;border-color:Theme.border;background:Theme.elevated;
         copy-caption:=Text {x:12px;y:8px;width:parent.width - 53px;height:self.preferred-height;text:root.copy-feedback;color:Theme.text;wrap:word-wrap;}
         IconButton {x:parent.width - 32px;y:(parent.height - 24px)/2;width:24px;height:24px;icon:"x";label:I18n.tr("common.dismiss");clicked=>{root.copy-feedback="";copy-timer.stop();}}

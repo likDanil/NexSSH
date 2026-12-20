@@ -76,6 +76,7 @@ struct Tab {
     title: String,
     address: String,
     local: bool,
+    agent_commands_hidden: bool,
     server_id: Option<String>,
     status: SessionStatus,
     message: String,
@@ -1032,6 +1033,7 @@ impl App {
                     title: item["title"].as_str().unwrap_or("Terminal").into(),
                     address: target_address(&pending),
                     local,
+                    agent_commands_hidden: false,
                     server_id,
                     status: SessionStatus::Disconnected,
                     message: i18n::tr(
@@ -1068,6 +1070,7 @@ impl App {
         }
     }
     fn refresh_agent_commands(&self, ui: &AppWindow) {
+        ui.set_agent_commands_hidden(self.active().is_some_and(|tab| tab.agent_commands_hidden));
         ui.set_agent_commands(
             self.active()
                 .filter(|tab| !tab.local && self.settings.boolean("showAgentCommands"))
@@ -1075,6 +1078,13 @@ impl App {
                 .unwrap_or_default()
                 .into(),
         );
+    }
+
+    fn set_agent_commands_hidden(&mut self, ui: &AppWindow, hidden: bool) {
+        if let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) {
+            tab.agent_commands_hidden = hidden;
+            ui.set_agent_commands_hidden(hidden);
+        }
     }
 
     fn agent_events(&mut self, ui: &AppWindow) -> bool {
@@ -1686,6 +1696,15 @@ impl App {
                         .unwrap_or_else(|| i18n::tr("settings.keychainOk", lang));
                 }
                 ServiceEvent::Notice(message) => ui.set_notice(message.into()),
+                ServiceEvent::SshConfigImported(summary) => {
+                    self.servers(ui);
+                    ui.set_notice(
+                        i18n::tr("import.sshConfigResult", lang)
+                            .replace("{added}", &summary.added.to_string())
+                            .replace("{updated}", &summary.updated.to_string())
+                            .into(),
+                    );
+                }
                 ServiceEvent::Preference(key, value) => {
                     self.patch_setting(ui, key, &value);
                     self.refresh_settings(ui);
@@ -1963,6 +1982,7 @@ impl App {
             title,
             address,
             local,
+            agent_commands_hidden: false,
             server_id,
             terminal,
             status: SessionStatus::Connecting,
@@ -2928,19 +2948,17 @@ pub fn run(
         state.server_action(&window, &action, &id);
     });
     bind!(on_import_servers, |state, window| {
-        match state.core.import_ssh_config(None, "") {
-            Ok(report) => {
-                state.servers(&window);
-                window.set_notice(
-                    format!(
-                        "Импортировано: {}, обновлено: {}",
-                        report.summary.added, report.summary.updated
-                    )
-                    .into(),
-                );
-            }
-            Err(error) => window.set_notice(error.to_string().into()),
-        }
+        use slint::winit_030::WinitWindowAccessor;
+
+        let lang = i18n::resolve(state.settings.text("language"));
+        let picker = window
+            .window()
+            .with_winit_window(|owner| rfd::FileDialog::new().set_parent(owner))
+            .unwrap_or_default()
+            .set_title(i18n::tr("import.sshConfigChooseFile", lang));
+        state
+            .services
+            .import_ssh_config(Arc::clone(&state.core), picker);
     });
     bind!(on_dismiss_notice, |_state, window| {
         window.set_notice("".into());
@@ -2967,6 +2985,9 @@ pub fn run(
     });
     bind!(on_close_tab, |state, window, index| {
         state.close(&window, index as usize);
+    });
+    bind!(on_set_agent_commands_hidden, |state, window, hidden| {
+        state.set_agent_commands_hidden(&window, hidden);
     });
     bind!(on_reconnect, |state, window| {
         state.reconnect_active(&window);
@@ -3426,6 +3447,7 @@ mod tests {
             title: "Search test".into(),
             address: String::new(),
             local: true,
+            agent_commands_hidden: false,
             server_id: None,
             status: SessionStatus::Connected,
             message: String::new(),
@@ -3529,6 +3551,85 @@ mod tests {
 
     #[test]
     #[cfg(debug_assertions)]
+    fn agent_commands_close_per_tab_and_reopen_from_session_menu() {
+        let (ui, mut app, _dir) = setup();
+        app.agent_events(&ui);
+        for id in 1..=2 {
+            app.tabs.push(Tab {
+                token: id,
+                id,
+                title: format!("SSH {id}"),
+                address: String::new(),
+                local: false,
+                agent_commands_hidden: false,
+                server_id: None,
+                status: SessionStatus::Disconnected,
+                message: String::new(),
+                terminal: Arc::new(Mutex::new(Terminal::new(24, 80))),
+                prompts: VecDeque::new(),
+                saved_target: serde_json::Value::Null,
+                pending: None,
+            });
+            app.agents.status.activity.push(crate::agents::Activity {
+                id,
+                at: 0,
+                agent: "Test agent".into(),
+                server_id: String::new(),
+                server_name: String::new(),
+                tool: "run_command".into(),
+                detail: format!("echo {id}"),
+                status: crate::agents::ActivityStatus::Done,
+                session_id: Some(id),
+                started_at: None,
+                exit_code: Some(0),
+                duration_ms: None,
+                error: None,
+            });
+        }
+        app.select(&ui, 0);
+        app.tick(&ui);
+        let app = Rc::new(RefCell::new(app));
+        let state = Rc::clone(&app);
+        let weak = ui.as_weak();
+        ui.on_set_agent_commands_hidden(move |hidden| {
+            state
+                .borrow_mut()
+                .set_agent_commands_hidden(&weak.unwrap(), hidden);
+        });
+        let click = |label| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .unwrap_or_else(|| panic!("Missing control: {label}"))
+                .invoke_accessible_default_action();
+        };
+        let open_rows = ui.get_terminal_rows();
+        assert!(ui.get_agent_commands().contains("echo 1"));
+
+        click("Закрыть команды ИИ");
+        let closed_rows = ui.get_terminal_rows();
+        assert!(closed_rows > open_rows);
+        {
+            let mut app = app.borrow_mut();
+            app.agents.status.activity[0].detail = "echo updated".into();
+            app.refresh_agent_commands(&ui);
+        }
+        assert_eq!(ui.get_terminal_rows(), closed_rows);
+
+        for (index, rows) in [(1, open_rows), (0, closed_rows)] {
+            let mut app = app.borrow_mut();
+            app.select(&ui, index);
+            app.tick(&ui);
+            assert_eq!(ui.get_terminal_rows(), rows);
+        }
+
+        ui.set_overlay("menu".into());
+        click("Показать команды ИИ");
+        assert_eq!(ui.get_terminal_rows(), open_rows);
+        assert!(ui.get_agent_commands().contains("echo updated"));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
     fn long_agent_history_keeps_settings_within_the_viewport_width() {
         let (ui, _app, _dir) = setup();
         ui.window().set_size(slint::LogicalSize::new(780.0, 740.0));
@@ -3559,6 +3660,28 @@ mod tests {
             delta_y: 0.0,
         });
         assert!((history.absolute_position().x - expected).abs() < 1.0);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn copy_notice_fits_confirmation_and_wraps_long_text() {
+        let (ui, _app, _dir) = setup();
+        ui.window().set_size(slint::LogicalSize::new(780.0, 480.0));
+        ui.invoke_show_copy_notice(i18n::tr("agents.copied", "ru").into());
+
+        let caption = ElementHandle::find_by_element_id(&ui, "AppWindow::copy-caption")
+            .next()
+            .unwrap();
+        let short_size = caption.size();
+        assert!(short_size.width >= 107.0, "{short_size:?}");
+        assert!(short_size.height < 30.0, "{short_size:?}");
+
+        ui.invoke_show_copy_notice("Copied a long connection string. ".repeat(12).into());
+        let long_size = caption.size();
+        assert!(long_size.width > short_size.width);
+        assert!(long_size.height > short_size.height);
+        let position = caption.absolute_position();
+        assert!(position.x >= 16.0 && position.x + long_size.width <= 764.0);
     }
 
     #[test]
@@ -3640,6 +3763,7 @@ mod tests {
             title: "Fixture".into(),
             address: "first@fixture".into(),
             local: false,
+            agent_commands_hidden: false,
             server_id: None,
             status: SessionStatus::Connected,
             message: String::new(),
@@ -3779,14 +3903,14 @@ mod tests {
             for width in [780.0, 1180.0, 1688.0] {
                 ui.window().set_size(slint::LogicalSize::new(width, 740.0));
                 let center = |key| {
-                    let label = i18n::tr(key, lang).replace("{file}", "~/.ssh/config");
+                    let label = i18n::tr(key, lang);
                     let item = ElementHandle::find_by_accessible_label(&ui, &label)
                         .next()
                         .unwrap_or_else(|| panic!("missing {label}"));
                     assert!(item.size().width > 0.0);
                     item.absolute_position().x + item.size().width / 2.0
                 };
-                assert!((center("home.welcome") - center("home.welcomeBody")).abs() < 1.0);
+                assert!((center("home.welcome") - center("import.sshConfigWelcome")).abs() < 1.0);
             }
         }
     }
@@ -4024,6 +4148,7 @@ mod tests {
             title: "Test".into(),
             address: "Test shell".into(),
             local: true,
+            agent_commands_hidden: false,
             server_id: None,
             status: SessionStatus::Connected,
             message: String::new(),
@@ -4100,6 +4225,7 @@ mod tests {
                 title: format!("Tab {token}"),
                 address: format!("test@host{token}"),
                 local: false,
+                agent_commands_hidden: false,
                 server_id: None,
                 status: SessionStatus::Connecting,
                 message: String::new(),

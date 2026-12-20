@@ -1,5 +1,5 @@
 //! Work that must not block the Slint event loop.
-use nexssh_core::{Core, ShellProfile, backup};
+use nexssh_core::{Core, ImportSummary, ShellProfile, backup};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -24,6 +24,7 @@ pub enum ServiceEvent {
         keychain: Option<String>,
     },
     Notice(String),
+    SshConfigImported(ImportSummary),
     Chosen(Box<backup::Backup>),
     RestorePrepared {
         backup: Box<backup::Backup>,
@@ -137,6 +138,18 @@ impl Services {
             Ok(Some(ServiceEvent::Chosen(Box::new(backup::parse(
                 &std::fs::read(path)?,
             )?))))
+        });
+    }
+    pub fn import_ssh_config(&self, core: Arc<Core>, mut picker: rfd::FileDialog) {
+        if let Some(directory) = nexssh_core::ssh_dir().filter(|path| path.is_dir()) {
+            picker = picker.set_directory(directory);
+        }
+        self.job(move || {
+            let Some(path) = picker.pick_file() else {
+                return Ok(None);
+            };
+            let report = core.import_ssh_config(Some(&path), "")?;
+            Ok(Some(ServiceEvent::SshConfigImported(report.summary)))
         });
     }
     pub fn restore(
