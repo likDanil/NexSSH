@@ -17,11 +17,11 @@ use nexssh_core::exec::{
     Captured, ExecOptions, ExecOutput, ExecStream, Exit, SudoCommand, SudoEvent,
 };
 use nexssh_core::sftp::{self, EntryKind, Sftp};
-use nexssh_core::{Server, SessionId};
+use nexssh_core::{AgentAccess, InteractiveCommand, Server, SessionId};
 use serde_json::{Value, json};
 
 use super::rpc::{INVALID_PARAMS, RpcError};
-use super::{ActivityStatus, Agents, Caller, Event, Screen, now_ms};
+use super::{ActivityStatus, Agents, Caller, Event, INTERACTIVE_APPROVAL, Screen, now_ms};
 
 /// How long a question waits for the user.
 pub(super) const ANSWER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -29,6 +29,7 @@ pub(super) const ANSWER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(150);
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
 const MAX_TIMEOUT_SECS: u64 = 600;
+const INTERACTIVE_PREFIX: &str = "nexssh:pty ";
 /// Kept of each of a command's stdout and stderr: about 8k tokens each at most.
 const MAX_OUTPUT: usize = 32 * 1024;
 const READ_DEFAULT: u64 = 100_000;
@@ -78,7 +79,7 @@ pub(super) fn list() -> Vec<Value> {
         json!({
             "name": "run_command",
             "title": "Run a command",
-            "description": "Runs a non-interactive shell command over the user's SSH connection in NexSSH and returns its exit code, stdout and stderr. Send `sudo program arguments` as a separate command without stdin. NexSSH shows the approval window unless the user already granted sudo for this SSH connection. The user can edit the command and enter a password locally. Never request a password from the user in chat or pass it as stdin.",
+            "description": "Runs a shell command over the user's SSH connection in NexSSH. Uses SSH exec by default or a dedicated shell with a PTY if enabled for the server. To request interactive SSH for a command, prefix the command with `nexssh:pty ` (e.g. `nexssh:pty show version`). NexSSH asks for approval unless this agent has permission for the current tab. The output ends when the shell prompt returns. Leave stdin empty in that mode. Send `sudo program arguments` as a separate command without stdin or the PTY prefix. NexSSH shows the sudo approval window unless the user already granted sudo for this SSH connection. Never request a password in chat or pass it as stdin.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -321,13 +322,19 @@ fn list_servers(app: &Host) -> Outcome {
             nexssh_core::AgentAccess::Allow => "full access",
             _ => "commands and changes need the user's approval",
         };
+        let mode = if s.agent_interactive_ssh {
+            "; interactive SSH (PTY) by default"
+        } else {
+            ""
+        };
         let _ = writeln!(
             text,
-            "- {}{id}: {}{group}; {state}; {access}",
+            "- {}{id}: {}{group}; {state}; {access}{mode}",
             s.name,
             s.destination()
         );
     }
+    text.push_str("\nFor an interactive SSH command, use the `nexssh:pty ` command prefix. NexSSH asks for approval unless this agent has permission for the current tab.\n");
     Outcome::ok(text.trim_end())
 }
 
@@ -435,15 +442,20 @@ impl Drop for Noted<'_> {
     }
 }
 
-/// Runs `work` on a connected session of the server the agent names. `ask`: the user must
-/// allow it first (on servers set to ask), with this preview.
+enum Confirmation {
+    ServerAccess(Option<String>),
+    InteractiveRequest,
+}
+
+/// Runs `work` on a connected session of the server the agent names, with the
+/// appropriate confirmation.
 async fn on_server<W, F>(
     app: &Host,
     caller: &Caller,
     args: &Value,
     tool: &str,
     detail: &str,
-    ask: Option<Option<String>>,
+    ask: Option<Confirmation>,
     work: W,
 ) -> Outcome
 where
@@ -454,32 +466,94 @@ where
         Ok(server) => server,
         Err(message) => return Outcome::error(message),
     };
+    on_resolved_server(app, caller, server, tool, detail, ask, work).await
+}
+
+async fn on_resolved_server<W, F>(
+    app: &Host,
+    caller: &Caller,
+    server: Server,
+    tool: &str,
+    detail: &str,
+    ask: Option<Confirmation>,
+    work: W,
+) -> Outcome
+where
+    W: FnOnce(SessionId, u64) -> F,
+    F: Future<Output = Finished>,
+{
     let agents = app.agents();
     let mut noted = Noted {
         agents: &agents,
         id: agents.begin(caller, &server, tool, detail),
         finished: false,
     };
-    if let Some(preview) = ask {
-        // The activity's status says it; what the agent is told is meant for the agent.
-        if let Err(why) = agents.ask(caller, &server, tool, detail, preview).await {
+    let mut tab = None;
+    let mut remembered = false;
+    let approval = match ask {
+        Some(Confirmation::ServerAccess(preview)) => agents
+            .ask(caller, &server, tool, detail, preview)
+            .await
+            .map(|_| false),
+        Some(Confirmation::InteractiveRequest) => {
+            (tab, remembered) =
+                agents.interactive_tab(caller, &server.id, app.core.sessions.connected(&server.id));
+            if remembered {
+                Ok(false)
+            } else {
+                agents
+                    .confirm(
+                        caller,
+                        &server.id,
+                        &server.name,
+                        INTERACTIVE_APPROVAL,
+                        detail,
+                        None,
+                    )
+                    .await
+            }
+        }
+        None => Ok(false),
+    };
+    let remember = match approval {
+        Ok(remember) => remember,
+        Err(why) => {
             noted.end(ActivityStatus::Denied, None, None);
             return Outcome::error(why);
         }
-        // The user may have changed the server while the question waited.
-        let still = app.core.store.get(&server.id);
-        if still.is_none_or(|s| s.agents.is_off()) {
-            noted.end(ActivityStatus::Denied, None, None);
-            return Outcome::error(not_shared(&server.name));
-        }
+    };
+    if app
+        .core
+        .store
+        .get(&server.id)
+        .is_none_or(|current| current.agents.is_off())
+    {
+        noted.end(ActivityStatus::Denied, None, None);
+        return Outcome::error(not_shared(&server.name));
     }
-    let session = match session_for(app, caller, &server).await {
+    let session = match session_for(app, caller, &server, tab).await {
         Ok(session) => session,
         Err(message) => {
             noted.end(ActivityStatus::Failed, Some(message.clone()), None);
             return Outcome::error(message);
         }
     };
+    if app
+        .core
+        .store
+        .get(&server.id)
+        .is_none_or(|current| current.agents.is_off())
+    {
+        noted.end(ActivityStatus::Denied, None, None);
+        return Outcome::error(not_shared(&server.name));
+    }
+    if remembered && !agents.interactive_tab(caller, &server.id, Some(session)).1 {
+        noted.end(ActivityStatus::Denied, None, None);
+        return Outcome::error("Interactive SSH permission for this tab was revoked.");
+    }
+    if remember {
+        agents.remember_interactive(caller, &server.id, session);
+    }
     agents.update(noted.id, |a| {
         a.status = ActivityStatus::Running;
         a.session_id = Some(session);
@@ -501,18 +575,30 @@ where
 }
 
 /// A connected session of the server: an existing one, or one in a tab the page opens.
-async fn session_for(app: &Host, caller: &Caller, server: &Server) -> Result<SessionId, String> {
+async fn session_for(
+    app: &Host,
+    caller: &Caller,
+    server: &Server,
+    tab: Option<SessionId>,
+) -> Result<SessionId, String> {
     let sessions = &app.core.sessions;
-    if let Some(id) = sessions.connected(&server.id) {
+    let agents = app.agents();
+    let connected = || {
+        match tab {
+            Some(id) => sessions.is_ssh_connected(id).then_some(id),
+            None => sessions.connected(&server.id),
+        }
+        .filter(|id| agents.ssh_tab_is_open(*id, &server.id))
+    };
+    if let Some(id) = connected() {
         return Ok(id);
     }
-    let agents = app.agents();
     let mut changes = sessions.live_changes();
     // The page's list shows the tab as awaited until this returns.
-    let (_open, mut failed) = agents.open_tab(caller, &server.id);
+    let (_open, mut failed) = agents.open_tab(caller, &server.id, tab);
     let deadline = tokio::time::Instant::now() + OPEN_TIMEOUT;
     loop {
-        if let Some(id) = sessions.connected(&server.id) {
+        if let Some(id) = connected() {
             break Ok(id);
         }
         tokio::select! {
@@ -563,6 +649,11 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
     let Some(command) = text_arg(args, "command").filter(|c| !c.is_empty()) else {
         return Outcome::error("command is required.");
     };
+    if command == INTERACTIVE_PREFIX.trim_end() {
+        return Outcome::error("A command is required after the interactive SSH prefix.");
+    }
+    let requested = command.strip_prefix(INTERACTIVE_PREFIX);
+    let command = requested.map_or(command, str::trim);
     let timeout = number_arg(args, "timeout_secs")
         .unwrap_or(DEFAULT_TIMEOUT_SECS)
         .clamp(1, MAX_TIMEOUT_SECS);
@@ -575,6 +666,9 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         Ok(sudo) => sudo,
         Err(error) => return Outcome::error(error.to_string()),
     };
+    if sudo.is_some() && requested.is_some() {
+        return Outcome::error("Send sudo as its own command without the interactive SSH prefix.");
+    }
     if sudo.is_some() && !stdin.is_empty() {
         return Outcome::error(
             "Leave stdin empty for sudo. The password is entered only in NexSSH.",
@@ -582,13 +676,34 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
     }
     let display = sudo.as_ref().map(SudoCommand::display);
     let detail = display.as_deref().unwrap_or(command);
-    let confirmation = sudo
-        .is_none()
-        .then(|| (!stdin.is_empty()).then(|| clip_lines(&stdin, 12, 1200)));
-    on_server(
+    let server = match resolve(app, args) {
+        Ok(server) => server,
+        Err(message) => return Outcome::error(message),
+    };
+    let interactive = if sudo.is_none() && (requested.is_some() || server.agent_interactive_ssh) {
+        if !stdin.is_empty() {
+            return Outcome::error("Leave stdin empty for interactive SSH commands.");
+        }
+        match InteractiveCommand::parse(command) {
+            Ok(command) => Some(command),
+            Err(error) => return Outcome::error(error.to_string()),
+        }
+    } else {
+        None
+    };
+    let confirmation = if requested.is_some()
+        || (interactive.is_some() && server.agents == AgentAccess::Ask)
+    {
+        Some(Confirmation::InteractiveRequest)
+    } else {
+        sudo.is_none().then(|| {
+            Confirmation::ServerAccess((!stdin.is_empty()).then(|| clip_lines(&stdin, 12, 1200)))
+        })
+    };
+    on_resolved_server(
         app,
         caller,
-        args,
+        server,
         "run_command",
         detail,
         confirmation,
@@ -617,8 +732,8 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
                 });
             };
             let mut actual = None;
-            let result = match &sudo {
-                Some(sudo) => {
+            let result = match (&sudo, interactive) {
+                (Some(sudo), _) => {
                     app.core
                         .sessions
                         .exec_sudo_with_output(
@@ -639,7 +754,13 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
                         )
                         .await
                 }
-                None => {
+                (None, Some(command)) => {
+                    app.core
+                        .sessions
+                        .exec_interactive_with_output(session, command, options, emit)
+                        .await
+                }
+                (None, None) => {
                     app.core
                         .sessions
                         .exec_with_output(session, command, options, emit)
@@ -648,7 +769,8 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
             };
             match result {
                 Ok(output) => {
-                    let mut finished = command_result(&output, started.elapsed(), timeout);
+                    let mut finished =
+                        command_result(&output, started.elapsed(), timeout, interactive.is_some());
                     if let Some(command) = actual
                         && command != detail
                     {
@@ -667,7 +789,12 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
     .await
 }
 
-fn command_result(output: &ExecOutput, took: Duration, timeout: u64) -> Finished {
+fn command_result(
+    output: &ExecOutput,
+    took: Duration,
+    timeout: u64,
+    interactive: bool,
+) -> Finished {
     let mut text = match (&output.exit, output.timed_out) {
         (_, true) => format!(
             "The command did not finish within {timeout} s and was stopped (raise timeout_secs if \
@@ -677,6 +804,10 @@ fn command_result(output: &ExecOutput, took: Duration, timeout: u64) -> Finished
         (Some(Exit::Signal(signal)), _) => {
             format!("Killed by signal {signal} ({:.1} s)", took.as_secs_f64())
         }
+        (None, _) if interactive => format!(
+            "Interactive SSH returned to the shell prompt ({:.1} s)",
+            took.as_secs_f64()
+        ),
         (None, _) => format!(
             "The command ended without an exit status ({:.1} s)",
             took.as_secs_f64()
@@ -806,7 +937,7 @@ async fn write_file(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         args,
         "write_file",
         path,
-        Some(preview),
+        Some(Confirmation::ServerAccess(preview)),
         |session, _| async move {
             let write = async {
                 let sftp = sftp_of(app, session).await?;
@@ -1000,7 +1131,7 @@ async fn upload(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         args,
         "upload",
         &detail,
-        Some(None),
+        Some(Confirmation::ServerAccess(None)),
         |session, _| async move {
             let sftp = match sftp_of(app, session).await {
                 Ok(sftp) => sftp,

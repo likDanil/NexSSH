@@ -61,3 +61,25 @@ async fn nothing_is_typed_without_login_commands() {
     );
     session.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reconnecting_a_saved_tab_uses_the_current_profile() {
+    let server = LocalServer::start(Options::default()).await;
+    let core = Arc::new(common::core());
+    let mut profile = server.server();
+    profile.id = "test".into();
+    let mut session = Session::open(Arc::clone(&core), profile.clone());
+    session.accept_host_key().await;
+    session.expect_status(SessionStatus::Connected).await;
+    core.sessions.disconnect(session.id).unwrap();
+    session.expect_status(SessionStatus::Disconnected).await;
+    assert!(!core.sessions.is_ssh_connected(session.id));
+
+    profile.startup_commands = Some("echo current profile".into());
+    core.sessions.reconnect_ssh(session.id, profile).unwrap();
+    session.expect_status(SessionStatus::Connected).await;
+    session.wait_output("ran: echo current profile").await;
+    assert_eq!(core.sessions.connected("test"), Some(session.id));
+    assert_eq!(core.sessions.session_count(), 1);
+    session.close().await;
+}

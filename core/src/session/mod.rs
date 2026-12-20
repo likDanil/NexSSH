@@ -189,7 +189,7 @@ pub trait EventSink: Send + Sync + 'static {
 pub(crate) enum Command {
     Write(Vec<u8>),
     Resize(PtySize),
-    Reconnect,
+    Reconnect(Option<Box<Server>>),
     /// Drops the connection (or aborts connecting) but keeps the session reconnectable.
     Disconnect,
     Close,
@@ -299,7 +299,12 @@ impl SessionManager {
 
     /// Reconnects a disconnected session (or restarts a live one) in place.
     pub fn reconnect(&self, id: SessionId) -> Result<()> {
-        self.send(id, Command::Reconnect)
+        self.send(id, Command::Reconnect(None))
+    }
+
+    /// Reconnects an existing SSH tab with the current saved profile.
+    pub fn reconnect_ssh(&self, id: SessionId, server: Server) -> Result<()> {
+        self.send(id, Command::Reconnect(Some(Box::new(server))))
     }
 
     /// Drops the connection but keeps the session so it can be reconnected.
@@ -388,6 +393,24 @@ impl SessionManager {
         exec::run(&handle, command, options, on_output).await
     }
 
+    /// Runs a command in its own interactive shell channel on the existing connection.
+    pub async fn exec_interactive_with_output(
+        &self,
+        id: SessionId,
+        command: crate::InteractiveCommand<'_>,
+        options: ExecOptions,
+        on_output: impl FnMut(ExecStream, &[u8]),
+    ) -> Result<ExecOutput> {
+        let handle = {
+            let live = lock(&self.shared.live);
+            let entry = live
+                .get(&id)
+                .ok_or_else(|| Error::Disconnected(i18n::not_connected()))?;
+            Arc::clone(&entry.handle)
+        };
+        crate::interactive_exec::run(&handle, command, options, on_output).await
+    }
+
     /// A connected session of the saved server `server_id` (the one connected first).
     pub fn connected(&self, server_id: &str) -> Option<SessionId> {
         lock(&self.shared.live)
@@ -395,6 +418,11 @@ impl SessionManager {
             .filter(|(_, live)| !server_id.is_empty() && live.server_id == server_id)
             .map(|(id, _)| *id)
             .min()
+    }
+
+    /// Whether this specific tab has a live SSH connection.
+    pub fn is_ssh_connected(&self, id: SessionId) -> bool {
+        lock(&self.shared.live).contains_key(&id)
     }
 
     /// Changes whenever a session connects or its connection ends.

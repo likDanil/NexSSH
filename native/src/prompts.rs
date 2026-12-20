@@ -169,6 +169,9 @@ pub fn clear(ui: &AppWindow) {
     ui.set_prompt_visible(false);
     ui.set_prompt_auth(false);
     ui.set_prompt_agent(false);
+    ui.set_prompt_tab_approval(false);
+    ui.set_prompt_tab_can_remember(false);
+    ui.set_prompt_tab_remembers_by_name(false);
     ui.set_prompt_sudo(false);
     ui.set_remember_sudo(false);
     ui.set_remember_agent(false);

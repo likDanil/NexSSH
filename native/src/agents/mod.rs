@@ -23,12 +23,14 @@ mod http;
 mod rpc;
 mod tools;
 
+pub(crate) const INTERACTIVE_APPROVAL: &str = "interactive_ssh";
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nexssh_core::AgentAccess;
 use nexssh_core::secrets::Secrets;
+use nexssh_core::{AgentAccess, SessionId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -113,13 +115,30 @@ impl Config {
     }
 }
 
-/// Who is calling: an MCP client, by the name it gives.
+const DEFAULT_AGENT_NAME: &str = "AI agent";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallerIdentity {
+    Session,
+    Name,
+    Unnamed,
+}
+
+/// Who is calling: an MCP client with a session or a reported name.
 #[derive(Debug, Clone)]
 pub(crate) struct Caller {
     /// Its MCP session, or its name when it uses none: what "don't ask again" is kept for.
     pub key: String,
     /// As shown to the user ("Claude Code").
     pub name: String,
+    identity: CallerIdentity,
+}
+
+impl Caller {
+    /// Remember tab consent by MCP session when available, or by the supplied name.
+    fn tab_approval_key(&self) -> Option<&str> {
+        (self.identity != CallerIdentity::Unnamed).then_some(self.key.as_str())
+    }
 }
 
 /// A question for the user: may an agent do this?
@@ -130,10 +149,12 @@ pub struct Request {
     pub agent: String,
     pub server_id: String,
     pub server_name: String,
-    /// `run_command`, `write_file` or `upload`.
+    /// `run_command`, `interactive_ssh`, `write_file` or `upload`.
     pub tool: String,
     /// The command, or the path.
     pub detail: String,
+    pub can_remember: bool,
+    pub remembers_by_name: bool,
     /// What goes with it: the input of a command, the beginning of a file's new content.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
@@ -146,6 +167,8 @@ pub struct Open {
     pub id: u64,
     pub agent: String,
     pub server_id: String,
+    /// Reconnect this tab only when permission was granted for it.
+    pub tab: Option<SessionId>,
 }
 
 /// What a terminal tab shows, as the page reads it from the terminal.
@@ -267,7 +290,13 @@ struct Inner {
     activity: VecDeque<Activity>,
     /// "Don't ask again": caller key and server id.
     trusted: HashSet<(String, String)>,
+    ssh_tabs: HashMap<SessionId, InteractiveTab>,
     next_id: u64,
+}
+
+struct InteractiveTab {
+    server: String,
+    approved_agents: HashSet<String>,
 }
 
 impl Inner {
@@ -281,7 +310,7 @@ impl Inner {
 #[derive(Debug, Clone, Copy)]
 struct Answer {
     allow: bool,
-    /// Don't ask this agent again about this server until NexSSH quits.
+    /// Apply the permission scope offered in the dialog.
     remember: bool,
 }
 
@@ -357,6 +386,9 @@ impl Agents {
         inner.requests.clear();
         inner.opens.clear();
         inner.reads.clear();
+        for tab in inner.ssh_tabs.values_mut() {
+            tab.approved_agents.clear();
+        }
     }
 
     pub fn status(&self) -> Status {
@@ -431,6 +463,12 @@ impl Agents {
         inner.token = Some(token.clone());
         inner.token_kept = kept;
         inner.clients.clear();
+        for tab in inner.ssh_tabs.values_mut() {
+            tab.approved_agents.clear();
+        }
+        inner
+            .requests
+            .retain(|(request, _)| request.tool != INTERACTIVE_APPROVAL);
         token
     }
 
@@ -493,11 +531,13 @@ impl Agents {
         Some(Caller {
             key: session.to_string(),
             name,
+            identity: CallerIdentity::Session,
         })
     }
 
     /// A caller without a session (MCP 2026-07-28 has none), by the name it gives.
-    fn stateless(&self, name: &str) -> Caller {
+    fn stateless(&self, reported_name: Option<&str>) -> Caller {
+        let name = reported_name.unwrap_or(DEFAULT_AGENT_NAME);
         let now = now_ms();
         let fresh = lock(&self.inner)
             .seen
@@ -509,6 +549,11 @@ impl Agents {
         Caller {
             key: format!("agent:{name}"),
             name: name.to_string(),
+            identity: if reported_name.is_some() {
+                CallerIdentity::Name
+            } else {
+                CallerIdentity::Unnamed
+            },
         }
     }
 
@@ -533,23 +578,42 @@ impl Agents {
             AgentAccess::Off => return Err(tools::not_shared(&server.name)),
             AgentAccess::Ask => {}
         }
+        self.confirm(caller, &server.id, &server.name, tool, detail, preview)
+            .await
+            .map(|_| ())
+    }
+
+    async fn confirm(
+        &self,
+        caller: &Caller,
+        target_id: &str,
+        target_name: &str,
+        tool: &str,
+        detail: &str,
+        preview: Option<String>,
+    ) -> Result<bool, String> {
+        let tab_scoped = tool == INTERACTIVE_APPROVAL;
+        let remember_key = (!tab_scoped).then(|| (caller.key.clone(), target_id.to_string()));
+        let can_remember = !tab_scoped || caller.tab_approval_key().is_some();
         let (tx, rx) = oneshot::channel();
         let _withdraw = {
             let mut inner = lock(&self.inner);
-            if inner
-                .trusted
-                .contains(&(caller.key.clone(), server.id.clone()))
+            if remember_key
+                .as_ref()
+                .is_some_and(|key| inner.trusted.contains(key))
             {
-                return Ok(());
+                return Ok(false);
             }
             let id = inner.next_id();
             let request = Request {
                 id,
                 agent: caller.name.clone(),
-                server_id: server.id.clone(),
-                server_name: server.name.clone(),
+                server_id: target_id.to_string(),
+                server_name: target_name.to_string(),
                 tool: tool.to_string(),
                 detail: detail.to_string(),
+                can_remember,
+                remembers_by_name: tab_scoped && caller.identity == CallerIdentity::Name,
                 preview,
             };
             inner.requests.push((request, tx));
@@ -566,13 +630,14 @@ impl Agents {
             Ok(Err(_)) => return Err(tools::NOT_ANSWERED.to_string()),
             Err(_) => return Err(tools::NOT_ANSWERED_IN_TIME.to_string()),
         };
-        if answer.allow && answer.remember {
-            lock(&self.inner)
-                .trusted
-                .insert((caller.key.clone(), server.id.clone()));
+        if answer.allow
+            && answer.remember
+            && let Some(key) = remember_key
+        {
+            lock(&self.inner).trusted.insert(key);
         }
         if answer.allow {
-            Ok(())
+            Ok(answer.remember && can_remember)
         } else {
             Err(tools::DECLINED.to_string())
         }
@@ -587,6 +652,7 @@ impl Agents {
         let caller = Caller {
             key: agent.into(),
             name: agent.into(),
+            identity: CallerIdentity::Name,
         };
         self.ask(&caller, server, "run_command", "Test preview", None)
             .await
@@ -605,9 +671,80 @@ impl Agents {
 
     /// The server's access changed (or it was deleted): "don't ask again" no longer applies.
     pub fn forget_server(&self, server_id: &str) {
+        let mut inner = lock(&self.inner);
+        inner.trusted.retain(|(_, server)| server != server_id);
+        Self::forget_interactive(&mut inner, server_id);
+    }
+
+    pub fn forget_interactive_server(&self, server_id: &str) {
+        Self::forget_interactive(&mut lock(&self.inner), server_id);
+    }
+
+    fn forget_interactive(inner: &mut Inner, server_id: &str) {
+        for tab in inner
+            .ssh_tabs
+            .values_mut()
+            .filter(|tab| tab.server == server_id)
+        {
+            tab.approved_agents.clear();
+        }
+        inner.requests.retain(|(request, _)| {
+            request.server_id != server_id || request.tool != INTERACTIVE_APPROVAL
+        });
+    }
+
+    pub fn register_ssh_tab(&self, tab: SessionId, server: &str) {
+        lock(&self.inner).ssh_tabs.insert(
+            tab,
+            InteractiveTab {
+                server: server.to_string(),
+                approved_agents: HashSet::new(),
+            },
+        );
+    }
+
+    pub fn close_ssh_tab(&self, tab: SessionId) {
+        lock(&self.inner).ssh_tabs.remove(&tab);
+    }
+
+    fn ssh_tab_is_open(&self, id: SessionId, server: &str) -> bool {
         lock(&self.inner)
-            .trusted
-            .retain(|(_, server)| server != server_id);
+            .ssh_tabs
+            .get(&id)
+            .is_some_and(|tab| tab.server == server)
+    }
+
+    /// Prefer the live tab. A remembered tab can also be reconnected in place.
+    fn interactive_tab(
+        &self,
+        caller: &Caller,
+        server: &str,
+        live: Option<SessionId>,
+    ) -> (Option<SessionId>, bool) {
+        let Some(key) = caller.tab_approval_key() else {
+            return (live, false);
+        };
+        let inner = lock(&self.inner);
+        let mut trusted = inner
+            .ssh_tabs
+            .iter()
+            .filter(|(_, tab)| tab.server == server && tab.approved_agents.contains(key))
+            .map(|(id, _)| *id);
+        if let Some(tab) = live {
+            (live, trusted.any(|allowed| allowed == tab))
+        } else {
+            let tab = trusted.min();
+            (tab, tab.is_some())
+        }
+    }
+
+    fn remember_interactive(&self, caller: &Caller, server: &str, tab: SessionId) {
+        if let Some(key) = caller.tab_approval_key()
+            && let Some(target) = lock(&self.inner).ssh_tabs.get_mut(&tab)
+            && target.server == server
+        {
+            target.approved_agents.insert(key.to_string());
+        }
     }
 
     /// Brings the window back from the tray, and flashes the taskbar button (Windows) or
@@ -626,6 +763,7 @@ impl Agents {
         &self,
         caller: &Caller,
         server_id: &str,
+        tab: Option<SessionId>,
     ) -> (Withdraw<'_>, oneshot::Receiver<String>) {
         let (tx, rx) = oneshot::channel();
         let mut inner = lock(&self.inner);
@@ -635,6 +773,7 @@ impl Agents {
                 id,
                 agent: caller.name.clone(),
                 server_id: server_id.to_string(),
+                tab,
             },
             tx,
         ));
@@ -860,5 +999,82 @@ mod tests {
         assert!(!same_secret(&format!("{token}0"), &token));
         assert!(!same_secret("", ""), "no token, no access");
         assert_ne!(new_token(), token);
+    }
+
+    #[tokio::test]
+    async fn interactive_confirmation_can_remember_a_named_stateless_agent() {
+        let agents = Agents::default();
+        for name in [Some("openai-mcp (Codex)"), None] {
+            let caller = agents.stateless(name);
+            let confirm = agents.confirm(
+                &caller,
+                "test",
+                "SSH tab",
+                INTERACTIVE_APPROVAL,
+                "show version",
+                None,
+            );
+            tokio::pin!(confirm);
+            tokio::select! {
+                biased;
+                result = &mut confirm => panic!("Answered without displaying the request: {result:?}"),
+                () = tokio::task::yield_now() => {},
+            }
+            let request = lock(&agents.inner).requests[0].0.clone();
+            assert_eq!(request.can_remember, name.is_some());
+            assert_eq!(request.remembers_by_name, name.is_some());
+            agents.answer(request.id, true, true);
+            assert_eq!(confirm.await.unwrap(), name.is_some());
+            assert!(lock(&agents.inner).trusted.is_empty());
+        }
+    }
+
+    #[test]
+    fn interactive_consent_is_bound_to_the_agent_and_open_tab() {
+        let agents = Agents::default();
+        let caller = agents.stateless(Some("Codex"));
+        let other = agents.stateless(Some("Other agent"));
+        let unnamed = agents.stateless(None);
+        agents.register_ssh_tab(1, "server");
+        agents.register_ssh_tab(2, "server");
+
+        agents.remember_interactive(&caller, "server", 1);
+        agents.remember_interactive(&unnamed, "server", 1);
+        assert_eq!(
+            agents.interactive_tab(&caller, "server", Some(1)),
+            (Some(1), true)
+        );
+        assert_eq!(
+            agents.interactive_tab(&caller, "server", None),
+            (Some(1), true)
+        );
+        assert_eq!(
+            agents.interactive_tab(&caller, "server", Some(2)),
+            (Some(2), false)
+        );
+        assert_eq!(
+            agents.interactive_tab(&other, "server", Some(1)),
+            (Some(1), false)
+        );
+        assert_eq!(
+            agents.interactive_tab(&unnamed, "server", Some(1)),
+            (Some(1), false)
+        );
+
+        agents.close_ssh_tab(1);
+        agents.remember_interactive(&caller, "server", 1);
+        assert_eq!(
+            agents.interactive_tab(&caller, "server", None),
+            (None, false)
+        );
+        assert!(!agents.ssh_tab_is_open(1, "server"));
+
+        agents.remember_interactive(&caller, "server", 2);
+        agents.forget_interactive_server("server");
+        assert_eq!(
+            agents.interactive_tab(&caller, "server", Some(2)),
+            (Some(2), false)
+        );
+        assert!(agents.ssh_tab_is_open(2, "server"));
     }
 }

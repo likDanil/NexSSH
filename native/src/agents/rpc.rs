@@ -16,7 +16,7 @@ use hyper::StatusCode;
 use serde_json::{Map, Value, json};
 
 use super::http::Meta;
-use super::{Agents, Caller, tools};
+use super::{Agents, Caller, CallerIdentity, DEFAULT_AGENT_NAME, tools};
 
 pub(super) const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -230,10 +230,15 @@ fn prepare(agents: &Agents, meta: &Meta, message: Value) -> Step {
 
     let mut session = None;
     let caller = if method == "initialize" {
-        let name = client_name(params.get("clientInfo"));
+        let name =
+            client_name(params.get("clientInfo")).unwrap_or_else(|| DEFAULT_AGENT_NAME.into());
         let id = agents.add_client(&name);
         session = Some(id.clone());
-        Caller { key: id, name }
+        Caller {
+            key: id,
+            name,
+            identity: CallerIdentity::Session,
+        }
     } else if let (Some(known), false) = (meta.session.as_deref(), stateless) {
         match agents.client(known) {
             Some(caller) => caller,
@@ -248,7 +253,7 @@ fn prepare(agents: &Agents, meta: &Meta, message: Value) -> Step {
             }
         }
     } else {
-        agents.stateless(&client_name(meta_object.and_then(|m| m.get(META_CLIENT))))
+        agents.stateless(client_name(meta_object.and_then(|m| m.get(META_CLIENT))).as_deref())
     };
 
     let result = match local(method, &params) {
@@ -322,7 +327,7 @@ fn server_info() -> Value {
 }
 
 /// The name to show for a client: its title, or a known client's usual name, or its name.
-fn client_name(info: Option<&Value>) -> String {
+fn client_name(info: Option<&Value>) -> Option<String> {
     let field = |key: &str| {
         info.and_then(|i| i.get(key))
             .and_then(Value::as_str)
@@ -330,16 +335,12 @@ fn client_name(info: Option<&Value>) -> String {
             .filter(|s| !s.is_empty())
     };
     let name = match (field("title"), field("name")) {
-        (Some(title), _) => title.to_string(),
-        (None, Some(name)) => known_name(name).unwrap_or(name).to_string(),
-        (None, None) => "AI agent".to_string(),
+        (Some(title), _) => title,
+        (None, Some(name)) => known_name(name).unwrap_or(name),
+        (None, None) => return None,
     };
     let clean: String = name.chars().filter(|c| !c.is_control()).take(48).collect();
-    if clean.trim().is_empty() {
-        "AI agent".to_string()
-    } else {
-        clean
-    }
+    (!clean.trim().is_empty()).then_some(clean)
 }
 
 fn known_name(name: &str) -> Option<&'static str> {
@@ -442,6 +443,7 @@ mod tests {
             Step::Call { caller, id, .. } => {
                 assert_eq!(caller.name, "Claude Code");
                 assert_eq!(caller.key, session);
+                assert_eq!(caller.tab_approval_key(), Some(session.as_str()));
                 assert_eq!(id, json!(3));
             }
             Step::Done(reply) => panic!("answered without the tool: {reply:?}"),
@@ -494,7 +496,10 @@ mod tests {
             &meta(Some("old"), Some("2026-07-28")),
             request("tools/call", "2026-07-28"),
         ) {
-            Step::Call { caller, .. } => assert_eq!(caller.name, "Codex"),
+            Step::Call { caller, .. } => {
+                assert_eq!(caller.name, "Codex");
+                assert_eq!(caller.tab_approval_key(), Some("agent:Codex"));
+            }
             Step::Done(reply) => panic!("{reply:?}"),
         }
 
@@ -557,19 +562,24 @@ mod tests {
     #[test]
     fn names_of_clients() {
         assert_eq!(
-            client_name(Some(&json!({ "name": "claude-code" }))),
-            "Claude Code"
+            client_name(Some(&json!({ "name": "claude-code" }))).as_deref(),
+            Some("Claude Code")
         );
         assert_eq!(
-            client_name(Some(&json!({ "name": "my-bot", "title": "My Bot" }))),
-            "My Bot"
+            client_name(Some(&json!({ "name": "my-bot", "title": "My Bot" }))).as_deref(),
+            Some("My Bot")
         );
-        assert_eq!(client_name(Some(&json!({ "name": "my-bot" }))), "my-bot");
-        assert_eq!(client_name(Some(&json!({ "name": "  " }))), "AI agent");
-        assert_eq!(client_name(None), "AI agent");
         assert_eq!(
-            client_name(Some(&json!({ "name": "a\u{1b}[31mb" }))),
-            "a[31mb"
+            client_name(Some(&json!({ "name": "my-bot" }))).as_deref(),
+            Some("my-bot")
+        );
+        assert_eq!(client_name(Some(&json!({ "name": "  " }))), None);
+        let unnamed = Agents::default().stateless(client_name(None).as_deref());
+        assert_eq!(unnamed.name, DEFAULT_AGENT_NAME);
+        assert_eq!(unnamed.tab_approval_key(), None);
+        assert_eq!(
+            client_name(Some(&json!({ "name": "a\u{1b}[31mb" }))).as_deref(),
+            Some("a[31mb")
         );
     }
 }

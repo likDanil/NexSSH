@@ -17,7 +17,7 @@ use nexssh_core::sftp::Sftp;
 use nexssh_core::{AuthKind, Server, SessionStatus};
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{Auth, ChannelOpenHandle, Msg, Session as ServerSession};
-use russh::{Channel, ChannelId};
+use russh::{Channel, ChannelId, Pty};
 use russh_sftp::extensions::LimitsExtension;
 use russh_sftp::protocol::{
     Attrs, Data, ExtendedReply, File, FileAttributes, Handle, Name, OpenFlags, Packet, Status,
@@ -297,6 +297,20 @@ impl russh::server::Handler for SshHandler {
         Ok(())
     }
 
+    async fn pty_request(
+        &mut self,
+        id: ChannelId,
+        _: &str,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[(Pty, u32)],
+        session: &mut ServerSession,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(id)
+    }
+
     async fn exec_request(
         &mut self,
         id: ChannelId,
@@ -419,9 +433,13 @@ async fn fake_shell(mut channel: Channel<Msg>) {
         };
         for &byte in data.iter() {
             if byte == b'\r' || byte == b'\n' {
-                let reply = format!("\r\nran: {}\r\n$ ", String::from_utf8_lossy(&line));
+                let reply = if line == b"show version" {
+                    b"\r\n\x1b[KVersion: mock CLI 1.0\r\n$ ".to_vec()
+                } else {
+                    format!("\r\nran: {}\r\n$ ", String::from_utf8_lossy(&line)).into_bytes()
+                };
                 line.clear();
-                let _ = channel.data_bytes(reply.into_bytes()).await;
+                let _ = channel.data_bytes(reply).await;
             } else {
                 line.push(byte);
                 let _ = channel.data_bytes(vec![byte]).await;

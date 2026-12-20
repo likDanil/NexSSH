@@ -149,6 +149,9 @@ pub struct Server {
     /// What AI agents may do here (see `desktop/src/agents`).
     #[serde(skip_serializing_if = "AgentAccess::is_off")]
     pub agents: AgentAccess,
+    /// Run AI commands through a separate interactive shell instead of SSH exec.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub agent_interactive_ssh: bool,
     /// Typed into the shell after every login, one command per line (see
     /// [`Server::startup_input`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -178,6 +181,7 @@ impl Default for Server {
             alias: None,
             last_used: None,
             agents: AgentAccess::Off,
+            agent_interactive_ssh: false,
             startup_commands: None,
             sftp_root: None,
         }

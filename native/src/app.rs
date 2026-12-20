@@ -258,6 +258,8 @@ impl App {
                     if access_changed {
                         self.agents.controller.forget_server(&server.id);
                         self.core.sessions.revoke_server_sudo(Some(&server.id));
+                    } else {
+                        self.agents.controller.forget_interactive_server(&server.id);
                     }
                     self.servers(ui);
                     if connect {
@@ -1058,14 +1060,72 @@ impl App {
     fn reconnect_active(&mut self, ui: &AppWindow) {
         let Some(index) = self.active else { return };
         if let Some(target) = self.tabs[index].pending.take() {
-            self.tabs.remove(index);
-            self.start(ui, target);
-            let tab = self.tabs.pop().unwrap();
-            self.tabs.insert(index, tab);
-            self.select(ui, index);
+            self.replace_tab(ui, index, target);
         } else {
             report(ui, self.core.sessions.reconnect(self.tabs[index].id));
         }
+    }
+
+    fn replace_tab(&mut self, ui: &AppWindow, index: usize, target: Target) {
+        let previous = self.tabs.remove(index);
+        self.agents.controller.close_ssh_tab(previous.id);
+        self.start(ui, target);
+        let tab = self.tabs.pop().unwrap();
+        self.tabs.insert(index, tab);
+        self.select(ui, index);
+    }
+
+    fn agent_ssh_tab(
+        &mut self,
+        ui: &AppWindow,
+        server: Server,
+        required: Option<SessionId>,
+    ) -> Result<u64, String> {
+        let existing = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.server_id.as_deref() == Some(&server.id))
+            .filter(|(_, tab)| required.is_none_or(|id| tab.id == id))
+            .min_by_key(|(_, tab)| match tab.status {
+                SessionStatus::Connected => 0,
+                SessionStatus::Connecting => 1,
+                SessionStatus::Disconnected => 2,
+                SessionStatus::Closed => 3,
+            });
+        let Some((index, tab)) = existing else {
+            if required.is_some() {
+                return Err("The approved SSH tab was closed.".into());
+            }
+            self.start(ui, Target::Ssh(Box::new(server)));
+            return Ok(self.tabs.last().unwrap().token);
+        };
+        if matches!(
+            tab.status,
+            SessionStatus::Connecting | SessionStatus::Connected
+        ) {
+            return Ok(tab.token);
+        }
+        if tab.pending.is_some() || tab.status == SessionStatus::Closed {
+            if required.is_some() {
+                return Err("The approved SSH tab was closed.".into());
+            }
+            self.replace_tab(ui, index, Target::Ssh(Box::new(server)));
+            return Ok(self.tabs[index].token);
+        }
+        let tab = &mut self.tabs[index];
+        let title = server.name.clone();
+        let address = server.destination();
+        self.core
+            .sessions
+            .reconnect_ssh(tab.id, server)
+            .map_err(|error| error.to_string())?;
+        tab.title = title;
+        tab.address = address;
+        tab.status = SessionStatus::Connecting;
+        tab.message = status_text(tab.status).into();
+        self.tabs_dirty = true;
+        Ok(tab.token)
     }
     fn refresh_agent_commands(&self, ui: &AppWindow) {
         ui.set_agent_commands(
@@ -1196,21 +1256,22 @@ impl App {
             if self.agents.opened.contains_key(&open.id) {
                 continue;
             }
-            if let Some(server) = self.core.store.get(&open.server_id) {
-                let token = self.next_token;
-                match self.open(ui, Some(server)) {
-                    Ok(()) => {
+            if let Some(server) = self
+                .core
+                .store
+                .get(&open.server_id)
+                .filter(|server| !server.agents.is_off())
+            {
+                match self.agent_ssh_tab(ui, server, open.tab) {
+                    Ok(token) => {
                         self.agents.opened.insert(open.id, token);
                     }
-                    Err(error) => self
-                        .agents
-                        .controller
-                        .open_failed(open.id, error.to_string()),
+                    Err(error) => self.agents.controller.open_failed(open.id, error),
                 }
             } else {
                 self.agents
                     .controller
-                    .open_failed(open.id, "Server removed".into());
+                    .open_failed(open.id, "Server is no longer shared with agents".into());
             }
         }
         self.agents.opened.retain(|id, token| {
@@ -1240,11 +1301,17 @@ impl App {
         if self.dialog.is_none()
             && let Some(request) = self.agents.status.requests.first()
         {
+            let interactive = request.tool == crate::agents::INTERACTIVE_APPROVAL;
+            let lang = i18n::resolve(self.settings.text("language"));
             ui.set_prompt_title(format!("{} · {}", request.agent, request.server_name).into());
             ui.set_prompt_detail(
                 format!(
                     "{}\n{}\n{}",
-                    request.tool,
+                    if interactive {
+                        i18n::tr("agents.interactiveRun", lang)
+                    } else {
+                        request.tool.clone()
+                    },
                     request.detail,
                     request.preview.as_deref().unwrap_or("")
                 )
@@ -1253,7 +1320,10 @@ impl App {
             ui.set_prompt_fields(ModelRc::default());
             ui.set_prompt_host_key(false);
             ui.set_prompt_auth(false);
-            ui.set_prompt_agent(true);
+            ui.set_prompt_agent(!interactive);
+            ui.set_prompt_tab_approval(interactive);
+            ui.set_prompt_tab_can_remember(interactive && request.can_remember);
+            ui.set_prompt_tab_remembers_by_name(request.remembers_by_name);
             ui.set_remember_agent(false);
             ui.set_prompt_can_accept(true);
             ui.set_prompt_visible(true);
@@ -1957,6 +2027,9 @@ impl App {
                 (self.core.sessions.open_local(command, size, sink), title)
             }
         };
+        if let Some(server_id) = &server_id {
+            self.agents.controller.register_ssh_tab(id, server_id);
+        }
         self.tabs.push(Tab {
             token,
             id,
@@ -2012,6 +2085,7 @@ impl App {
             ui.set_find_open(false);
         }
         let tab = self.tabs.remove(index);
+        self.agents.controller.close_ssh_tab(tab.id);
         self.files.edits.stop_session(tab.id);
         self.core.sessions.close(tab.id);
         self.dialog = None;
@@ -2086,6 +2160,9 @@ impl App {
                 SessionEvent::Status {
                     status, message, ..
                 } => {
+                    if status == SessionStatus::Closed {
+                        self.agents.controller.close_ssh_tab(tab.id);
+                    }
                     tab.status = status;
                     tab.message = message.unwrap_or_else(|| status_text(status).into());
                     self.tabs_dirty = true;

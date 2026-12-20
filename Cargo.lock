@@ -4644,6 +4644,7 @@ dependencies = [
  "shell-words",
  "thiserror 2.0.21",
  "tokio",
+ "vte",
  "windows-native-keyring-store",
  "winreg 0.55.0",
  "zeroize",

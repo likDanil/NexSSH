@@ -162,6 +162,9 @@ export component AppWindow inherits Window {
     in property <bool> prompt-auth;
     in property <bool> prompt-host-key;
     in property <bool> prompt-agent;
+    in property <bool> prompt-tab-approval;
+    in property <bool> prompt-tab-can-remember;
+    in property <bool> prompt-tab-remembers-by-name;
     in property <bool> prompt-sudo;
     in property <bool> sudo-active;
     in property <bool> prompt-can-accept: true;
@@ -948,10 +951,25 @@ export component AppWindow inherits Window {
                         text: I18n.tr("agents.ask.rememberUntilExit");
                         checked <=> root.remember-agent;
                     }
+                    if root.prompt-tab-approval && !root.prompt-tab-can-remember: Text {
+                        text: I18n.tr("agents.tabUnnamed"); color: Theme.text-2; wrap: word-wrap;
+                    }
+                    if root.prompt-tab-approval && root.prompt-tab-remembers-by-name: Text {
+                        text: I18n.tr("agents.tabByName"); color: Theme.text-2; wrap: word-wrap;
+                    }
                     HorizontalLayout {
                         alignment: end; spacing: 8px;
                         Action { text: I18n.tr("common.cancel"); clicked => { root.answer-prompt(false); } }
-                        if !root.prompt-sudo: Action { text: root.prompt-accept-label!="" ? root.prompt-accept-label:root.prompt-host-key ? "Доверять ключу" : I18n.tr("common.continue"); enabled: root.prompt-can-accept; primary: true; clicked => { root.answer-prompt(true); } }
+                        if !root.prompt-sudo && !root.prompt-tab-approval: Action { text: root.prompt-accept-label!="" ? root.prompt-accept-label:root.prompt-host-key ? "Доверять ключу" : I18n.tr("common.continue"); enabled: root.prompt-can-accept; primary: true; clicked => { root.answer-prompt(true); } }
+                        if root.prompt-tab-approval: Action {
+                            text: I18n.tr("agents.tabUntilClose");
+                            enabled: root.prompt-tab-can-remember;
+                            clicked => { root.remember-agent = true; root.answer-prompt(true); }
+                        }
+                        if root.prompt-tab-approval: Action {
+                            text: I18n.tr("agents.tabOnce"); primary: true;
+                            clicked => { root.remember-agent = false; root.answer-prompt(true); }
+                        }
                         if root.prompt-sudo: Action {
                             text: I18n.tr("agents.sudo.untilDisconnect");
                             clicked => { root.remember-sudo = true; root.answer-prompt(true); }
