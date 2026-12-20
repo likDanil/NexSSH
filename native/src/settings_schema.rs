@@ -2,8 +2,15 @@
 use crate::{Choice, SettingRow, i18n, settings::Settings};
 use slint::{ModelRc, VecModel};
 
-pub const SECTIONS: [&str; 7] = [
-    "general", "terminal", "files", "keyboard", "agents", "backup", "about",
+pub const SECTIONS: [&str; 8] = [
+    "general",
+    "interface",
+    "terminal",
+    "files",
+    "keyboard",
+    "agents",
+    "backup",
+    "about",
 ];
 pub struct Context<'a> {
     pub fonts: Option<&'a [String]>,
@@ -85,6 +92,22 @@ pub fn rows(settings: &Settings, section: &str, context: &Context<'_>) -> ModelR
         r
     };
     match section {
+        "interface" => {
+            rows.push(select(
+                "connectionClick",
+                "navigation.connect",
+                "navigation.clickHint",
+                &[
+                    ("single", "navigation.single"),
+                    ("double", "navigation.double"),
+                ],
+            ));
+            rows.push(toggle(
+                "compactNavigation",
+                "navigation.compact",
+                "navigation.compactHint",
+            ));
+        }
         "general" => {
             rows.push(select(
                 "language",
@@ -579,6 +602,7 @@ pub fn rows(settings: &Settings, section: &str, context: &Context<'_>) -> ModelR
             "rightClickPaste",
             "pasteWarning",
             "filesDoubleClick",
+            "connectionClick",
         ]
         .contains(&row.key.as_str())
         {

@@ -1,3 +1,4 @@
+mod navigation;
 use std::{
     cell::RefCell,
     collections::{HashSet, VecDeque},
@@ -1498,6 +1499,7 @@ impl App {
         });
         ui.set_settings_editors(ModelRc::new(VecModel::from(editors)));
         ui.set_settings_data_path(self.core.data_dir.display().to_string().into());
+        self.shell_choices(ui);
         ui.set_settings_version(
             i18n::tr("settings.version", lang)
                 .replace("{version}", env!("CARGO_PKG_VERSION"))
@@ -1859,6 +1861,7 @@ impl App {
                 } => {
                     self.services.keychain_available = keychain.is_none();
                     self.services.shells = shells;
+                    self.shell_choices(ui);
                     self.services.editors = editors;
                     self.services.keychain = keychain
                         .map(|reason| {
@@ -2012,53 +2015,70 @@ impl App {
             })
             .collect();
         let mut groups = snapshot.groups;
-        for row in &rows {
-            if !groups.iter().any(|g| g == row.group.as_str()) {
-                groups.push(row.group.to_string());
-            }
+        if rows.iter().any(|row| row.group.is_empty()) {
+            groups.push(String::new());
         }
-        let group_rows = |rows: &[ServerRow], collapse: bool| {
-            let mut grouped = vec![];
+        let lang = i18n::resolve(self.settings.text("language"));
+        let group_rows = |view: &str, query: &str, size: i32| {
+            let folded = self.folded(view);
+            let mut list = Vec::new();
+            let mut top = 0;
+            let mut nav = 0;
             for group in &groups {
                 let members: Vec<_> = rows
                     .iter()
-                    .filter(|row| row.group == group.as_str())
+                    .filter(|row| row.group == group.as_str() && matches_server(row, query))
                     .collect();
-                if members.is_empty() && collapse && !filter.is_empty() {
+                if members.is_empty() && (!query.is_empty() || view == "quick") {
                     continue;
                 }
-                let collapsed = collapse && filter.is_empty() && self.collapsed.contains(group);
+                let collapsed = query.is_empty() && folded.contains(group);
                 if !group.is_empty() || groups.len() > 1 {
-                    grouped.push(ServerRow {
+                    list.push(ServerRow {
                         header: true,
                         group: group.as_str().into(),
                         name: if group.is_empty() {
-                            "Без группы"
+                            i18n::tr("navigation.ungrouped", lang).into()
                         } else {
-                            group
-                        }
-                        .into(),
+                            group.as_str().into()
+                        },
+                        top,
                         count: members.len() as i32,
                         collapsed,
                         ..ServerRow::default()
                     });
+                    top += 32;
                 }
-                grouped.extend(members.into_iter().map(|row| {
-                    let mut row = row.clone();
-                    row.hidden = collapsed;
-                    row
-                }));
+                for server in members {
+                    let mut row = server.clone();
+                    row.hidden = collapsed && (!group.is_empty() || groups.len() > 1);
+                    row.top = top;
+                    row.nav = nav;
+                    if !row.hidden {
+                        top += size;
+                        nav += 1;
+                    }
+                    list.push(row);
+                }
             }
-            grouped
+            list
         };
-        let filtered: Vec<_> = rows
+        ui.set_grouped_servers(ModelRc::new(VecModel::from(group_rows(
+            "side", &filter, 40,
+        ))));
+        ui.set_home_servers(ModelRc::new(VecModel::from(group_rows("home", "", 38))));
+        let quick = group_rows("quick", &ui.get_palette_text().to_lowercase(), 36);
+        let visible = quick
+            .into_iter()
+            .filter(|row| !row.hidden)
+            .collect::<Vec<_>>();
+        let choices = visible
             .iter()
-            .filter(|row| matches_server(row, &filter))
+            .filter(|row| !row.header)
             .cloned()
-            .collect();
-        ui.set_grouped_servers(ModelRc::new(VecModel::from(group_rows(&filtered, true))));
-        ui.set_home_servers(ModelRc::new(VecModel::from(group_rows(&rows, false))));
-        ui.set_palette_servers(ModelRc::new(VecModel::from(rows.clone())));
+            .collect::<Vec<_>>();
+        ui.set_palette_servers(ModelRc::new(VecModel::from(choices)));
+        ui.set_palette_groups(ModelRc::new(VecModel::from(visible)));
         ui.set_servers(ModelRc::new(VecModel::from(rows)));
         ui.set_filter_active(!filter.is_empty());
     }
@@ -2072,6 +2092,17 @@ impl App {
         ui: &AppWindow,
         server: Option<Server>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let selected = self.settings.text("localShell").to_owned();
+        self.open_profile(ui, server, &selected)
+    }
+
+    fn open_profile(
+        &mut self,
+        ui: &AppWindow,
+        server: Option<Server>,
+        selected: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let local = server.is_none();
         let cwd = if server.is_none() {
             self.startup_cwd.take()
         } else {
@@ -2080,7 +2111,7 @@ impl App {
         let target = if let Some(server) = server {
             Target::Ssh(Box::new(server))
         } else {
-            if self.settings.text("localShell") == "custom" {
+            if selected == "custom" {
                 Target::Local {
                     command: nexssh_core::LocalCommand::parse(
                         self.settings.text("localShellCommand"),
@@ -2097,7 +2128,7 @@ impl App {
                 } else {
                     self.services.shells.clone()
                 };
-                let selected = self.settings.text("localShell");
+
                 let profile = if selected.is_empty() {
                     profiles.first()
                 } else {
@@ -2111,6 +2142,14 @@ impl App {
             }
         };
         self.start(ui, target);
+        if local && let Some(t) = self.tabs.last_mut() {
+            t.saved_target["local"]["profile"] = selected.into();
+            t.saved_target["local"]["command"] = if selected == "custom" {
+                self.settings.text("localShellCommand").into()
+            } else {
+                serde_json::Value::Null
+            };
+        }
         Ok(())
     }
 
@@ -3149,18 +3188,33 @@ pub fn run(
             Err(error) => window.set_notice(error.to_string().into()),
         }
     });
+    ui.on_row_at(navigation::row_at);
     bind!(on_filter_servers, |state, window, filter| {
         state.filter = filter.to_string();
         state.servers(&window);
     });
-    bind!(on_palette_query, |_state, window, query| {
-        let query = query.to_lowercase();
-        let rows: Vec<_> = window
-            .get_servers()
-            .iter()
-            .filter(|row| matches_server(row, &query))
-            .collect();
-        window.set_palette_servers(ModelRc::new(VecModel::from(rows)));
+    bind!(on_palette_query, |state, window, _query| {
+        state.servers(&window);
+    });
+    bind!(on_group_command, |state,
+                             window,
+                             view,
+                             action,
+                             group,
+                             name| {
+        state.group_command(&window, &view, &action, &group, &name);
+    });
+    bind!(on_move_row, |state, window, view, source, target, after| {
+        state.move_row(&window, &view, source, target, after);
+    });
+    bind!(on_choose_shell, |state, window, profile| {
+        if profile == "settings" {
+            window.set_settings_section("terminal".into());
+            state.refresh_settings(&window);
+            window.set_overlay("settings".into());
+        } else {
+            report(&window, state.open_profile(&window, None, &profile));
+        }
     });
     bind!(on_refresh_servers, |state, window| {
         state.servers(&window);
@@ -3623,9 +3677,13 @@ mod tests {
             ServerRow {
                 id: "second".into(),
                 name: "Second test server".into(),
+                nav: 1,
+                top: 36,
                 ..Default::default()
             },
         ])));
+        ui.set_connection_double(true);
+        ui.set_palette_groups(ui.get_palette_servers());
         let selected = Rc::new(RefCell::new(slint::SharedString::default()));
         let capture = Rc::clone(&selected);
         ui.on_connect_server(move |id| *capture.borrow_mut() = id);
@@ -3651,11 +3709,21 @@ mod tests {
         };
         let second = center("Second test server");
         window.dispatch_event(WindowEvent::PointerMoved { position: second });
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: second,
+            button: PointerEventButton::Left,
+        });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: second,
+            button: PointerEventButton::Left,
+        });
+        assert!(selected.borrow().is_empty());
         key(Key::Return);
         assert_eq!(*selected.borrow(), "second");
         key(Key::UpArrow);
         key(Key::Return);
         assert_eq!(*selected.borrow(), "first");
+        ui.set_connection_double(false);
         window.dispatch_event(WindowEvent::PointerPressed {
             position: second,
             button: PointerEventButton::Left,
@@ -3671,9 +3739,7 @@ mod tests {
             .unwrap();
         input.set_accessible_value("test.example");
         key(Key::DownArrow);
-        window.dispatch_event(WindowEvent::PointerMoved {
-            position: center("Подключиться к test.example"),
-        });
+        key(Key::UpArrow);
         key(Key::Return);
         assert_eq!(*selected.borrow(), "test.example");
     }

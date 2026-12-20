@@ -16,6 +16,7 @@ component Item inherits Rectangle {
 
 export component ServerMenu inherits Rectangle {
     in property <bool> open-session;
+    in property <bool> context-only;
     in property <string> server-name;
     callback action(string);
     property <string> pending;
@@ -24,7 +25,7 @@ export component ServerMenu inherits Rectangle {
     public function show() {popup.show();}
     function choose(action:string) {root.pending=action;root.action-pending=true;popup.close();}
     Timer {interval:1ms;running:root.action-pending;triggered=>{root.action-pending=false;root.action(root.pending);}}
-    IconButton {icon:"more";label:I18n.tr("server.actions")+": "+root.server-name;clicked=>{popup.show();}}
+    if !root.context-only: IconButton {icon:"more";label:I18n.tr("server.actions")+": "+root.server-name;clicked=>{popup.show();}}
     popup:=PopupWindow {
         x:-10px;y:root.height - 8px;width:230px;height:230px;
         Rectangle {x:10px;y:8px;width:210px;height:208px;drop-shadow-offset-y:3px;drop-shadow-blur:10px;drop-shadow-color:#00000038;background:Theme.elevated;border-radius:10px;border-width:1px;border-color:Theme.border;
@@ -37,6 +38,29 @@ export component ServerMenu inherits Rectangle {
                 Item {label:I18n.tr("server.copyAddress");icon:"copy";clicked=>{root.choose("copy-address");}}
                 Rectangle {height:1px;background:Theme.border-soft;}
                 Item {label:I18n.tr("common.delete");icon:"trash";danger:true;clicked=>{root.choose("delete");}}
+            }
+        }
+    }
+}
+
+export component GroupMenu inherits Rectangle {
+    in property <bool> named;
+    callback action(string);
+    property <string> pending;
+    public function show() {popup.show();}
+    function choose(action:string) {root.pending=action;popup.close();}
+    Timer {interval:1ms;running:root.pending!="";triggered=>{root.action(root.pending);root.pending="";}}
+    popup:=PopupWindow {
+        x:-10px;y:-8px;width:284px;height:root.named ? 230px : 134px;
+        Rectangle {x:10px;y:8px;width:264px;height:parent.height - 22px;drop-shadow-offset-y:3px;drop-shadow-blur:10px;drop-shadow-color:#00000038;background:Theme.elevated;border-radius:10px;border-width:1px;border-color:Theme.border;
+            VerticalLayout {padding:6px;spacing:2px;
+                if root.named: Item {label:I18n.tr("server.edit");icon:"edit";clicked=>{root.choose("rename");}}
+                Item {label:I18n.tr("sidebar.addServer");icon:"plus";clicked=>{root.choose("add");}}
+                if root.named: Item {label:I18n.tr("server.duplicate");icon:"duplicate";clicked=>{root.choose("copy");}}
+                if root.named: Item {label:I18n.tr("navigation.groupCopy");icon:"copy";clicked=>{root.choose("copy-all");}}
+                Rectangle {height:1px;background:Theme.border-soft;}
+                Item {label:I18n.tr("navigation.collapseAll");icon:"chevronRight";clicked=>{root.choose("collapse-all");}}
+                Item {label:I18n.tr("navigation.expandAll");icon:"chevronDown";clicked=>{root.choose("expand-all");}}
             }
         }
     }

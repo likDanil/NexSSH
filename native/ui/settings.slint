@@ -172,7 +172,7 @@ export component SettingsDialog inherits Rectangle {
             content-width: max(self.width,tabs.preferred-width); content-height: 30px;
             tabs := HorizontalLayout {
                 spacing: 2px; padding: 2px; alignment: start;
-                for name in ["general","terminal","files","keyboard","agents","backup","about"]: Rectangle {
+                for name in ["general","interface","terminal","files","keyboard","agents","backup","about"]: Rectangle {
                     height: 26px; width: title.preferred-width + 22px; border-radius: 5px;
                     background: root.section == name ? Theme.elevated : area.has-hover ? Theme.hover : transparent;
                     animate background { duration: 95ms; easing: ease-out; }

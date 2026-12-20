@@ -7,6 +7,7 @@
     text: '<path d="M5.5 7.5v-2h13v2M12 5.5v13M9 18.5h6"/>',
     x: '<path d="M17 7 7 17M7 7l10 10"/>',
     chevronRight: '<path d="m10 7 5 5-5 5"/>',
+    chevronUp: '<path d="m7 14 5-5 5 5"/>',
     chevronDown: '<path d="m7 10 5 5 5-5"/>',
     more: '<circle cx="6" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.3" fill="currentColor" stroke="none"/>',
     settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',

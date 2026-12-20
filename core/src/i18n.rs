@@ -466,6 +466,10 @@ messages! {
         en: "Invalid port '{port}'",
         ru: "Неверный порт «{port}»",
     }
+    fn group_unavailable() {
+        en: "That group is missing or the new name is already in use",
+        ru: "Группа не найдена или новое имя уже занято",
+    }
     fn group_name_empty() {
         en: "Group name must not be empty",
         ru: "Название группы не может быть пустым",
