@@ -17,6 +17,7 @@ pub fn defaults() -> Value {
     defaults["tunnelAutoStart"] = false.into();
     defaults["gpuAcceleration"] = false.into();
     defaults["showAgentCommands"] = true.into();
+    defaults["localAgentAccess"] = "off".into();
     defaults
 }
 
@@ -242,6 +243,7 @@ impl Settings {
         }
         for (key, choices, fallback) in [
             ("language", &["system", "ru", "en"][..], "system"),
+            ("localAgentAccess", &["off", "ask"][..], "off"),
             (
                 "theme",
                 &["system", "light", "graphite", "black", "navy"][..],

@@ -20,6 +20,7 @@
 
 mod bridge;
 mod http;
+pub(crate) mod local;
 mod rpc;
 mod tools;
 
@@ -69,6 +70,10 @@ impl Host {
 pub enum Event {
     Status(Box<Status>),
     Read(Value),
+    OpenLocal {
+        revision: u64,
+        answer: oneshot::Sender<Result<local::Target, String>>,
+    },
     Output {
         id: u64,
         stream: nexssh_core::exec::ExecStream,
@@ -318,6 +323,7 @@ struct Answer {
 pub struct Agents {
     inner: Mutex<Inner>,
     app: OnceLock<Host>,
+    pub(crate) local: local::Access,
 }
 
 fn now_ms() -> u64 {
@@ -352,6 +358,9 @@ impl Agents {
     /// Starts serving agents if the settings say so.
     pub fn init(&self, app: &Host, settings: &Value) {
         let _ = self.app.set(app.clone());
+        if settings["localAgentAccess"].as_str() == Some("ask") {
+            self.local.choose(AgentAccess::Ask);
+        }
         self.apply(settings);
     }
 
@@ -365,6 +374,7 @@ impl Agents {
         let previous = inner.config.replace(config);
         let restart = previous.is_none_or(|p| p.port != config.port || !p.enabled);
         if !config.enabled {
+            self.local.reset();
             Self::stop(&mut inner);
         } else if restart || inner.server.is_none() {
             Self::stop(&mut inner);
@@ -457,6 +467,7 @@ impl Agents {
 
     /// Replaces the token: agents holding the old one are refused from now on.
     pub fn renew_token_blocking(&self, secrets: &Secrets) -> String {
+        self.local.reset();
         let token = new_token();
         let kept = secrets.set(TOKEN_ACCOUNT, &token).is_ok() && secrets.is_available();
         let mut inner = lock(&self.inner);
@@ -592,7 +603,7 @@ impl Agents {
         detail: &str,
         preview: Option<String>,
     ) -> Result<bool, String> {
-        let tab_scoped = tool == INTERACTIVE_APPROVAL;
+        let tab_scoped = matches!(tool, INTERACTIVE_APPROVAL | local::TOOL);
         let remember_key = (!tab_scoped).then(|| (caller.key.clone(), target_id.to_string()));
         let can_remember = !tab_scoped || caller.tab_approval_key().is_some();
         let (tx, rx) = oneshot::channel();
@@ -845,14 +856,25 @@ impl Agents {
         tool: &str,
         detail: &str,
     ) -> u64 {
+        self.begin_for(caller, &server.id, &server.name, tool, detail)
+    }
+
+    fn begin_for(
+        &self,
+        caller: &Caller,
+        target_id: &str,
+        target_name: &str,
+        tool: &str,
+        detail: &str,
+    ) -> u64 {
         let mut inner = lock(&self.inner);
         let id = inner.next_id();
         inner.activity.push_front(Activity {
             id,
             at: now_ms(),
             agent: caller.name.clone(),
-            server_id: server.id.clone(),
-            server_name: server.name.clone(),
+            server_id: target_id.to_string(),
+            server_name: target_name.to_string(),
             tool: tool.to_string(),
             detail: tools::clip(detail, 500),
             status: ActivityStatus::Waiting,
@@ -1076,5 +1098,25 @@ mod tests {
             (Some(2), false)
         );
         assert!(agents.ssh_tab_is_open(2, "server"));
+    }
+
+    #[tokio::test]
+    async fn local_confirmation_can_remember_a_named_stateless_agent() {
+        let agents = Agents::default();
+        for name in [Some("openai-mcp (Codex)"), None] {
+            let caller = agents.stateless(name);
+            let confirm = agents.confirm(&caller, "", "Local tab", local::TOOL, "whoami", None);
+            tokio::pin!(confirm);
+            tokio::select! {
+                biased;
+                result = &mut confirm => panic!("Answered without displaying the request: {result:?}"),
+                () = tokio::task::yield_now() => {},
+            }
+            let request = lock(&agents.inner).requests[0].0.clone();
+            assert_eq!(request.can_remember, name.is_some());
+            assert_eq!(request.remembers_by_name, name.is_some());
+            agents.answer(request.id, true, true);
+            assert_eq!(confirm.await.unwrap(), name.is_some());
+        }
     }
 }

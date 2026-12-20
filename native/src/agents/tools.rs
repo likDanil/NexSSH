@@ -21,7 +21,7 @@ use nexssh_core::{AgentAccess, InteractiveCommand, Server, SessionId};
 use serde_json::{Value, json};
 
 use super::rpc::{INVALID_PARAMS, RpcError};
-use super::{ActivityStatus, Agents, Caller, Event, INTERACTIVE_APPROVAL, Screen, now_ms};
+use super::{ActivityStatus, Agents, Caller, Event, INTERACTIVE_APPROVAL, Screen, local, now_ms};
 
 /// How long a question waits for the user.
 pub(super) const ANSWER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -68,7 +68,7 @@ pub(super) fn list() -> Vec<Value> {
             "description": format!("{what} on the server: absolute, or relative to the login folder (~ works).")
         })
     };
-    vec![
+    let mut tools = vec![
         json!({
             "name": "list_servers",
             "title": "List servers",
@@ -187,7 +187,25 @@ pub(super) fn list() -> Vec<Value> {
             },
             "annotations": { "title": "Download from a server", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
         }),
-    ]
+    ];
+    if cfg!(windows) {
+        tools.push(json!({
+            "name": local::TOOL,
+            "title": "Run a command on this Windows PC",
+            "description": "Runs a command on the Windows PC where NexSSH is running, in the local terminal's configured shell. This is a separate target from every SSH server. Use only when the user explicitly intends to run the command on that PC. NexSSH opens the local tab if needed and applies its local permissions. Returns the command's output and exit code.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "minLength": 1, "maxLength": 8000, "description": "The command text for the configured local shell." },
+                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_SECS, "default": DEFAULT_TIMEOUT_SECS }
+                },
+                "required": ["command"],
+                "additionalProperties": false
+            },
+            "annotations": { "destructiveHint": true, "openWorldHint": true }
+        }));
+    }
+    tools
 }
 
 /// What a tool tells the agent.
@@ -262,6 +280,7 @@ pub(super) async fn call(app: &Host, caller: &Caller, params: &Value) -> Result<
     let outcome = match name {
         "list_servers" => list_servers(app),
         "run_command" => run_command(app, caller, args).await,
+        local::TOOL if cfg!(windows) => run_local_command(app, caller, args).await,
         "read_file" => read_file(app, caller, args).await,
         "write_file" => write_file(app, caller, args).await,
         "list_directory" => list_directory(app, caller, args).await,
@@ -296,7 +315,9 @@ fn shared_servers(app: &Host) -> Vec<Server> {
 
 fn list_servers(app: &Host) -> Outcome {
     let servers = shared_servers(app);
-    if servers.is_empty() {
+    let local_access = app.agents().local.scope().mode;
+    let local_shared = cfg!(windows) && !local_access.is_off();
+    if servers.is_empty() && !local_shared {
         return Outcome::ok(NO_SERVERS);
     }
     let sessions = &app.core.sessions;
@@ -335,6 +356,23 @@ fn list_servers(app: &Host) -> Outcome {
         );
     }
     text.push_str("\nFor an interactive SSH command, use the `nexssh:pty ` command prefix. NexSSH asks for approval unless this agent has permission for the current tab.\n");
+    if local_shared {
+        let access = match local_access {
+            AgentAccess::Allow => "full access until the local tab closes",
+            _ => "every command needs the user's approval",
+        };
+        let _ = write!(
+            text,
+            "\nLocal terminal on this Windows PC ({access}). Use `run_local_command` if the user requests this PC explicitly."
+        );
+        if find(&app.core.store.snapshot().servers, local::MCP_TARGET).is_none() {
+            let _ = write!(
+                text,
+                " With an older tool list, call `run_command` with `server: {:?}` and no stdin.",
+                local::MCP_TARGET
+            );
+        }
+    }
     Outcome::ok(text.trim_end())
 }
 
@@ -646,6 +684,24 @@ async fn remote_path(sftp: &Sftp, path: &str) -> Result<String, String> {
 // ---- tools ----------------------------------------------------------------------------
 
 async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
+    // Older connectors may already have cached the SSH tool list. Only an explicit,
+    // unambiguous local target may select local execution through this entry point.
+    if cfg!(windows)
+        && args["server"].as_str() == Some(local::MCP_TARGET)
+        && find(&app.core.store.snapshot().servers, local::MCP_TARGET).is_none()
+    {
+        if args["stdin"]
+            .as_str()
+            .is_some_and(|stdin| !stdin.is_empty())
+        {
+            return Outcome::error("Leave stdin empty for local commands.");
+        }
+        let mut local_args = args.clone();
+        let fields = local_args.as_object_mut().expect("server field is present");
+        fields.remove("server");
+        fields.remove("stdin");
+        return run_local_command(app, caller, &local_args).await;
+    }
     let Some(command) = text_arg(args, "command").filter(|c| !c.is_empty()) else {
         return Outcome::error("command is required.");
     };
@@ -714,23 +770,7 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
                 stdin: stdin.into_bytes(),
             };
             let started = Instant::now();
-            let (mut stdout, mut stderr) = (Some(MAX_OUTPUT), Some(MAX_OUTPUT));
-            let mut emit = |stream, bytes: &[u8]| {
-                let remaining = match stream {
-                    ExecStream::Stdout => &mut stdout,
-                    ExecStream::Stderr => &mut stderr,
-                };
-                let Some(left) = *remaining else { return };
-                let shown = bytes.len().min(left);
-                let truncated = shown < bytes.len();
-                *remaining = (!truncated).then_some(left - shown);
-                let _ = app.events.send(Event::Output {
-                    id,
-                    stream,
-                    bytes: bytes[..shown].to_vec(),
-                    truncated,
-                });
-            };
+            let mut emit = command_output(app, id);
             let mut actual = None;
             let result = match (&sudo, interactive) {
                 (Some(sudo), _) => {
@@ -787,6 +827,138 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         },
     )
     .await
+}
+
+fn command_output(app: &Host, id: u64) -> impl FnMut(ExecStream, &[u8]) + '_ {
+    let (mut stdout, mut stderr) = (Some(MAX_OUTPUT), Some(MAX_OUTPUT));
+    move |stream, bytes| {
+        let remaining = match stream {
+            ExecStream::Stdout => &mut stdout,
+            ExecStream::Stderr => &mut stderr,
+        };
+        let Some(left) = *remaining else { return };
+        let shown = bytes.len().min(left);
+        let truncated = shown < bytes.len();
+        *remaining = (!truncated).then_some(left - shown);
+        let _ = app.events.send(Event::Output {
+            id,
+            stream,
+            bytes: bytes[..shown].to_vec(),
+            truncated,
+        });
+    }
+}
+
+async fn run_local_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
+    let Some(command) = args
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+    else {
+        return Outcome::error("command is required.");
+    };
+    if command.len() > 8000
+        || command.chars().any(|c| {
+            (c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
+                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return Outcome::error(
+            "Enter a command of up to 8000 bytes without hidden control characters.",
+        );
+    }
+    if args.as_object().is_some_and(|fields| {
+        fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "command" | "timeout_secs"))
+    }) {
+        return Outcome::error("The local command accepts only command and timeout_secs.");
+    }
+    let agents = app.agents();
+    let scope = agents.local.scope();
+    if scope.mode.is_off() {
+        return Outcome::error(local::DISABLED);
+    }
+    if let Err(message) = local::check_environment() {
+        return Outcome::error(message);
+    }
+    let timeout = number_arg(args, "timeout_secs")
+        .unwrap_or(DEFAULT_TIMEOUT_SECS)
+        .clamp(1, MAX_TIMEOUT_SECS);
+    let mut noted = Noted {
+        agents: &agents,
+        id: agents.begin_for(caller, "", "This Windows PC", local::TOOL, command),
+        finished: false,
+    };
+    let work = async {
+        let (answer, reply) = tokio::sync::oneshot::channel();
+        app.events
+            .send(Event::OpenLocal {
+                revision: scope.revision,
+                answer,
+            })
+            .map_err(|_| PAGE_SILENT.to_string())?;
+        let target = tokio::time::timeout(Duration::from_secs(5), reply)
+            .await
+            .map_err(|_| PAGE_SILENT.to_string())?
+            .map_err(|_| PAGE_SILENT.to_string())??;
+        let cwd = target.directory().map_err(|e| e.to_string())?;
+        let mut process = target.command(command, &cwd)?;
+        let agent_key = caller.tab_approval_key();
+        if agents
+            .local
+            .requires_confirmation(scope.revision, target.id, agent_key)?
+        {
+            let context = format!("{} · {}", target.title, target.location(&cwd));
+            let remember = agents
+                .confirm(caller, "", &context, local::TOOL, command, None)
+                .await?;
+            if remember && let Some(agent_key) = agent_key {
+                agents.local.remember(scope.revision, target.id, agent_key);
+            }
+        }
+        let started = Instant::now();
+        agents.update(noted.id, |a| {
+            a.status = ActivityStatus::Running;
+            a.session_id = Some(target.id);
+            a.started_at = Some(now_ms());
+        });
+        let child = agents
+            .local
+            .launch(scope.revision, target.id, &mut process)?;
+        let output = child
+            .capture(
+                Duration::from_secs(timeout),
+                MAX_OUTPUT,
+                command_output(app, noted.id),
+            )
+            .await?;
+        Ok::<_, String>(command_result(&output, started.elapsed(), timeout, false))
+    };
+    let result = tokio::select! {
+        biased;
+        () = agents.local.revoked(scope.revision) => Err(local::REVOKED.into()),
+        result = work => result,
+    };
+    match result {
+        Ok(finished) if finished.failure.is_none() => {
+            noted.end(ActivityStatus::Done, None, finished.exit_code);
+            Outcome::ok(finished.text)
+        }
+        Ok(finished) => {
+            noted.end(ActivityStatus::Failed, finished.failure, finished.exit_code);
+            Outcome::error(finished.text)
+        }
+        Err(message) => {
+            let status = if message == DECLINED || message == local::REVOKED {
+                ActivityStatus::Denied
+            } else {
+                ActivityStatus::Failed
+            };
+            noted.end(status, Some(message.clone()), None);
+            Outcome::error(message)
+        }
+    }
 }
 
 fn command_result(
@@ -1289,7 +1461,11 @@ mod tests {
     #[test]
     fn tools_are_described_completely() {
         let tools = list();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), if cfg!(windows) { 9 } else { 8 });
+        assert_eq!(
+            tools.iter().any(|tool| tool["name"] == "run_local_command"),
+            cfg!(windows)
+        );
         for tool in &tools {
             let name = tool["name"].as_str().unwrap();
             assert!(tool["description"].as_str().unwrap().len() > 40, "{name}");
