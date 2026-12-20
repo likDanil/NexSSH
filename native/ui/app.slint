@@ -77,6 +77,9 @@ export component AppWindow inherits Window {
     in property <bool> metrics-unavailable;
     in property <string> settings-update-action;
     in property <bool> settings-update-enabled;
+    in property <string> version-number;
+    property <bool> version-hover;
+    callback open-releases();
     in property <bool> update-offer;
     in property <string> settings-keychain-status;
     in property <bool> settings-keychain-ok;
@@ -383,6 +386,26 @@ export component AppWindow inherits Window {
                 x: 0px; y: 0px; width: root.sidebar-size; height: 40px;
                 Image { source: @image-url("../../ui/src/assets/logo.png"); x: 16px; y: 10px; width: 20px; height: 20px; image-fit: contain; }
                 Text { x: 45px; height: 40px; text: "NexSSH"; font-size: 13.5px; font-weight: Typography.semibold; color: Theme.text; vertical-alignment: center; }
+                Rectangle {
+                    x: 102px; y: 7px; width: min(93px, parent.width - 140px); height: 26px;
+                    accessible-role: button;
+                    accessible-label: root.version-number + " · " + I18n.tr("navigation.releases");
+                    accessible-action-default => { root.open-releases(); }
+                    Text {
+                        width: parent.width - 10px; text: root.version-number;
+                        color: ver.has-hover ? Theme.text : Theme.text-2;
+                        font-size: 11px; vertical-alignment: center; overflow: elide;
+                    }
+                    if root.update-offer: Rectangle {
+                        x: parent.width - 9px; y: 10px; width: 6px; height: 6px;
+                        border-radius: 3px; background: Theme.amber;
+                    }
+                    ver := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-releases(); }
+                        changed has-hover => { root.version-hover = self.has-hover; }
+                    }
+                }
                 IconButton { x: parent.width - 38px; y: 6px; icon: "sidebar"; label: I18n.tr("sidebar.hide"); clicked => { root.sidebar-hidden = true; } }
             }
             Rectangle {
@@ -963,6 +986,17 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+        }
+    }
+    if root.version-hover && !root.sidebar-hidden && root.overlay == "" && !root.prompt-visible: Rectangle {
+        x: 16px; y: 36px; width: min(470px, version-info.preferred-width + 24px);
+        height: root.update-offer ? 56px : 36px;
+        background: Theme.elevated; border-radius: 8px; border-color: Theme.border; border-width: 1px;
+        version-info := Text {
+            x: 12px; width: parent.width - 24px; vertical-alignment: center; overflow: elide;
+            font-size: 12px; color: Theme.text;
+            text: root.version-number + " · " + I18n.tr("navigation.releases")
+                + (root.update-offer ? "\n" + root.settings-update-status : "");
         }
     }
     if root.update-offer && root.overlay=="" && !root.prompt-visible: Rectangle {

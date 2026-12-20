@@ -2709,6 +2709,7 @@ pub fn run(
         backend.select()?;
     }
     let ui = AppWindow::new()?;
+    ui.set_version_number(env!("CARGO_PKG_VERSION").into());
     ui.set_gpu_active(gpu_active);
     ui.set_find_command_shift(!cfg!(target_os = "macos"));
     ui.set_file_drag_out_enabled(cfg!(windows));
@@ -2835,6 +2836,11 @@ pub fn run(
             window.set_settings_section(section);
             state.refresh_settings(&window);
         }
+    });
+    bind!(on_open_releases, |state, _window| {
+        state
+            .services
+            .url("https://github.com/likDanil/NexSSH/releases");
     });
     bind!(on_settings_update, |state, window, key, value| {
         state.patch_setting(&window, &key, &value);

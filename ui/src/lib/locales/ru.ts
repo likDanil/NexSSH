@@ -786,6 +786,7 @@ const ru: Catalog = {
   'settings.ctrlK': 'Ctrl+K открывает палитру и в терминале',
   'settings.ctrlKHint':
     'По умолчанию выключено: в shell Ctrl+K удаляет текст до конца строки (а в nano вырезает строку). Ctrl+Shift+K открывает палитру всегда.',
+  'navigation.releases': 'Открыть выпуски на GitHub',
   'settings.version': 'Версия {version} · быстрый минималистичный SSH-клиент',
   'settings.dataFolder': 'Папка данных',
   'settings.dataFolderHint': 'servers.json, settings.json и known_hosts (без секретов).',
