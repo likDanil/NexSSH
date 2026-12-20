@@ -53,6 +53,7 @@ impl Access {
                 s.saved = mode;
             }
             s.mode = mode;
+            s.tab = None;
             s.revision += 1;
             state.trusted_agents.clear();
         });
@@ -398,6 +399,22 @@ mod tests {
         assert_eq!(access.scope().mode, AgentAccess::Ask);
         assert_eq!(access.scope().tab, None);
         assert!(access.claim(scope.revision, 1).is_err());
+    }
+
+    #[test]
+    fn changing_access_allows_binding_to_the_newly_selected_tab() {
+        let access = Access::default();
+        access.choose(AgentAccess::Ask);
+        let old = access.scope().revision;
+        access.claim(old, 1).unwrap();
+        access.choose(AgentAccess::Allow);
+        let current = access.scope().revision;
+        access.claim(current, 2).unwrap();
+        assert!(access.claim(old, 1).is_err());
+        access.close(1);
+        assert_eq!(access.scope().tab, Some(2));
+        access.close(2);
+        assert_eq!(access.scope().mode, AgentAccess::Ask);
     }
 
     #[test]
