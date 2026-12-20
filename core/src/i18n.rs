@@ -356,6 +356,31 @@ messages! {
         ru: "сервер отказался выполнить команду",
     }
 
+    fn interactive_command_line() {
+        en: "enter one nonempty command without control characters (up to 8192 bytes)",
+        ru: "введите одну непустую команду без управляющих символов (до 8192 байт)",
+    }
+
+    fn interactive_stdin() {
+        en: "leave stdin empty for interactive SSH commands",
+        ru: "для интерактивных команд SSH оставьте stdin пустым",
+    }
+
+    fn interactive_refused() {
+        en: "the server refused the interactive SSH terminal",
+        ru: "сервер отказался открыть интерактивный терминал SSH",
+    }
+
+    fn interactive_closed_before_prompt() {
+        en: "the interactive SSH terminal closed before the shell prompt returned",
+        ru: "интерактивный терминал SSH закрылся до возврата приглашения оболочки",
+    }
+
+    fn interactive_line_too_long() {
+        en: "a line in the interactive SSH terminal exceeded 64 KiB",
+        ru: "строка в интерактивном терминале SSH превысила 64 КиБ",
+    }
+
     // ---- port forwarding -------------------------------------------------------------
 
     fn forwarding(description: &str) {

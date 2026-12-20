@@ -24,6 +24,7 @@ pub mod error;
 pub mod exec;
 pub mod forward;
 pub mod i18n;
+mod interactive_exec;
 pub mod keys;
 pub mod known_hosts;
 pub mod local;
@@ -40,6 +41,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use error::{Error, Result};
+pub use interactive_exec::InteractiveCommand;
 pub use local::{LocalCommand, ShellKind, ShellProfile};
 pub use model::{AgentAccess, AuthKind, Destination, ForwardKind, ForwardSpec, PtySize, Server};
 pub use session::{

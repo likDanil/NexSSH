@@ -126,6 +126,7 @@ fn form(server: &Server, core: &Core) -> ServerForm {
             AgentAccess::Allow => "allow",
         }
         .into(),
+        agent_interactive_ssh: server.agent_interactive_ssh,
         ..Default::default()
     }
 }
@@ -289,6 +290,7 @@ fn request(
         "allow" => AgentAccess::Allow,
         _ => AgentAccess::Off,
     };
+    server.agent_interactive_ssh = f.agent_interactive_ssh;
     server.normalize().map_err(|e| error("connection", e))?;
     Ok(SaveRequest {
         server,

@@ -35,6 +35,8 @@ ring = "0.17"
 keyring-core = "1"
 # Pseudo-terminals for local shells (ConPTY on Windows); WezTerm's, widely used.
 portable-pty = "0.9"
+# Parse the ANSI stream of the agent's interactive terminal.
+vte = "0.15"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = "1"

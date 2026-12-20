@@ -28,7 +28,7 @@ const STARTUP_CHECK: Duration = Duration::from_millis(100);
 
 enum Outcome {
     Closed,
-    Reconnect,
+    Reconnect(Option<Box<Server>>),
     /// The connection ended normally (shell exit, user disconnect, cancelled login).
     Ended(String),
     /// The connection could not be made or was lost.
@@ -37,7 +37,7 @@ enum Outcome {
 
 pub(super) enum Control {
     Close,
-    Reconnect,
+    Reconnect(Option<Box<Server>>),
     /// The user aborted a connection attempt.
     Stop,
 }
@@ -49,7 +49,7 @@ enum Input {
 
 pub(crate) async fn run(
     ctx: Arc<SessionCtx>,
-    server: Server,
+    mut server: Server,
     mut size: PtySize,
     mut rx: mpsc::UnboundedReceiver<Command>,
 ) {
@@ -59,7 +59,12 @@ pub(crate) async fn run(
             result = connect::establish(&ctx, &server) => Some(result),
             control = idle(&mut rx, &mut size, true) => match control {
                 Control::Close => break,
-                Control::Reconnect => continue,
+                Control::Reconnect(updated) => {
+                    if let Some(updated) = updated {
+                        server = *updated;
+                    }
+                    continue;
+                }
                 Control::Stop => None,
             },
         };
@@ -81,14 +86,24 @@ pub(crate) async fn run(
         };
         let (reason, failed) = match outcome {
             Outcome::Closed => break,
-            Outcome::Reconnect => continue,
+            Outcome::Reconnect(updated) => {
+                if let Some(updated) = updated {
+                    server = *updated;
+                }
+                continue;
+            }
             Outcome::Ended(reason) => (reason, false),
             Outcome::Failed(reason) => (reason, true),
         };
         ctx.disconnected(reason, failed);
         match idle(&mut rx, &mut size, false).await {
             Control::Close => break,
-            Control::Reconnect | Control::Stop => continue,
+            Control::Reconnect(updated) => {
+                if let Some(updated) = updated {
+                    server = *updated;
+                }
+            }
+            Control::Stop => {}
         }
     }
     lock(&ctx.shared.sessions).remove(&ctx.id);
@@ -105,7 +120,7 @@ pub(super) async fn idle(
     loop {
         match rx.recv().await {
             None | Some(Command::Close) => return Control::Close,
-            Some(Command::Reconnect) => return Control::Reconnect,
+            Some(Command::Reconnect(updated)) => return Control::Reconnect(updated),
             Some(Command::Disconnect) if connecting => return Control::Stop,
             Some(Command::Disconnect) => {}
             Some(Command::Resize(s)) => *size = s,
@@ -253,7 +268,7 @@ async fn interactive(
                     *size = s;
                     let _ = input_tx.send(Input::Resize(s));
                 }
-                Some(Command::Reconnect) => break Some(Outcome::Reconnect),
+                Some(Command::Reconnect(updated)) => break Some(Outcome::Reconnect(updated)),
                 Some(Command::Disconnect) => break Some(Outcome::Ended(i18n::disconnected())),
                 Some(Command::Close) | None => break Some(Outcome::Closed),
                 Some(Command::AddForward(spec, reply)) => {

@@ -1,6 +1,6 @@
 import { FloatingPanel } from "controls.slint";
 import { Typography } from "typography.slint";
-import { Theme, Action, IconButton, Input, CheckBox } from "controls.slint";
+import { Theme, Action, IconButton, Input, CheckBox, Toggle } from "controls.slint";
 import { Select, Choice } from "select.slint";
 import { Segmented } from "segmented.slint";
 import { I18n } from "i18n.slint";
@@ -8,7 +8,7 @@ import { I18n } from "i18n.slint";
 export struct ServerForm {
     id:string, name:string, host:string, port:string, user:string, group:string,
     sftp-root:string, auth:string, identity-file:string, jump-host:string, jump-user:string,
-    keepalive:string, timeout:string, commands:string, agents:string,
+    keepalive:string, timeout:string, commands:string, agents:string, agent-interactive-ssh:bool,
     password:string, jump-password:string, has-password:bool, has-jump-password:bool,
     forget-password:bool, forget-jump-password:bool,
 }
@@ -191,6 +191,9 @@ export component ServerEditor inherits Rectangle {
                 if root.section=="agents": VerticalLayout {spacing:12px;
                     EditorRow {label:I18n.tr("editor.agentsAccess");hint:I18n.tr("editor.agents"+(root.form.agents=="allow" ? "Allow":root.form.agents=="ask" ? "Ask":"Off")+".hint");control-width:access.width;
                         access:=Segmented {label:I18n.tr("editor.agents");value<=>root.form.agents;choices:[{value:"off",label:I18n.tr("editor.agentsOff")},{value:"ask",label:I18n.tr("editor.agentsAsk")},{value:"allow",label:I18n.tr("editor.agentsAllow")}];}
+                    }
+                    if root.form.agents!="off": EditorRow {label:I18n.tr("editor.interactiveSsh");hint:I18n.tr("editor.interactiveSshHint");control-width:40px;
+                        Toggle {checked<=>root.form.agent-interactive-ssh;label:I18n.tr("editor.interactiveSsh");}
                     }
                     if root.form.agents!="off" && !root.agents-enabled: Text {text:I18n.tr("editor.agentsDisabled");color:Theme.amber;wrap:word-wrap;}
                 }

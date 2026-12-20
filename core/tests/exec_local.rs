@@ -13,7 +13,7 @@ use local_server::{LocalServer, Options};
 use nexssh_core::exec::{
     ExecOptions, ExecOutput, ExecStream, Exit, SudoCommand, SudoEvent, SudoPassword,
 };
-use nexssh_core::{AgentAccess, Prompt, PromptReply, SessionStatus};
+use nexssh_core::{AgentAccess, InteractiveCommand, Prompt, PromptReply, SessionStatus};
 
 fn stdout(output: &ExecOutput) -> String {
     let (head, tail) = output.stdout.parts();
@@ -264,6 +264,41 @@ async fn runs_commands_next_to_the_terminal() {
         let out = run.await.unwrap().unwrap();
         assert_eq!(stdout(&out), format!("{i}\n"));
     }
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_show_version_in_a_separate_interactive_channel() {
+    let server = LocalServer::start(Options::default()).await;
+    let mut session = connected(&server, "").await;
+    session.wait_output("$ ").await;
+    let command = InteractiveCommand::parse("show version").unwrap();
+    let mut streamed = Vec::new();
+    let out = session
+        .core
+        .sessions
+        .exec_interactive_with_output(
+            session.id,
+            command,
+            ExecOptions {
+                timeout: Duration::from_secs(5),
+                ..ExecOptions::default()
+            },
+            |stream, bytes| {
+                assert!(matches!(stream, ExecStream::Stdout));
+                streamed.extend_from_slice(bytes);
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(stdout(&out), "Version: mock CLI 1.0\n");
+    assert_eq!(streamed, b"Version: mock CLI 1.0\n");
+    assert_eq!(out.exit, None);
+    assert!(!out.timed_out);
+    session.write("hello\r");
+    session.wait_output("ran: hello").await;
+    assert!(!session.output.contains("show version"));
     session.close().await;
 }
 
