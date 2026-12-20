@@ -4004,7 +4004,7 @@ mod tests {
         let (ui, _app, _dir) = setup();
         ui.set_sidebar_hidden(false);
         ui.set_compact_navigation(true);
-        ui.set_version_number("2.0.0-alpha.7".into());
+        ui.set_version_number(env!("CARGO_PKG_VERSION").into());
         ui.set_update_offer(true);
         for width in [190.0, 212.0, 240.0] {
             ui.set_sidebar_width(width);
