@@ -1330,7 +1330,11 @@ mod tests {
     #[test]
     fn tools_are_described_completely() {
         let tools = list();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), if cfg!(windows) { 9 } else { 8 });
+        assert_eq!(
+            tools.iter().any(|tool| tool["name"] == "run_local_command"),
+            cfg!(windows)
+        );
         for tool in &tools {
             let name = tool["name"].as_str().unwrap();
             assert!(tool["description"].as_str().unwrap().len() > 40, "{name}");

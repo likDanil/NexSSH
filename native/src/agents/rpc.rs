@@ -422,11 +422,11 @@ mod tests {
             &meta(Some(&session), Some("2025-06-18")),
             list.clone(),
         ));
-        let tools = reply.body.unwrap()["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .len();
-        assert_eq!(tools, 8);
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(
+            reply.body.unwrap()["result"]["tools"],
+            Value::Array(tools::list())
+        );
 
         // A session NexSSH does not know: the client must start over.
         let reply = answer(prepare(
