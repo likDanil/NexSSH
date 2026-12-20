@@ -721,6 +721,7 @@ const en = {
   'settings.ctrlK': 'Ctrl+K opens the palette inside the terminal',
   'settings.ctrlKHint':
     'Off by default: in the shell Ctrl+K deletes to the end of the line (and cuts in nano). Ctrl+Shift+K always opens the palette.',
+  'navigation.releases': 'Open releases on GitHub',
   'settings.version': 'Version {version} · a fast, minimal SSH client',
   'settings.dataFolder': 'Data folder',
   'settings.dataFolderHint': 'servers.json, settings.json and known_hosts (no secrets).',
