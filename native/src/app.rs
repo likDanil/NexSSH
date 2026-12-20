@@ -985,44 +985,86 @@ impl App {
         report(ui, self.settings.flush());
         report(ui, slint::quit_event_loop());
     }
+    fn reorder_tabs(&mut self, from: usize, slot: usize) {
+        if from >= self.tabs.len() || slot > self.tabs.len() || slot == from || slot == from + 1 {
+            return;
+        }
+        let active = self.active().map(|t| t.token);
+        let moved = self.tabs.remove(from);
+        self.tabs
+            .insert(if slot > from { slot - 1 } else { slot }, moved);
+        self.active = active.and_then(|key| self.tabs.iter().position(|t| t.token == key));
+        self.tabs_dirty = true;
+    }
+
+    fn duplicate_tab(&mut self, ui: &AppWindow, index: usize) {
+        let Some(t) = self.tabs.get(index) else {
+            return;
+        };
+        let saved = t.saved_target.clone();
+        let item = serde_json::json!({
+            "target": saved,
+            "kind": if t.local { "local" } else { "ssh" },
+            "title": t.title,
+        });
+        let target = self.saved_tab_target(&item);
+        if let Some(target) = target {
+            self.start(ui, target);
+            if let Some(last) = self.tabs.last_mut() {
+                last.saved_target = saved;
+            }
+        } else {
+            ui.set_notice(
+                i18n::tr(
+                    "navigation.missing",
+                    i18n::resolve(self.settings.text("language")),
+                )
+                .into(),
+            );
+        }
+    }
+
+    fn saved_tab_target(&self, item: &serde_json::Value) -> Option<Target> {
+        let target = &item["target"];
+        if item["kind"] == "ssh" {
+            target["serverId"]
+                .as_str()
+                .and_then(|id| self.core.store.get(id))
+                .or_else(|| {
+                    target["destination"]
+                        .as_str()
+                        .and_then(|d| Destination::parse(d).ok())
+                        .map(|d| d.to_server())
+                })
+                .map(|server| Target::Ssh(Box::new(server)))
+        } else if let Some(command) = target["local"]["command"].as_str() {
+            nexssh_core::LocalCommand::parse(
+                command,
+                target["local"]["cwd"].as_str().map(std::path::Path::new),
+            )
+            .ok()
+            .map(|command| Target::Local {
+                command,
+                title: item["title"].as_str().unwrap_or("Terminal").into(),
+            })
+        } else {
+            let profiles = nexssh_core::local::shells();
+            let selected = target["local"]["profile"].as_str().unwrap_or("");
+            profiles
+                .iter()
+                .find(|p| p.id == selected)
+                .or_else(|| profiles.first())
+                .map(|p| Target::Local {
+                    command: p.command(target["local"]["cwd"].as_str().map(std::path::Path::new)),
+                    title: p.name.clone(),
+                })
+        }
+    }
     fn restore_tabs(&mut self, ui: &AppWindow) {
         let saved = self.settings.value["lastTabs"].clone();
         for item in saved["tabs"].as_array().into_iter().flatten().take(50) {
             let target = &item["target"];
-            let pending = if item["kind"] == "ssh" {
-                target["serverId"]
-                    .as_str()
-                    .and_then(|id| self.core.store.get(id))
-                    .or_else(|| {
-                        target["destination"]
-                            .as_str()
-                            .and_then(|d| Destination::parse(d).ok())
-                            .map(|d| d.to_server())
-                    })
-                    .map(|server| Target::Ssh(Box::new(server)))
-            } else if let Some(command) = target["local"]["command"].as_str() {
-                nexssh_core::LocalCommand::parse(
-                    command,
-                    target["local"]["cwd"].as_str().map(std::path::Path::new),
-                )
-                .ok()
-                .map(|command| Target::Local {
-                    command,
-                    title: item["title"].as_str().unwrap_or("Terminal").into(),
-                })
-            } else {
-                let profiles = nexssh_core::local::shells();
-                let selected = target["local"]["profile"].as_str().unwrap_or("");
-                profiles
-                    .iter()
-                    .find(|p| p.id == selected)
-                    .or_else(|| profiles.first())
-                    .map(|p| Target::Local {
-                        command: p
-                            .command(target["local"]["cwd"].as_str().map(std::path::Path::new)),
-                        title: p.name.clone(),
-                    })
-            };
+            let pending = self.saved_tab_target(item);
             if let Some(pending) = pending {
                 let token = self.next_token;
                 self.next_token += 1;
@@ -3282,6 +3324,12 @@ pub fn run(
         }
         slint::CloseRequestResponse::KeepWindowShown
     });
+    bind!(on_reorder_tabs, |state, _window, from, slot| {
+        state.reorder_tabs(from as usize, slot as usize);
+    });
+    bind!(on_duplicate_tab, |state, window, index| {
+        state.duplicate_tab(&window, index as usize);
+    });
     bind!(on_select_tab, |state, window, index| {
         state.select(&window, index as usize);
     });
@@ -3998,6 +4046,51 @@ mod tests {
         assert!(long_size.height > short_size.height);
         let position = caption.absolute_position();
         assert!(position.x >= 16.0 && position.x + long_size.width <= 764.0);
+    }
+
+    #[test]
+    fn reordering_tabs_preserves_the_active_tab_and_does_not_connect() {
+        let (ui, mut app, _dir) = setup();
+        let tabs: Vec<_> = ["one", "two", "three"]
+            .into_iter()
+            .map(|name| {
+                let server = app
+                    .core
+                    .store
+                    .save_server(Server {
+                        name: name.into(),
+                        host: format!("{name}.example.invalid"),
+                        ..Server::default()
+                    })
+                    .unwrap();
+                serde_json::json!({"kind":"ssh", "title":name, "target":{"serverId":server.id}})
+            })
+            .collect();
+        app.settings
+            .set_value("lastTabs", serde_json::json!({"active":1, "tabs":tabs}));
+        app.restore_tabs(&ui);
+        let active = app.active().unwrap().token;
+        app.reorder_tabs(0, 3);
+        assert_eq!(app.active, Some(0));
+        assert_eq!(app.active().unwrap().token, active);
+        assert_eq!(app.tabs[2].title, "one");
+        app.reorder_tabs(0, 2);
+        assert_eq!(app.active, Some(1));
+        assert_eq!(app.active().unwrap().token, active);
+        app.reorder_tabs(2, 0);
+        app.reorder_tabs(1, 1);
+        app.reorder_tabs(1, 2);
+        app.reorder_tabs(1, 4);
+        app.reorder_tabs(3, 0);
+        assert_eq!(app.active, Some(2));
+        assert_eq!(app.active().unwrap().token, active);
+        assert_eq!(app.tabs[0].title, "one");
+        assert_eq!(app.tabs[1].title, "three");
+        assert!(app.tabs.iter().all(|t| t.pending.is_some()));
+        assert_eq!(app.core.sessions.session_count(), 0);
+        app.snapshot_tabs(true);
+        assert_eq!(app.settings.value["lastTabs"]["active"], 2);
+        assert_eq!(app.settings.value["lastTabs"]["tabs"][2]["title"], "two");
     }
 
     #[test]
