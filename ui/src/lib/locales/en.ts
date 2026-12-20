@@ -194,6 +194,8 @@ const en = {
   'tray.agentsOn': 'AI agents: on',
   'tray.agentsBusy': 'AI agent at work: {names}',
 
+  'navigation.duplicateTab': 'Duplicate tab',
+  'navigation.missing': 'This connection no longer exists',
   'tabs.showSidebar': 'Show sidebar',
   'sidebar.hide': 'Hide sidebar',
   'tabs.newSession': 'New session',

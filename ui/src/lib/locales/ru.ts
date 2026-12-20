@@ -231,6 +231,8 @@ const ru: Catalog = {
   'tray.agentsOn': 'ИИ-агенты: включены',
   'tray.agentsBusy': 'ИИ-агент работает: {names}',
 
+  'navigation.duplicateTab': 'Дублировать вкладку',
+  'navigation.missing': 'Подключение больше не существует',
   'tabs.showSidebar': 'Показать боковую панель',
   'sidebar.hide': 'Скрыть боковую панель',
   'tabs.newSession': 'Новый сеанс',

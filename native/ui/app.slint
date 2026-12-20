@@ -216,6 +216,13 @@ export component AppWindow inherits Window {
     callback open-local();
     callback save-server(bool);
     callback import-servers();
+    property <int> tab-source:-1;
+    property <int> tab-slot:-1;
+    property <length> tab-x;
+    property <bool> tab-drag;
+    property <bool> suppress-click;
+    callback reorder-tabs(int,int);
+    callback duplicate-tab(int);
     callback select-tab(int);
     callback close-tab(int);
     callback reconnect();
@@ -331,6 +338,11 @@ export component AppWindow inherits Window {
         forward-focus: home-keys;
         capture-key-pressed(event) => {
             if event.text == Key.Escape && root.prompt-visible { root.answer-prompt(false); return accept; }
+            if event.text == Key.Escape && root.tab-drag {
+                root.tab-drag=false;
+                root.tab-source=-1;
+                return accept;
+            }
             if event.text == Key.Escape && root.overlay != "" { root.close-overlay(); return accept; }
             if root.overlay=="server" && event.modifiers.control && event.text==Key.Return {root.save-server(event.modifiers.shift);return accept;}
             if root.prompt-visible { return reject; }
@@ -377,6 +389,7 @@ export component AppWindow inherits Window {
         }
         // Custom title bar: same 40px strip and window controls as the web client.
         WindowMoveArea {
+            enabled:root.tab-source < 0;
             x: 0px; y: 0px; height: 40px;
             TouchArea { double-clicked => { root.maximized = !root.maximized; } }
             if !root.sidebar-hidden: Rectangle {
@@ -388,10 +401,21 @@ export component AppWindow inherits Window {
             Rectangle {
                 x: root.sidebar-size + 4px; width: max(0px, root.width - self.x - 176px - (root.sudo-active ? 134px : 0px)); height: 40px;
                 if root.sidebar-hidden: IconButton { x:0px; y: 6px; icon: "sidebar"; label: I18n.tr("tabs.showSidebar"); clicked => { root.sidebar-hidden = false; } }
-                Flickable {
+                tab-strip:=Flickable {
+                    mouse-drag-pan-enabled:false;
                     x: root.sidebar-hidden ? 32px : 0px; width: parent.width - self.x; height: 40px;
                     content-width: max(self.width, tab-layout.preferred-width);
                     content-height: 40px;
+                    Timer {
+                        interval:30ms;running:root.tab-drag;
+                        triggered=>{
+                            let edge=root.tab-x+tab-strip.content-x;
+                            let dx=edge<18px ? 12px : edge>tab-strip.width - 18px ? -12px : 0px;
+                            let prev=tab-strip.content-x;
+                            tab-strip.content-x=clamp(prev+dx,min(0px,tab-strip.width - tab-strip.content-width),0px);
+                            root.tab-x+=prev - tab-strip.content-x;
+                        }
+                    }
                     tab-layout := HorizontalLayout {
                         height: 40px; padding-top: 5px; padding-bottom: 5px; spacing: 2px; alignment: start;
                         for tab[index] in root.tabs: Rectangle {
@@ -412,7 +436,47 @@ export component AppWindow inherits Window {
                             if !tab.local: Rectangle { x: 11px; y: 11px; width: 8px; height: 8px; border-radius: 4px; border-width: tab.state == 0 ? 1.5px : 0px; border-color: Theme.text-3; background: tab.state == 2 ? Theme.green : tab.state == 1 ? Theme.amber : transparent; }
                             if tab.local: Icon { name: "terminal"; x: 7px; y: 8px; width: 14px; height: 14px; colorize: tab.state == 2 ? Theme.green : Theme.text-2; }
                             tab-name := Text { x: 26px; width: parent.width - 50px; height: parent.height; text: tab.title; font-weight: Typography.medium; color: index == root.active-tab ? Theme.text : Theme.text-2; vertical-alignment: center; overflow: elide; }
-                            tab-touch := TouchArea { clicked => { root.select-tab(index); keyboard.focus(); } }
+                            property <int> insertion: !root.tab-drag || (index>0 && root.tab-x<self.x - 1px)
+                                || (index+1<root.tabs.length && root.tab-x>=self.x+self.width+1px) ? -1
+                                : root.tab-x<self.x+self.width/2 ? index : index+1;
+                            changed insertion=>{if self.insertion>=0 {root.tab-slot=self.insertion;}}
+                            if root.tab-drag && (root.tab-slot==index || (index+1==root.tabs.length && root.tab-slot==index+1)): Rectangle {
+                                x:root.tab-slot==index ? 0px : parent.width - 2px;width:2px;height:28px;y:1px;background:Theme.primary;
+                            }
+                            tab-touch := TouchArea {
+                                mouse-cursor:root.tab-drag ? move : default;
+                                pointer-event(e)=>{
+                                    if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
+                                        root.suppress-click=false;root.tab-source=index;root.tab-slot=index;
+                                    }
+                                    if e.kind==PointerEventKind.cancel {root.tab-drag=false;root.tab-source=-1;}
+                                    if e.kind==PointerEventKind.up {
+                                        if e.button==PointerEventButton.middle {root.close-tab(index);}
+                                        if e.button==PointerEventButton.right {tab-options.show();}
+                                        if e.button==PointerEventButton.left {
+                                            if root.tab-drag && root.tab-source==index && self.mouse-y>=-14px && self.mouse-y<=52px {
+                                                root.reorder-tabs(index,root.tab-slot);
+                                            }
+                                            root.tab-drag=false;root.tab-source=-1;
+                                        }
+                                    }
+                                }
+                                moved=>{
+                                    if self.pressed && root.tab-source==index && (root.tab-drag || abs(self.mouse-x - self.pressed-x)>6px) {
+                                        root.suppress-click=true;root.tab-x=parent.x+self.mouse-x;root.tab-drag=true;
+                                    }
+                                }
+                                clicked=>{if !root.suppress-click {root.select-tab(index);keyboard.focus();}}
+                            }
+                            tab-options:=PopupWindow {
+                                y:30px;width:220px;height:78px;
+                                Rectangle {background:Theme.elevated;border-radius:8px;border-color:Theme.border;border-width:1px;
+                                    VerticalLayout {padding:7px;spacing:2px;
+                                        NavLink {text:I18n.tr("navigation.duplicateTab");icon:"duplicate";clicked=>{tab-options.close();root.duplicate-tab(index);}}
+                                        NavLink {text:I18n.tr("session.closeTab");icon:"x";clicked=>{tab-options.close();root.close-tab(index);}}
+                                    }
+                                }
+                            }
                             tab-close := TabClose {
                                 x: parent.width - 24px; y: 6px; width: 18px; height: 18px;
                                 tab-highlighted: index == root.active-tab || tab-touch.has-hover;
