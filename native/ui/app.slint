@@ -7,7 +7,8 @@ import { SettingsDialog, SettingRow, AssociationRow, Choice, I18n,ColorTools,Col
 import { TunnelStatus } from "secure-tunnel.slint";
 import { FilesDrawer,FileRow,EditRow } from "files.slint";
 import { ServerEditor,ServerForm,ForwardRow } from "server-editor.slint";
-import { ServerMenu } from "server-menu.slint";
+import { ServerRow, ServerList, GroupLabel } from "server-list.slint";
+export { ServerRow } from "server-list.slint";
 import { Typography } from "typography.slint";
 import { StatusBar, StatusMetric } from "status-bar.slint";
 import { AgentCommandsPanel } from "agent-commands.slint";
@@ -16,6 +17,24 @@ export { ServerForm,ForwardRow } from "server-editor.slint";
 export { I18n,ColorTools } from "settings.slint";
 
 import { GridShape } from "grid-shape.slint";
+component LocalLauncher inherits Rectangle {
+    in property <bool> require-double;
+    in property <bool> compact;
+    out property <bool> hovered:launch.has-hover || more.hovered;
+    callback open();
+    callback choose();
+    height:30px;border-radius:7px;background:launch.has-hover ? Theme.hover : transparent;
+    accessible-role:button;accessible-label:I18n.tr("nav.localTerminal");accessible-action-default=>{root.open();}
+    Icon {x:root.compact ? 4px : 10px;y:7px;width:16px;height:16px;name:"terminal";colorize:Theme.text-2;}
+    if !root.compact: Text {x:35px;width:parent.width - 61px;vertical-alignment:center;text:I18n.tr("nav.localTerminal");color:Theme.text;overflow:elide;}
+    wait-click:=Timer {running:false;interval:500ms;triggered=>{self.stop();root.choose();}}
+    launch:=TouchArea {
+        clicked=>{if root.require-double {wait-click.start();wait-click.restart();}else{root.open();}}
+        double-clicked=>{if root.require-double {wait-click.stop();root.open();}}
+    }
+    more:=IconButton {x:parent.width - self.width;y:1px;width:root.compact ? 12px : 25px;icon:"chevronDown";label:I18n.tr("navigation.shell");clicked=>{wait-click.stop();root.choose();}}
+}
+
 component TabClose inherits IconButton {
     in property <bool> tab-highlighted;
     show-icon: root.tab-highlighted || root.hovered;
@@ -24,10 +43,6 @@ component TabClose inherits IconButton {
 }
 
 // Layout values come from App.svelte, Sidebar, TabBar, ServerRow, Home and Modal.
-export struct ServerRow {
-    id: string, name: string, address: string, host: string, group: string,
-    header: bool, count: int, collapsed: bool, hidden: bool, state: int, auth: string, open-session:bool,
-}
 export struct TabRow { title: string, status: string, state: int, local: bool }
 export struct TerminalCell {
     row: int, col: int, span: int, shape: int, text: string,
@@ -204,8 +219,41 @@ export component AppWindow inherits Window {
     in-out property <string> server-section;
     in property <bool> server-busy;
     callback server-action(string,string);
-    property <string> palette-text;
+    in-out property <string> palette-text;
+    in property <[ServerRow]> palette-groups;
+    in property <bool> connection-double;
+    in property <bool> compact-navigation;
+    in property <[Choice]> shell-choices;
+    in property <string> default-profile;
+    in-out property <string> group-error;
+    callback group-command(string,string,string,string);
+    callback move-row(string,ServerRow,ServerRow,bool);
+    pure callback row-at([ServerRow],float,bool)->int;
+    callback choose-shell(string);
+    property <string> group-view;
+    property <string> group-action;
+    property <string> group-source;
+    property <string> group-input;
+    property <int> cancel-drag;
+    property <string> filter-text;
+    property <bool> compact-search;
+    function group-request(view:string,cmd:string,group:string) {
+        if cmd=="rename" || cmd=="copy" || cmd=="copy-all" {
+            root.group-error="";
+            root.group-view=view;root.group-action=cmd;root.group-source=group;
+            root.group-input=cmd=="rename" ? group : group+" (2)";
+            root.overlay="group";
+        }else{root.group-command(view,cmd,group,"");}
+    }
+    function submit-group() {
+        if root.group-input!="" {root.group-command(root.group-view,root.group-action,root.group-source,root.group-input);}
+    }
+    function run-server(cmd:string,id:string) {
+        root.server-action(cmd,id);
+        if cmd=="connect" || cmd=="new-session" {root.focus-terminal();}
+    }
     property <int> palette-index;
+    changed palette-servers=>{root.palette-index=clamp(root.palette-index,0,max(0,root.palette-servers.length - (root.palette-text=="" ? 1 : 0)));}
     callback filter-servers(string);
     callback refresh-servers();
     callback toggle-group(string);
@@ -330,17 +378,24 @@ export component AppWindow inherits Window {
         width: 100%; height: 100%;
         forward-focus: home-keys;
         capture-key-pressed(event) => {
+            if event.text==Key.Escape {
+                root.cancel-drag+=1;
+                if root.compact-search && root.overlay=="" && !root.prompt-visible {root.compact-search=false;root.filter-text="";root.filter-servers("");root.focus-terminal();return accept;}
+            }
             if event.text == Key.Escape && root.prompt-visible { root.answer-prompt(false); return accept; }
             if event.text == Key.Escape && root.overlay != "" { root.close-overlay(); return accept; }
             if root.overlay=="server" && event.modifiers.control && event.text==Key.Return {root.save-server(event.modifiers.shift);return accept;}
             if root.prompt-visible { return reject; }
             if root.overlay == "quick" {
                 let count = root.palette-servers.length + (root.palette-text == "" ? 0 : 1);
-                if event.text == Key.DownArrow { root.palette-index = min(count - 1, root.palette-index + 1); return accept; }
+                if event.text == Key.DownArrow { root.palette-index = max(0,min(count - 1, root.palette-index + 1)); return accept; }
                 if event.text == Key.UpArrow { root.palette-index = max(0, root.palette-index - 1); return accept; }
                 if event.text == Key.Return && count > 0 {
                     if root.palette-text != "" && root.palette-index == 0 { root.quick-connect(root.palette-text); }
-                    else { root.connect-server(root.palette-servers[root.palette-index - (root.palette-text == "" ? 0 : 1)].id); }
+                    else {
+                        let id=root.palette-servers[root.palette-index - (root.palette-text == "" ? 0 : 1)].id;
+                        if event.modifiers.control {root.run-server("new-session",id);}else{root.connect-server(id);}
+                    }
                     return accept;
                 }
             }
@@ -437,48 +492,48 @@ export component AppWindow inherits Window {
 
         if !root.sidebar-hidden: Rectangle {
             x: 0px; y: 40px; width: root.sidebar-size; height: root.height - 40px;
-            Input { x: 10px; y: 4px; height: 30px; width: parent.width - 20px; placeholder: I18n.tr("sidebar.search"); icon: "search"; search: true; edited(text) => { root.filter-servers(text); } }
-            VerticalLayout {
-                x: 10px; y: 42px; width: parent.width - 20px; height: 123px; spacing: 1px;
-                NavLink { text: I18n.tr("nav.servers"); icon: "server"; selected: root.active-tab < 0; clicked => { root.show-home(); } }
-                NavLink { text: I18n.tr("nav.quickConnect"); icon: "zap"; clicked => { root.show-quick-connect(); } }
-                NavLink { text: I18n.tr("nav.localTerminal"); icon: "terminal"; clicked => { root.open-local(); keyboard.focus(); } }
-                NavLink { text: I18n.tr("nav.settings"); icon: "settings"; clicked => { root.open-settings(); } }
+            property <length> list-top: root.compact-navigation ? (root.compact-search || root.filter-active ? 84px : 46px) : 181px;
+            if !root.compact-navigation || root.compact-search || root.filter-active: Input {
+                x:10px;y:root.compact-navigation ? 40px : 4px;height:30px;width:parent.width - (root.compact-navigation ? 20px : 52px);
+                placeholder:I18n.tr("sidebar.search");icon:"search";search:true;text<=>root.filter-text;
+                init=>{if root.compact-navigation {self.focus();}}
+                edited(text)=>{root.filter-servers(text);}
             }
-            Rectangle { y: 174px; width: parent.width; height: 1px; background: Theme.border-soft; }
-            ScrollView {
-                x: 10px; y: 181px; width: parent.width - 20px; height: parent.height - 231px;
-                VerticalLayout {
-                    padding: 0px; spacing: 0px;
-                    for server in root.grouped-servers: Rectangle {
-                        height: server.header ? 32px : server.hidden ? 0px : 40px;
-                        visible: !server.hidden;
-                        border-radius: server.header ? 6px : 8px;
-                        background: !server.header && root.selected-server == server.id ? Theme.active : row-touch.has-hover ? Theme.hover : transparent;
-                        animate background { duration: 95ms; easing: ease-out; }
-                        if !server.header && root.selected-server == server.id: Rectangle {
-                            x: 1px; y: 10px; height: 20px; width: root.snap(3px);
-                            background: Theme.primary; border-radius: 2px;
-                        }
-                        accessible-role: button; accessible-label: server.name;
-                        accessible-action-default => { if server.header { root.toggle-group(server.group); } else { root.connect-server(server.id); keyboard.focus(); } }
-                        if server.header: Rectangle {
-                            y: 4px; height: 28px;
-                            Icon { name: server.collapsed ? "chevronRight" : "chevronDown"; x: 4px; y: 8px; width: 12px; height: 12px; colorize: Theme.text-2; }
-                            Text { x: 24px; width: parent.width - 50px; height: 28px; text: server.name; color: Theme.text-2; font-size: 12px; font-weight: Typography.semibold; vertical-alignment: center; overflow: elide; }
-                            Text { x: parent.width - 28px; width: 22px; height: 28px; text: server.count; color: Theme.text-3; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
-                        }
-                        if !server.header: Rectangle {
-                            Rectangle { x: 12px; y: 17px; width: 7px; height: 7px; border-radius: 4px; background: server.state == 2 ? Theme.green : server.state == 1 ? Theme.amber : Theme.text-3; }
-                            Text { x: 29px; y: 4px; width: parent.width - 63px; height: 17px; text: server.name; color: Theme.text; font-weight: Typography.medium; overflow: elide; }
-                            Text { x: 29px; y: 21px; width: parent.width - 63px; height: 15px; text: server.host; color: Theme.text-2; font-size: 12px; overflow: elide; }
-                        }
-                        row-touch := TouchArea { clicked => { if server.header { root.toggle-group(server.group); } else { root.connect-server(server.id); keyboard.focus(); } } pointer-event(event)=>{if !server.header && event.button==PointerEventButton.right && event.kind==PointerEventKind.up {row-menu.show();}} }
-                        row-menu:=ServerMenu {x:parent.width - 30px;y:6px;visible:!server.header;open-session:server.open-session;server-name:server.name;action(command)=>{root.server-action(command,server.id);}}
-                    }
-                    if root.grouped-servers.length == 0: Rectangle { height: 44px; Text { x: 8px; y: 12px; text: root.filter-active ? "Совпадений не найдено." : I18n.tr("sidebar.empty"); color: Theme.text-2; } }
-                    Rectangle { vertical-stretch: 1; }
-                }
+            if !root.compact-navigation: VerticalLayout {
+                x:10px;y:42px;width:parent.width - 20px;height:123px;spacing:1px;
+                NavLink {text:I18n.tr("nav.servers");icon:"server";selected:root.active-tab<0;clicked=>{root.show-home();}}
+                NavLink {text:I18n.tr("nav.quickConnect");icon:"zap";clicked=>{root.show-quick-connect();}}
+                LocalLauncher {require-double:root.connection-double;open=>{root.open-local();keyboard.focus();}choose=>{if root.overlay=="" && !root.prompt-visible {root.overlay="shell";}}}
+                NavLink {text:I18n.tr("nav.settings");icon:"settings";clicked=>{root.open-settings();}}
+            }
+            if !root.compact-navigation: IconButton {
+                x:parent.width - 38px;y:5px;width:26px;height:28px;icon:"chevronUp";
+                label:I18n.tr("navigation.collapse");clicked=>{root.settings-update("compactNavigation","true");}
+            }
+            if root.compact-navigation: Rectangle {
+                x:5px;y:4px;width:parent.width - 10px;height:30px;
+                property <length> step:(self.width - 30px)/5;
+                search-btn:=IconButton {x:0px;icon:"search";label:I18n.tr("sidebar.search");clicked=>{
+                    root.compact-search=!(root.compact-search || root.filter-active);
+                    if !root.compact-search {root.filter-text="";root.filter-servers("");}
+                }}
+                home-btn:=IconButton {x:parent.step;icon:"server";label:I18n.tr("nav.servers");clicked=>{root.show-home();}}
+                quick-btn:=IconButton {x:parent.step*2;icon:"zap";label:I18n.tr("nav.quickConnect");clicked=>{root.show-quick-connect();}}
+                local-btn:=LocalLauncher {x:parent.step*3;width:parent.step;compact:true;require-double:root.connection-double;open=>{root.open-local();keyboard.focus();}choose=>{if root.overlay=="" && !root.prompt-visible {root.overlay="shell";}}}
+                settings-btn:=IconButton {x:parent.step*4;icon:"settings";label:I18n.tr("nav.settings");clicked=>{root.open-settings();}}
+                expand-btn:=IconButton {x:parent.step*5;icon:"chevronDown";label:I18n.tr("navigation.expand");clicked=>{root.compact-search=false;root.settings-update("compactNavigation","false");}}
+                property <string> tip:search-btn.hovered ? search-btn.label : home-btn.hovered ? home-btn.label : quick-btn.hovered ? quick-btn.label : local-btn.hovered ? I18n.tr("nav.localTerminal") : settings-btn.hovered ? settings-btn.label : expand-btn.hovered ? expand-btn.label : "";
+                if self.tip!="": Text {x:6px;y:28px;height:15px;text:parent.tip;color:Theme.text-2;font-size:11px;}
+            }
+            Rectangle {y:parent.list-top - 4px;width:parent.width;height:1px;background:Theme.border-soft;}
+            ServerList {
+                x:10px;y:parent.list-top;width:parent.width - 20px;height:parent.height - self.y - 50px;
+                side:true;rows:root.grouped-servers;current:root.selected-server;filtered:root.filter-active;
+                require-double:root.connection-double;cancel-drag:root.cancel-drag;
+                hit(y,h)=>{return root.row-at(root.grouped-servers,y,h);}
+                server(cmd,id)=>{root.run-server(cmd,id);}
+                group(cmd,name)=>{root.group-request("side",cmd,name);}
+                drop-row(src,dst,after)=>{root.move-row("side",src,dst,after);}
             }
             Rectangle { y: parent.height - 50px; width: parent.width; height: 1px; background: Theme.border-soft; }
             Rectangle {
@@ -683,33 +738,24 @@ export component AppWindow inherits Window {
                     Text { text: "Нажмите Ctrl+K в любой момент, чтобы искать серверы и выполнять команды."; font-size: 12px; color: Theme.text-3; horizontal-alignment: center; }
                 }
             }
-            if root.active-tab < 0 && root.servers.length > 0: ScrollView {
-                width: parent.width; height: parent.height;
-                VerticalLayout {
-                    padding-left: 28px; padding-right: 28px; padding-top: 28px; padding-bottom: 20px; spacing: 0px;
-                    HorizontalLayout {
-                        VerticalLayout {
-                            Text { text: I18n.tr("nav.servers"); color: Theme.text; font-size: 20px; font-weight: Typography.semibold; }
-                            Text { text: "Сохранено серверов: " + root.servers.length; color: Theme.text-2; }
-                        }
-                        Action { text: I18n.tr("sidebar.addServer"); icon: "plus"; clicked => { root.add-server(); } }
+            if root.active-tab < 0 && root.servers.length > 0: Rectangle {
+                x:28px;y:26px;width:parent.width - 56px;height:parent.height - 38px;
+                HorizontalLayout {
+                    y:0px;height:44px;
+                    VerticalLayout {
+                        Text {text:I18n.tr("nav.servers");color:Theme.text;font-size:20px;font-weight:Typography.semibold;}
+                        Text {text:I18n.tr("navigation.saved")+" "+root.servers.length;color:Theme.text-2;}
                     }
-                    Rectangle { height: 18px; }
-                    for server in root.home-servers: Rectangle {
-                        height: server.header ? 32px : 38px;
-                        border-radius: 8px; background: home-row.has-hover && !server.header ? Theme.hover : transparent;
-                        animate background { duration: 95ms; easing: ease-out; }
-                        if server.header: Text { x: 10px; height: 32px; text: server.name; color: Theme.text-2; font-size: 12px; font-weight: Typography.semibold; vertical-alignment: center; }
-                        if !server.header: Rectangle {
-                            Rectangle { x: 12px; y: 16px; width: 6px; height: 6px; border-radius: 3px; background: server.state == 2 ? Theme.green : Theme.text-3; }
-                            Text { x: 32px; width: parent.width * 0.28 - 32px; height: 38px; text: server.name; color: Theme.text; font-weight: Typography.medium; vertical-alignment: center; overflow: elide; }
-                            Text { x: parent.width * 0.28; width: parent.width * 0.45; height: 38px; text: server.address; color: Theme.text-2; font-family: root.resolved-font; font-size: 12px; vertical-alignment: center; overflow: elide; }
-                            Text { x: parent.width * 0.75; width: parent.width * 0.25 - 34px; height: 38px; text: server.auth; color: Theme.text-2; horizontal-alignment: right; vertical-alignment: center; font-size: 11px; }
-                        }
-                        home-row := TouchArea { enabled: !server.header; clicked => { root.connect-server(server.id); keyboard.focus(); } pointer-event(event)=>{if !server.header && event.button==PointerEventButton.right && event.kind==PointerEventKind.up {home-menu.show();}} }
-                        home-menu:=ServerMenu {x:parent.width - 30px;y:5px;visible:!server.header;open-session:server.open-session;server-name:server.name;action(command)=>{root.server-action(command,server.id);}}
-                    }
-                    Rectangle { vertical-stretch: 1; }
+                    Action {text:I18n.tr("sidebar.addServer");icon:"plus";clicked=>{root.add-server();}}
+                }
+                ServerList {
+                    y:58px;width:parent.width;height:parent.height - self.y;
+                    rows:root.home-servers;mono:root.resolved-font;
+                    require-double:root.connection-double;cancel-drag:root.cancel-drag;
+                    hit(y,h)=>{return root.row-at(root.home-servers,y,h);}
+                    server(cmd,id)=>{root.run-server(cmd,id);}
+                    group(cmd,name)=>{root.group-request("home",cmd,name);}
+                    drop-row(src,dst,after)=>{root.move-row("home",src,dst,after);}
                 }
             }
             if root.active-tab >= 0 && root.active-state == 0: Rectangle {
@@ -832,13 +878,56 @@ export component AppWindow inherits Window {
             }
         }
     }
+    if root.overlay=="shell" && !root.prompt-visible: Rectangle {
+        TouchArea {clicked=>{root.close-overlay();}}
+        FloatingPanel {
+            x:10px;y:root.compact-navigation ? 79px : 176px;width:max(root.sidebar-size - 20px,246px);
+            height:min(root.height - self.y - 12px,84px + root.shell-choices.length*32px);
+            background:Theme.elevated;border-radius:10px;border-color:Theme.border;border-width:1px;
+            TouchArea {}
+            Text {x:14px;y:0px;height:36px;text:I18n.tr("navigation.shell");color:Theme.text-2;font-size:12px;vertical-alignment:center;}
+            ScrollView {
+                x:6px;y:36px;width:parent.width - 12px;height:parent.height - 80px;
+                VerticalLayout {
+                    spacing:2px;
+                    for shell in root.shell-choices: NavLink {
+                        icon:"terminal";text:shell.label;selected:root.default-profile==shell.value;
+                        clicked=>{root.close-overlay();root.choose-shell(shell.value);}
+                    }
+                }
+            }
+            Rectangle {x:8px;y:parent.height - 42px;width:parent.width - 16px;height:1px;background:Theme.border-soft;}
+            NavLink {x:6px;y:parent.height - 36px;width:parent.width - 12px;icon:"settings";text:I18n.tr("navigation.shellSettings");clicked=>{root.choose-shell("settings");}}
+        }
+    }
+    if root.overlay=="group" && !root.prompt-visible: Rectangle {
+        background:Theme.overlay;
+        TouchArea {clicked=>{root.close-overlay();}}
+        FloatingPanel {
+            width:414px;height:220px;x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
+            background:Theme.bg;border-radius:12px;border-color:Theme.border;border-width:1px;
+            TouchArea {}
+            VerticalLayout {
+                padding:20px;spacing:9px;
+                Text {text:I18n.tr(root.group-action=="rename" ? "server.edit" : root.group-action=="copy" ? "server.duplicate" : "navigation.groupCopy")+" · "+root.group-source;font-size:16px;color:Theme.text;font-weight:Typography.semibold;overflow:elide;}
+                Text {text:I18n.tr("navigation.groupName");color:Theme.text-2;}
+                Input {text<=>root.group-input;init=>{self.focus();self.select-all();}accepted(text)=>{root.submit-group();}edited(text)=>{root.group-error="";}}
+                Text {height:35px;color:root.group-error=="" ? Theme.text-2 : Theme.red;wrap:word-wrap;font-size:12px;
+                    text:root.group-error!="" ? root.group-error : root.group-action=="rename" ? "" : I18n.tr(root.group-action=="copy" ? "navigation.emptyHint":"navigation.copyHint");}
+                HorizontalLayout {spacing:8px;alignment:end;
+                    Action {text:I18n.tr("common.cancel");clicked=>{root.close-overlay();}}
+                    Action {text:I18n.tr("common.save");primary:true;enabled:root.group-input!="";clicked=>{root.submit-group();}}
+                }
+            }
+        }
+    }
     if root.overlay == "quick" && !root.prompt-visible: Rectangle {
         background: Theme.overlay;
         TouchArea { clicked => { root.close-overlay(); } }
         FloatingPanel {
             x: (parent.width - self.width)/2; y: root.height * 0.12;
             width: min(580px, parent.width - 32px);
-            height: min(root.height * 0.62, 50px + 28px + 36px * (root.palette-servers.length + (root.palette-text == "" ? 0 : 1)) + 34px);
+            height: min(root.height * 0.62, 100px + 32px * root.palette-groups.length + 4px * root.palette-servers.length + (root.palette-text == "" ? 0px : 36px));
             border-radius: 14px; border-width: 1px; border-color: Theme.border; background: Theme.bg;
             TouchArea { }
             Input {
@@ -851,32 +940,42 @@ export component AppWindow inherits Window {
                 accepted(text) => { root.quick-connect(text); }
             }
             Rectangle { y: 50px; width: parent.width; height: 1px; background: Theme.border-soft; }
-            ScrollView {
-                x: 6px; y: 51px; width: parent.width - 12px; height: parent.height - 85px;
+            choices:=ScrollView {
+                x:6px;y:51px;width:parent.width - 12px;height:parent.height - 85px;
+                property <int> offset:root.palette-text=="" ? 0 : 1;
+                property <int> selected-index:root.palette-index - self.offset;
+                property <length> selected-y:self.selected-index<0 || self.selected-index>=root.palette-servers.length ? 0px
+                    : root.palette-servers[self.selected-index].top * 1px + self.offset * 36px + 6px;
+                changed selected-y=>{
+                    if self.selected-y+self.content-y<0px {self.content-y=-self.selected-y;}
+                    if self.selected-y+self.content-y+36px>self.visible-height {self.content-y=min(0px,self.visible-height - self.selected-y - 36px);}
+                }
                 VerticalLayout {
-                    padding-top: 6px; padding-bottom: 6px; spacing: 0px;
-                    if root.palette-text != "": NavLink {
-                        icon: "zap"; height: 36px; selected: root.palette-index == 0;
-                        text: "Подключиться к " + root.palette-text;
-                        pointer-moved => { root.palette-index = 0; }
-                        clicked => { root.quick-connect(root.palette-text); }
+                    padding-top:6px;padding-bottom:6px;spacing:0px;
+                    if root.palette-text!="": NavLink {
+                        icon:"zap";height:36px;selected:root.palette-index==0;
+                        text:I18n.tr("nav.quickConnect")+" · "+root.palette-text;
+                        clicked=>{root.quick-connect(root.palette-text);}
                     }
-                    Text { text: "СЕРВЕРЫ"; font-size: 11px; color: Theme.text-3; height: 22px; vertical-alignment: center; }
-                    for server[index] in root.palette-servers: Rectangle {
-                        height: 36px; border-radius: 8px; background: root.palette-index == index + (root.palette-text == "" ? 0 : 1) ? Theme.hover : transparent;
-                        Rectangle { x: 15px; y: 15px; width: 6px; height: 6px; border-radius: 3px; background: server.state == 2 ? Theme.green : Theme.text-3; }
-                        Text { x: 38px; width: parent.width * 0.45 - 38px; height: 36px; text: server.name; color: Theme.text; vertical-alignment: center; overflow: elide; }
-                        Text { x: parent.width * 0.45; width: parent.width * 0.55 - 10px; height: 36px; text: server.address; color: Theme.text-2; font-family: root.resolved-font; font-size: 12px; vertical-alignment: center; overflow: elide; }
-                        accessible-role: button; accessible-label: server.name;
-                        accessible-action-default => { root.connect-server(server.id); }
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            pointer-event(event) => {
-                                if event.kind == PointerEventKind.move {
-                                    root.palette-index = index + (root.palette-text == "" ? 0 : 1);
-                                }
-                            }
-                            clicked => { root.connect-server(server.id); }
+                    for entry in root.palette-groups: Rectangle {
+                        height:entry.header ? 32px : 36px;border-radius:7px;
+                        background:!entry.header && choices.selected-index==entry.nav ? Theme.active : choice-touch.has-hover ? Theme.hover : transparent;
+                        if entry.header: GroupLabel {item:entry;}
+                        if !entry.header: Rectangle {
+                            Rectangle {x:15px;y:15px;width:6px;height:6px;border-radius:3px;background:entry.state==2 ? Theme.green : Theme.text-3;}
+                            Text {x:38px;width:parent.width * 0.45 - 38px;text:entry.name;color:Theme.text;vertical-alignment:center;overflow:elide;}
+                            Text {x:parent.width * 0.45;width:parent.width * 0.55 - 10px;text:entry.address;color:Theme.text-2;font-family:root.resolved-font;font-size:12px;vertical-alignment:center;overflow:elide;}
+                        }
+                        accessible-role:button;accessible-label:entry.name;
+                        function activate() {
+                            if entry.header {
+                                if root.palette-text=="" {root.group-command("quick","toggle",entry.group,"");root.palette-index=clamp(root.palette-index,0,max(0,root.palette-servers.length - 1));}
+                            }else{root.connect-server(entry.id);}
+                        }
+                        accessible-action-default=>{self.activate();}
+                        choice-touch:=TouchArea {
+                            clicked=>{if entry.header || !root.connection-double {parent.activate();}else{root.palette-index=entry.nav+choices.offset;}}
+                            double-clicked=>{if !entry.header && root.connection-double {parent.activate();}}
                         }
                     }
                 }
@@ -885,7 +984,7 @@ export component AppWindow inherits Window {
                 y: parent.height - 34px; width: parent.width; height: 34px;
                 background: Theme.frame; border-bottom-left-radius: 14px; border-bottom-right-radius: 14px;
                 Rectangle { width: parent.width; y: 0px; height: 1px; background: Theme.border-soft; }
-                Text { x: 14px; width: parent.width - 28px; height: parent.height; text: "↑  ↓  Навигация      ↵  Открыть      Ctrl+↵  Новая вкладка      esc  Закрыть"; color: Theme.text-3; font-size: 12px; vertical-alignment: center; }
+                Text { x: 14px; width: parent.width - 28px; height: parent.height; text:I18n.tr("navigation.quickHint"); color: Theme.text-3; font-size: 12px; vertical-alignment: center; }
             }
         }
     }

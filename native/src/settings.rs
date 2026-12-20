@@ -16,6 +16,10 @@ pub fn defaults() -> Value {
     .expect("generated defaults");
     defaults["tunnelAutoStart"] = false.into();
     defaults["gpuAcceleration"] = false.into();
+    defaults["connectionClick"] = "double".into();
+    defaults["compactNavigation"] = false.into();
+    defaults["collapsedQuickGroups"] = serde_json::json!([]);
+    defaults["collapsedHomeGroups"] = serde_json::json!([]);
     defaults["showAgentCommands"] = true.into();
     defaults
 }
@@ -251,6 +255,7 @@ impl Settings {
             ("pasteWarning", &["auto", "always", "never"][..], "auto"),
             ("closeAction", &["ask", "tray", "quit"][..], "ask"),
             ("restoreTabs", &["ask", "always", "never"][..], "ask"),
+            ("connectionClick", &["single", "double"][..], "double"),
             ("filesDoubleClick", &["download", "edit"][..], "download"),
             ("filesSort", &["name", "size", "modified"][..], "name"),
         ] {
@@ -269,6 +274,8 @@ impl Settings {
         }
     }
     pub fn apply(&self, ui: &AppWindow) {
+        ui.set_connection_double(self.text("connectionClick") == "double");
+        ui.set_compact_navigation(self.boolean("compactNavigation"));
         ui.set_gpu_selected(self.boolean("gpuAcceleration"));
         ui.set_show_agent_commands(self.boolean("showAgentCommands"));
         ui.set_theme(match self.text("theme") {
