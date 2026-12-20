@@ -4000,6 +4000,73 @@ mod tests {
 
     #[test]
     #[cfg(debug_assertions)]
+    fn compact_sidebar_fits_version_and_search_tooltip() {
+        let (ui, _app, _dir) = setup();
+        ui.set_sidebar_hidden(false);
+        ui.set_compact_navigation(true);
+        ui.set_version_number("2.0.0-alpha.7".into());
+        ui.set_update_offer(true);
+        for width in [190.0, 212.0, 240.0] {
+            ui.set_sidebar_width(width);
+            let version = ElementHandle::find_by_element_id(&ui, "AppWindow::version-link")
+                .next()
+                .unwrap();
+            assert!(version.absolute_position().x + version.size().width <= width - 38.0);
+            ui.window().dispatch_event(WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(18.0, 59.0),
+            });
+            let tip = ElementHandle::find_by_element_id(&ui, "AppWindow::tip-text")
+                .next()
+                .unwrap();
+            assert!(tip.absolute_position().y > 82.0);
+            assert!(tip.absolute_position().x + tip.size().width <= width);
+        }
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn settings_tabs_fit_the_bar_in_both_languages() {
+        let (ui, _app, _dir) = setup();
+        ui.window().set_size(slint::LogicalSize::new(780.0, 480.0));
+        ui.set_overlay("settings".into());
+        ui.set_settings_section("about".into());
+        let bar = ElementHandle::find_by_element_id(&ui, "SettingsDialog::section-bar")
+            .next()
+            .unwrap();
+        for lang in ["ru", "en"] {
+            i18n::apply(&ui, lang);
+            let mut left = bar.absolute_position().x;
+            let right = left + bar.size().width;
+            for name in [
+                "general",
+                "interface",
+                "terminal",
+                "files",
+                "keyboard",
+                "agents",
+                "backup",
+                "about",
+            ] {
+                let label = i18n::tr(&format!("settings.{name}"), lang);
+                let tab = ElementHandle::find_by_accessible_label(&ui, &label)
+                    .find(|item| {
+                        item.absolute_position().y >= bar.absolute_position().y
+                            && item.absolute_position().y
+                                < bar.absolute_position().y + bar.size().height
+                    })
+                    .unwrap_or_else(|| panic!("missing {label}"));
+                assert!(tab.absolute_position().x >= left - 0.5, "{label}");
+                left = tab.absolute_position().x + tab.size().width;
+                assert!(
+                    left <= right + 0.5,
+                    "{label} extends beyond the settings bar"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
     fn long_agent_history_keeps_settings_within_the_viewport_width() {
         let (ui, _app, _dir) = setup();
         ui.window().set_size(slint::LogicalSize::new(780.0, 740.0));

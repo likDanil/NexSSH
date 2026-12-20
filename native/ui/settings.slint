@@ -166,14 +166,15 @@ export component SettingsDialog inherits Rectangle {
         border-radius: 12px; border-width: 1px; border-color: Theme.border; background: Theme.bg;
         TouchArea { }
         Text { x: 20px; y: 18px; text: I18n.tr("settings.title"); color: Theme.text; font-size: 15px; font-weight: Typography.semibold; }
-        Rectangle {x:20px;y:52px;width:min(parent.width - 40px,tabs.preferred-width);height:30px;border-radius:7px;background:Theme.hover;}
-        Flickable {
+        section-bar := Rectangle {
             x: 20px; y: 52px; width: parent.width - 40px; height: 30px;
-            content-width: max(self.width,tabs.preferred-width); content-height: 30px;
-            tabs := HorizontalLayout {
-                spacing: 2px; padding: 2px; alignment: start;
+            border-radius: 7px; background: Theme.hover;
+            HorizontalLayout {
+                spacing: 2px; padding: 2px;
                 for name in ["general","interface","terminal","files","keyboard","agents","backup","about"]: Rectangle {
-                    height: 26px; width: title.preferred-width + 22px; border-radius: 5px;
+                    min-width: title.preferred-width + 4px;
+                    horizontal-stretch: 1;
+                    border-radius: 5px;
                     background: root.section == name ? Theme.elevated : area.has-hover ? Theme.hover : transparent;
                     animate background { duration: 95ms; easing: ease-out; }
                     border-width: Theme.variant == 0 && root.section == name ? 1px : 0px;
