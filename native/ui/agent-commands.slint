@@ -24,7 +24,21 @@ export component AgentCommandsPanel inherits Rectangle {
     background: Theme.bg;
     clip: true;
 
-    changed active-tab => { root.follow-output = true; }
+    // TextInput grabs the pointer itself. Only copy a selection made during
+    // this gesture, never an old highlight when clicking elsewhere.
+    property <bool> selection-pending;
+    public function finish-selection(copy: bool) {
+        if copy && root.selection-pending && root.visible && root.expanded
+            && commands-text.has-focus && commands-text.has-selection {
+            commands-text.copy();
+        }
+        root.selection-pending = false;
+    }
+
+    changed active-tab => {
+        root.follow-output = true;
+        root.selection-pending = false;
+    }
 
     Rectangle { x: 0px; y: 0px; height: 1px; width: parent.width; background: Theme.border; }
     Rectangle {
@@ -111,16 +125,26 @@ export component AgentCommandsPanel inherits Rectangle {
         changed following => { self.update-position(); }
         scrolled => { root.follow-output = self.content-y <= self.bottom-y + 2px; }
 
-        commands-text := Text {
+        commands-text := TextInput {
             y: 0px;
             width: max(0px, command-scroll.visible-width - 14px);
             height: self.preferred-height;
             text: root.transcript;
+            read-only: true;
+            single-line: false;
+            selection-background-color: Theme.primary;
+            selection-foreground-color: Theme.bg;
             wrap: word-wrap;
             font-family: root.terminal-font;
             font-size: root.output-font-size;
             line-height-factor: root.output-line-height / max(1px, line-metrics.preferred-height);
             color: Theme.text;
+            cursor-position-changed(position) => {
+                root.selection-pending = self.has-selection;
+            }
+            changed has-focus => {
+                if self.has-focus { root.follow-output = false; }
+            }
         }
     }
 }

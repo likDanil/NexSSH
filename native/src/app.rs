@@ -2701,6 +2701,38 @@ fn open_launch_folders(app: &mut App, ui: &AppWindow, launch: crate::instance::L
     }
 }
 
+fn bind_agent_selection(ui: &AppWindow) {
+    use slint::winit_030::{
+        EventResult, WinitWindowAccessor,
+        winit::event::{ElementState, MouseButton, WindowEvent},
+    };
+
+    // Observe the left button without putting a TouchArea over the selectable TextInput.
+    let weak = ui.as_weak();
+    let mut selecting_tab = None;
+    ui.window().on_winit_window_event(move |_, event| {
+        match event {
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state: button,
+                ..
+            } => {
+                if let Some(ui) = weak.upgrade() {
+                    if *button == ElementState::Pressed {
+                        selecting_tab = Some(ui.get_active_tab());
+                        ui.invoke_finish_agent_selection(false);
+                    } else if selecting_tab.take() == Some(ui.get_active_tab()) {
+                        ui.invoke_finish_agent_selection(true);
+                    }
+                }
+            }
+            WindowEvent::Focused(false) => selecting_tab = None,
+            _ => {}
+        }
+        EventResult::Propagate
+    });
+}
+
 fn bind_terminal_search(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     let weak = ui.as_weak();
     let state = Rc::clone(app);
@@ -2877,6 +2909,7 @@ pub fn run(
             });
         }};
     }
+    bind_agent_selection(&ui);
     bind_terminal_search(&ui, &app);
     bind!(on_file_action, |state, window, key, path| {
         state.file_action(&window, &key, &path);

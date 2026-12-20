@@ -64,7 +64,11 @@ export component AppWindow inherits Window {
     in property <string> agents-activity;
     in property <string> agent-commands;
     in property <bool> show-agent-commands: true;
+    in property <bool> copy-on-select;
     property <length> agent-commands-height: agent-panel.height;
+    public function finish-agent-selection(copy: bool) {
+        agent-panel.finish-selection(copy && root.copy-on-select && root.overlay == "" && !root.prompt-visible);
+    }
     in property <[ColorSwatch]> settings-color-presets;
     in property <[ColorSwatch]> settings-saved-colors;
     in property <string> settings-data-path;

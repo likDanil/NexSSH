@@ -271,6 +271,7 @@ impl Settings {
     pub fn apply(&self, ui: &AppWindow) {
         ui.set_gpu_selected(self.boolean("gpuAcceleration"));
         ui.set_show_agent_commands(self.boolean("showAgentCommands"));
+        ui.set_copy_on_select(self.boolean("copyOnSelect"));
         ui.set_theme(match self.text("theme") {
             "system" => -1,
             "graphite" => 1,
