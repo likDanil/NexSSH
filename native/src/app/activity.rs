@@ -74,6 +74,8 @@ fn number(s: &str) -> u64 {
 #[derive(Clone)]
 struct Pending {
     id: String,
+    agent: String,
+    job: Option<u64>,
     tab: Option<u64>,
     title: String,
     detail: String,
@@ -142,6 +144,9 @@ impl Hub {
                 && self
                     .input
                     .is_none_or(|t| t.elapsed() > Duration::from_secs(3))
+    }
+    pub(super) fn waiting(&self, id: u64) -> bool {
+        self.queue.iter().any(|q| q.job == Some(id))
     }
     pub(super) fn signal(&self, id: u64) -> Signal {
         self.signals.get(&id).cloned().unwrap_or_default()
@@ -285,6 +290,8 @@ impl App {
             });
             h.queue.push(Pending {
                 id: format!("ask:{}", req.id),
+                agent: req.agent.clone(),
+                job: None,
                 tab,
                 title: req.server_name.clone(),
                 detail: format!(
@@ -308,14 +315,40 @@ impl App {
                     }
                     h.queue.push(Pending {
                         id: format!("sudo:{id}"),
+                        agent: agent.clone(),
+                        job: None,
                         tab: Some(t.id),
                         title: t.title.clone(),
-                        detail: format!("{agent} · sudo · {command}"),
+                        detail: format!("{agent} · {command}"),
                         expires: Instant::now() + Duration::from_secs(300),
                         deferred,
                     });
                 }
             }
+        }
+        // Bind the display to the oldest matching running command. All decisions
+        // still go through the unique prompt id, never the displayed name or text.
+        for q in &mut h.queue {
+            if q.job.is_none() && q.id.starts_with("sudo:") {
+                q.job = self
+                    .agents
+                    .status
+                    .activity
+                    .iter()
+                    .rev()
+                    .find(|a| {
+                        a.status == Status::Running
+                            && a.session_id == q.tab
+                            && a.agent == q.agent
+                            && a.tool == "run_command"
+                            && (a.detail.starts_with("sudo ")
+                                || a.detail.starts_with("/usr/bin/sudo "))
+                    })
+                    .map(|a| a.id);
+            }
+        }
+        if old != h.queue.len() {
+            self.tabs_dirty = true;
         }
         if h.queue.is_empty()
             && ui.get_notice()
@@ -472,6 +505,9 @@ impl App {
                     .controller
                     .owner(a.id)
                     .unwrap_or_else(|| a.agent.clone());
+                if a.status == Status::Running && h.waiting(a.id) {
+                    continue;
+                }
                 if a.status == Status::Running {
                     running += 1;
                     current.get_or_insert(a);
@@ -543,10 +579,18 @@ impl App {
                     .into(),
                 );
             }
-            s.count = names.len() as i32;
+
             for q in h.queue.iter().filter(|q| q.tab == Some(t.id)) {
                 s.level = 5;
                 s.pending += 1;
+                if self.active == Some(i) && s.pending == 1 {
+                    header = format!(
+                        "{} · {} · {}",
+                        q.agent,
+                        tr(r, "Ожидает подтверждения", "Waiting for approval"),
+                        clock(q.left() * 1000)
+                    );
+                }
                 tips.insert(
                     0,
                     format!(
@@ -556,6 +600,19 @@ impl App {
                     ),
                 );
             }
+            let pending_only: HashSet<_> = h
+                .queue
+                .iter()
+                .filter(|q| {
+                    q.tab == Some(t.id)
+                        && !h
+                            .principals
+                            .iter()
+                            .any(|p| p.tab == t.id && p.agent == q.agent)
+                })
+                .map(|q| &q.agent)
+                .collect();
+            s.count = (names.len() + pending_only.len()) as i32;
             if let Some(hit) = h.watches.get(&t.id).and_then(|w| w.hit.as_ref()) {
                 s.input = true;
                 count += 1;
@@ -682,13 +739,7 @@ impl App {
                         let Some(t) = self.tabs.iter().find(|t| Some(t.id) == a.session_id) else {
                             continue;
                         };
-                        if running
-                            && h.queue.iter().any(|q| {
-                                q.tab == Some(t.id)
-                                    && q.id.starts_with("sudo:")
-                                    && q.detail.starts_with(&a.agent)
-                            })
-                        {
+                        if running && h.waiting(a.id) {
                             continue;
                         }
                         if first {
@@ -1037,7 +1088,21 @@ impl App {
         }
         ui.set_hub_title(title.into());
         let current = ui.get_hub_rows();
-        if current.row_count() != rows.len() || !current.iter().eq(rows.iter().cloned()) {
+        // Preserve the pressed row as countdowns tick. Replace the model if
+        // identities changed so that a click cannot confirm a different request.
+        if current.row_count() == rows.len()
+            && let Some(model) = current.as_any().downcast_ref::<VecModel<EventRow>>()
+            && current
+                .iter()
+                .zip(&rows)
+                .all(|(a, b)| a.id == b.id && a.title == b.title)
+        {
+            for (index, row) in rows.into_iter().enumerate() {
+                if model.row_data(index).as_ref() != Some(&row) {
+                    model.set_row_data(index, row);
+                }
+            }
+        } else {
             ui.set_hub_rows(ModelRc::new(VecModel::from(rows)));
         }
         ui.set_hub_page(page.into());
@@ -1108,6 +1173,12 @@ impl App {
         true
     }
 
+    fn open_badge(&mut self, ui: &AppWindow, id: u64) {
+        if let Some(q) = self.hub.queue.iter().find(|q| q.tab == Some(id)) {
+            self.hub.force = q.id.clone();
+        }
+        self.go_to(ui, id, true)
+    }
     fn go_to(&mut self, ui: &AppWindow, id: u64, ai: bool) {
         self.close_hub(ui);
         if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
@@ -1254,7 +1325,7 @@ impl App {
                     return;
                 }
                 if op == "activity" {
-                    return self.go_to(ui, t.id, true);
+                    return self.open_badge(ui, t.id);
                 }
                 h.subject = format!("tab:{}", t.id);
                 self.render_hub(ui, "actions");
@@ -1265,10 +1336,7 @@ impl App {
                     return;
                 };
                 if op == "tab" {
-                    if let Some(q) = h.queue.iter().find(|q| q.tab == Some(t.id)) {
-                        h.force = q.id.clone();
-                    }
-                    return self.go_to(ui, t.id, true);
+                    return self.open_badge(ui, t.id);
                 }
                 h.previous.clear();
                 h.subject = format!("tab:{}", t.id);
@@ -1341,7 +1409,7 @@ impl App {
                 self.render_hub(ui, "actions");
                 return;
             }
-            "pick" => return self.go_to(ui, id, true),
+            "pick" => return self.open_badge(ui, id),
             "job" => {
                 if let Some(tab) = self
                     .agents

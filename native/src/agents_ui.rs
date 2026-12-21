@@ -64,7 +64,12 @@ impl AgentUi {
         transcript.truncated |= truncated;
     }
 
-    pub fn commands(&self, session_id: u64, language: &str) -> String {
+    pub fn commands(
+        &self,
+        session_id: u64,
+        language: &str,
+        waiting: impl Fn(u64) -> bool,
+    ) -> String {
         let lang = i18n::resolve(language);
         let mut text = String::new();
         // Activity is stored newest first, but the transcript grows toward the bottom.
@@ -80,6 +85,7 @@ impl AgentUi {
             }
             let status = match entry.status {
                 ActivityStatus::Waiting => "agents.status.waiting",
+                ActivityStatus::Running if waiting(entry.id) => "agents.status.waiting",
                 ActivityStatus::Running => "agents.status.running",
                 ActivityStatus::Done => "agents.status.done",
                 ActivityStatus::Failed => "agents.status.failed",

@@ -302,20 +302,20 @@ impl Watch {
             .or_else(|| {
                 BUILTINS
                     .iter()
-                    .find(|&&(id, _, _, _)| {
-                        allowed(id)
-                            && match id {
-                                "bel" => config.bell && bel,
-                                "dialog" => {
-                                    config.dialogs
-                                        && patterns.get(id).is_some_and(|p| p.is_match(text(true)))
-                                }
-                                _ => {
-                                    config.builtin
-                                        && patterns.get(id).is_some_and(|p| p.is_match(text(false)))
-                                }
-                            }
+                    .find(|&&(id, _, _, _)| match id {
+                        "bel" => config.bell && bel,
+                        "dialog" => {
+                            config.dialogs
+                                && patterns.get(id).is_some_and(|p| p.is_match(text(true)))
+                        }
+                        _ => {
+                            config.builtin
+                                && patterns.get(id).is_some_and(|p| p.is_match(text(false)))
+                        }
                     })
+                    // Classify first. Muting the installation question must
+                    // not let its [Y/n] suffix trigger the generic rule.
+                    .filter(|&&(id, _, _, _)| allowed(id))
                     .map(|&(id, r, e, _)| Hit {
                         id: id.into(),
                         name: if ru { r } else { e }.into(),
@@ -431,6 +431,21 @@ mod tests {
         w.muted.insert("login".into());
         w.input(&t);
         assert!(!emit(&mut t, &mut w));
+    }
+    #[test]
+    fn muting_specific_question_also_silences_generic_suffix() {
+        let mut c = Config::default();
+        c.edit("a").mode = 2;
+        c.edit("a").disabled.insert("apt".into());
+        assert_eq!(detect(&c, "a", "Do you want to continue? [Y/n] "), None);
+        assert_eq!(
+            detect(&c, "b", "Do you want to continue? [Y/n] ").as_deref(),
+            Some("apt")
+        );
+        assert_eq!(
+            detect(&c, "a", "Remove package? [Y/n] ").as_deref(),
+            Some("confirm")
+        );
     }
     #[test]
     fn custom_regex_disallows_empty_or_invalid_patterns() {

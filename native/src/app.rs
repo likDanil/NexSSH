@@ -1190,7 +1190,12 @@ impl App {
         ui.set_agent_commands(
             self.active()
                 .filter(|_| self.settings.boolean("showAgentCommands"))
-                .map(|tab| self.agents.commands(tab.id, self.settings.text("language")))
+                .map(|tab| {
+                    self.agents
+                        .commands(tab.id, self.settings.text("language"), |id| {
+                            self.hub.waiting(id)
+                        })
+                })
                 .unwrap_or_default()
                 .into(),
         );

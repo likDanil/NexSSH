@@ -86,9 +86,10 @@ export component ActivityPanel inherits Rectangle {
                 IconButton {icon:"x";label:I18n.tr("common.close");clicked=>{root.action("back","");}}
             }
             if root.rules: Input {placeholder:root.ru ? "Поиск шаблонов" : "Search patterns";edited(t)=>{root.action("search",t);}}
-            if root.message!="": Text {text:root.message;color:Theme.amber;wrap:word-wrap;min-width:0px;max-height:56px;overflow:elide;}
+            if root.message!="" && !root.editor: Text {text:root.message;color:Theme.amber;wrap:word-wrap;min-width:0px;max-height:56px;overflow:elide;}
             if root.editor: VerticalLayout {
                 spacing:9px;
+                Text {height:35px; text:root.message=="" ? (root.ru ? "Проверьте правило на примере перед сохранением." : "Check the rule on a sample before saving.") : root.message; color:root.message=="" ? Theme.text-2 : Theme.amber; wrap:word-wrap;min-width:0px;overflow:elide;}
                 Input {placeholder:root.ru ? "Название" : "Name";text<=>root.form.name;}
                 Input {placeholder:root.ru ? "Искомый текст" : "Pattern";text<=>root.form.pattern;monospace:true;}
                 HorizontalLayout {
