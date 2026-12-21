@@ -599,7 +599,20 @@ where
             a.started_at = Some(now_ms());
         }
     });
-    let finished = work(session, noted.id).await;
+    let finished = if tool == "run_command" {
+        let cancel = agents.cancellation(noted.id);
+        tokio::select! {
+            biased;
+            _ = cancel => {
+                let reason="Stopped by the user in NexSSH. The remote process may still be running.";
+                noted.end(ActivityStatus::Failed,Some(reason.into()),None);
+                return Outcome::error(reason);
+            }
+            result=work(session,noted.id)=>result,
+        }
+    } else {
+        work(session, noted.id).await
+    };
     match finished.failure {
         None => {
             noted.end(ActivityStatus::Done, None, finished.exit_code);
@@ -890,6 +903,7 @@ async fn run_local_command(app: &Host, caller: &Caller, args: &Value) -> Outcome
         id: agents.begin_for(caller, "", "This Windows PC", local::TOOL, command),
         finished: false,
     };
+    let cancel = agents.cancellation(noted.id);
     let work = async {
         let (answer, reply) = tokio::sync::oneshot::channel();
         app.events
@@ -937,6 +951,7 @@ async fn run_local_command(app: &Host, caller: &Caller, args: &Value) -> Outcome
     };
     let result = tokio::select! {
         biased;
+        _=cancel=>Err("Stopped by the user in NexSSH.".into()),
         () = agents.local.revoked(scope.revision) => Err(local::REVOKED.into()),
         result = work => result,
     };

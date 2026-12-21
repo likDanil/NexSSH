@@ -1,3 +1,5 @@
+mod activity;
+mod detection;
 mod navigation;
 use std::{
     cell::RefCell,
@@ -130,6 +132,7 @@ enum Dialog {
 }
 
 struct App {
+    hub: activity::Hub,
     core: Arc<Core>,
     settings: Settings,
     services: services::Services,
@@ -968,6 +971,12 @@ impl App {
         }
     }
     fn decide_close(&mut self, ui: &AppWindow, action: &str, remember: bool, reopen: bool) {
+        if action == "quit" && self.guard_close(ui, None, remember, reopen) {
+            return;
+        }
+        self.finish_quit(ui, action, remember, reopen);
+    }
+    fn finish_quit(&mut self, ui: &AppWindow, action: &str, remember: bool, reopen: bool) {
         self.settings.capture_window(ui);
         if remember {
             self.settings.set_value("closeAction", action.into());
@@ -1119,7 +1128,9 @@ impl App {
         self.start(ui, target);
         let tab = self.tabs.pop().unwrap();
         self.tabs.insert(index, tab);
-        self.select(ui, index);
+        if !self.hub.background {
+            self.select(ui, index);
+        }
     }
 
     fn agent_ssh_tab(
@@ -1199,10 +1210,7 @@ impl App {
                 break;
             };
             match event {
-                crate::agents::Event::Attention => {
-                    let _ = ui.show();
-                    ui.window().set_minimized(false);
-                }
+                crate::agents::Event::Attention => {}
                 crate::agents::Event::Status(status) => {
                     let lang = i18n::resolve(self.settings.text("language"));
                     self.agents.summary = if let Some(error) = &status.error {
@@ -1245,7 +1253,9 @@ impl App {
                 }
                 crate::agents::Event::OpenLocal { revision, answer } => {
                     if !answer.is_closed() {
+                        self.hub.background = self.background_open(ui);
                         let target = self.agent_local_tab(ui, revision);
+                        self.hub.background = false;
                         let _ = answer.send(target);
                     }
                 }
@@ -1323,7 +1333,10 @@ impl App {
                 .get(&open.server_id)
                 .filter(|server| !server.agents.is_off())
             {
-                match self.agent_ssh_tab(ui, server, open.tab) {
+                self.hub.background = self.background_open(ui);
+                let result = self.agent_ssh_tab(ui, server, open.tab);
+                self.hub.background = false;
+                match result {
                     Ok(token) => {
                         self.agents.opened.insert(open.id, token);
                     }
@@ -1359,44 +1372,43 @@ impl App {
             self.dialog = None;
             prompts::clear(ui);
         }
-        if self.dialog.is_none()
-            && let Some(request) = self.agents.status.requests.first()
-        {
-            let interactive = request.tool == crate::agents::INTERACTIVE_APPROVAL;
-            let lang = i18n::resolve(self.settings.text("language"));
-            let local = request.tool == crate::agents::local::TOOL;
-            let tab_scoped = interactive || local;
-            ui.set_prompt_title(format!("{} · {}", request.agent, request.server_name).into());
-            ui.set_prompt_detail(
-                format!(
-                    "{}\n{}\n{}",
-                    if interactive {
-                        i18n::tr("agents.interactiveRun", lang)
-                    } else if local {
-                        i18n::tr("agents.localRun", lang)
-                    } else {
-                        request.tool.clone()
-                    },
-                    request.detail,
-                    request.preview.as_deref().unwrap_or("")
-                )
-                .into(),
-            );
-            ui.set_prompt_fields(ModelRc::default());
-            ui.set_prompt_host_key(false);
-            ui.set_prompt_auth(false);
-            ui.set_prompt_agent(!tab_scoped);
-            ui.set_prompt_tab_approval(tab_scoped);
-            ui.set_prompt_tab_can_remember(tab_scoped && request.can_remember);
-            ui.set_prompt_tab_remembers_by_name(request.remembers_by_name);
-            ui.set_remember_agent(false);
-            ui.set_prompt_can_accept(true);
-            ui.set_prompt_visible(true);
-            self.dialog = Some(Dialog::Agent { id: request.id });
-        }
+        #[cfg(test)]
+        self.queue_requests(ui);
         changed
     }
-
+    fn show_agent_request(&mut self, ui: &AppWindow, request: &crate::agents::Request) {
+        let interactive = request.tool == crate::agents::INTERACTIVE_APPROVAL;
+        let lang = i18n::resolve(self.settings.text("language"));
+        let local = request.tool == crate::agents::local::TOOL;
+        let tab_scoped = interactive || local;
+        ui.set_prompt_title(format!("{} · {}", request.agent, request.server_name).into());
+        ui.set_prompt_detail(
+            format!(
+                "{}\n{}\n{}",
+                if interactive {
+                    i18n::tr("agents.interactiveRun", lang)
+                } else if local {
+                    i18n::tr("agents.localRun", lang)
+                } else {
+                    request.tool.clone()
+                },
+                request.detail,
+                request.preview.as_deref().unwrap_or("")
+            )
+            .into(),
+        );
+        ui.set_prompt_fields(ModelRc::default());
+        ui.set_prompt_host_key(false);
+        ui.set_prompt_auth(false);
+        ui.set_prompt_agent(!tab_scoped);
+        ui.set_prompt_tab_approval(tab_scoped);
+        ui.set_prompt_tab_can_remember(tab_scoped && request.can_remember);
+        ui.set_prompt_tab_remembers_by_name(request.remembers_by_name);
+        ui.set_remember_agent(false);
+        ui.set_prompt_can_accept(true);
+        ui.set_prompt_visible(true);
+        self.dialog = Some(Dialog::Agent { id: request.id });
+    }
     fn agent_local_tab(
         &mut self,
         ui: &AppWindow,
@@ -1434,7 +1446,8 @@ impl App {
             tab
         } else {
             self.open(ui, None).map_err(|e| e.to_string())?;
-            self.active()
+            self.tabs
+                .last()
                 .filter(live_local)
                 .ok_or("Could not open the local terminal.")?
         };
@@ -2030,6 +2043,12 @@ impl App {
             .servers
             .into_iter()
             .map(|s| ServerRow {
+                signal: self.hub.combine(
+                    self.tabs
+                        .iter()
+                        .filter(|t| t.server_id.as_deref() == Some(&s.id))
+                        .map(|t| self.hub.signal(t.id)),
+                ),
                 id: s.id.clone().into(),
                 name: s.name.clone().into(),
                 address: s.destination().into(),
@@ -2077,6 +2096,7 @@ impl App {
                 let collapsed = query.is_empty() && folded.contains(group);
                 if !group.is_empty() || groups.len() > 1 {
                     list.push(ServerRow {
+                        signal: self.hub.combine(members.iter().map(|m| m.signal.clone())),
                         header: true,
                         group: group.as_str().into(),
                         name: if group.is_empty() {
@@ -2263,6 +2283,10 @@ impl App {
             saved_target,
             pending: None,
         });
+        if self.hub.background {
+            self.tabs_dirty = true;
+            return;
+        }
         self.select(ui, self.tabs.len() - 1);
         if self.settings.boolean("sidebarAutoHide") {
             ui.set_sidebar_hidden(true);
@@ -2297,6 +2321,14 @@ impl App {
     }
 
     fn close(&mut self, ui: &AppWindow, index: usize) {
+        if let Some(token) = self.tabs.get(index).map(|t| t.token)
+            && self.guard_close(ui, Some(token), false, false)
+        {
+            return;
+        }
+        self.finish_close(ui, index)
+    }
+    fn finish_close(&mut self, ui: &AppWindow, index: usize) {
         if index >= self.tabs.len() {
             return;
         }
@@ -2304,6 +2336,16 @@ impl App {
             ui.set_find_open(false);
         }
         let tab = self.tabs.remove(index);
+        for a in &self.agents.status.activity {
+            if a.session_id == Some(tab.id) && a.status == crate::agents::ActivityStatus::Running {
+                self.agents.controller.cancel_command(a.id);
+            }
+        }
+        for q in &self.agents.status.requests {
+            if q.tab == Some(tab.id) {
+                self.agents.controller.answer(q.id, false, false);
+            }
+        }
         self.agents.controller.close_ssh_tab(tab.id);
         self.agents.controller.local.close(tab.id);
         self.files.edits.stop_session(tab.id);
@@ -2405,12 +2447,8 @@ impl App {
                     self.tabs_dirty = true;
                 }
                 SessionEvent::Prompt { id, prompt } => {
-                    let sudo = matches!(&prompt, Prompt::Sudo { .. });
                     tab.prompts.push_back((id, prompt));
-                    if sudo {
-                        let _ = ui.show();
-                        ui.window().set_minimized(false);
-                    }
+                    self.hub.dirty = true;
                 }
                 SessionEvent::PromptClosed { id } => {
                     tab.prompts.retain(|(p, _)| *p != id);
@@ -2431,15 +2469,7 @@ impl App {
             }
         }
         self.refresh_local_agent_access(ui);
-        if self.dialog.is_none()
-            && let Some(index) = self
-                .tabs
-                .iter()
-                .position(|tab| matches!(tab.prompts.front(), Some((_, Prompt::Sudo { .. }))))
-            && self.active != Some(index)
-        {
-            self.select(ui, index);
-        }
+        self.activity_tick(ui, agents_changed);
         // Replies such as ConPTY's initial cursor query must also work in background tabs.
         for tab in &self.tabs {
             let replies = tab.terminal.lock().unwrap().replies();
@@ -2466,9 +2496,14 @@ impl App {
                 .tabs
                 .iter()
                 .map(|tab| TabRow {
+                    signal: self.hub.signal(tab.id),
                     title: tab.title.clone().into(),
                     status: status_text(tab.status).into(),
-                    state: state_code(tab.status),
+                    state: if tab.status == SessionStatus::Disconnected && tab.pending.is_none() {
+                        3
+                    } else {
+                        state_code(tab.status)
+                    },
                     local: tab.local,
                 })
                 .collect();
@@ -2538,7 +2573,9 @@ impl App {
         }
         present_terminal(ui, terminal);
         if self.dialog.is_none()
+            && ui.get_hub_page() == ""
             && let Some((id, prompt)) = tab.prompts.front()
+            && !matches!(prompt, Prompt::Sudo { .. })
         {
             prompts::show(ui, prompt);
             self.dialog = Some(Dialog::Auth {
@@ -2548,10 +2585,11 @@ impl App {
         }
     }
 
-    fn write(&self, ui: &AppWindow, bytes: Vec<u8>) {
+    fn write(&mut self, ui: &AppWindow, bytes: Vec<u8>) {
         if bytes.is_empty() {
             return;
         }
+        self.user_input();
         if let Some(tab) = self.active() {
             tab.terminal.lock().unwrap().follow_output();
             report(ui, self.core.sessions.write(tab.id, bytes));
@@ -3081,6 +3119,7 @@ pub fn run(
         .build()?;
     let agents = crate::agents_ui::AgentUi::new(Arc::clone(&core), &runtime, &settings.value);
     let app = Rc::new(RefCell::new(App {
+        hub: activity::Hub::load(&settings),
         startup_cwd: None,
         tunnel: secure_tunnel::Tunnel::new(
             Arc::clone(&core),
@@ -3150,6 +3189,9 @@ pub fn run(
         }};
     }
     bind_agent_selection(&ui);
+    bind!(on_hub, |state, window, op, id| {
+        state.hub_action(&window, &op, &id);
+    });
     bind_terminal_search(&ui, &app);
     bind!(on_file_action, |state, window, key, path| {
         state.file_action(&window, &key, &path);
@@ -4510,6 +4552,7 @@ mod tests {
             &serde_json::json!({"agentsEnabled":false}),
         );
         let app = App {
+            hub: Default::default(),
             tunnel: secure_tunnel::Tunnel::new(
                 Arc::clone(&core),
                 Arc::clone(&agents.controller),

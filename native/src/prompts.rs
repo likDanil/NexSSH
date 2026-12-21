@@ -158,6 +158,7 @@ pub fn reply(ui: &AppWindow, prompt: &Prompt, accept: bool) -> PromptReply {
 }
 
 pub fn clear(ui: &AppWindow) {
+    ui.set_queue_time("".into());
     if ui.get_prompt_sudo() {
         let fields = ui.get_prompt_fields();
         if let Some(mut field) = fields.row_data(1) {

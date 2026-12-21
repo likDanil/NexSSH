@@ -132,6 +132,28 @@ pub(crate) async fn run(
     run_channel(handle, command, options, None, on_output).await
 }
 
+// Cancelling the MCP future must also terminate the private channel and stdin pump.
+struct CommandGuard {
+    channel: Option<Arc<ChannelWriteHalf<client::Msg>>>,
+    input: Option<tokio::task::JoinHandle<()>>,
+}
+impl Drop for CommandGuard {
+    fn drop(&mut self) {
+        if let Some(input) = self.input.take() {
+            input.abort();
+        }
+        if let Some(writer) = self.channel.take()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            rt.spawn(async move {
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(1), writer.signal(Sig::KILL)).await;
+                let _ = writer.close().await;
+            });
+        }
+    }
+}
+
 pub(crate) async fn run_channel(
     handle: &Handle<ClientHandler>,
     command: &str,
@@ -142,12 +164,16 @@ pub(crate) async fn run_channel(
     let channel = handle.channel_open_session().await?;
     let (mut reader, writer) = channel.split();
     let writer = Arc::new(writer);
+    let mut guard = CommandGuard {
+        channel: Some(writer.clone()),
+        input: None,
+    };
     writer.exec(true, command).await?;
 
     // The input waits until the server took the command.
     let mut waiting_for_acceptance = true;
     let mut stdin = sudo.is_none().then_some(options.stdin);
-    let mut input: Option<tokio::task::JoinHandle<()>> = None;
+
     let mut output = ExecOutput {
         stdout: Captured::new(options.max_output),
         stderr: Captured::new(options.max_output),
@@ -164,7 +190,7 @@ pub(crate) async fn run_channel(
                 Some(ChannelMsg::Success) => {
                     waiting_for_acceptance = false;
                     if let Some(stdin) = stdin.take() {
-                        input = Some(send_input(Arc::clone(&writer), stdin));
+                        guard.input = Some(send_input(Arc::clone(&writer), stdin));
                     }
                     if let Some(sudo) = sudo.as_deref_mut()
                         && !sudo.has_password() {
@@ -244,9 +270,7 @@ pub(crate) async fn run_channel(
             }
         }
     }
-    if let Some(input) = input {
-        input.abort();
-    }
+    guard.channel = None;
     Ok(output)
 }
 

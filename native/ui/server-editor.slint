@@ -151,6 +151,9 @@ export component ServerEditor inherits Rectangle {
                     if root.form.auth=="password" && !root.keychain-ok: Text {text:I18n.tr("editor.keychainUnavailable");color:Theme.amber;wrap:word-wrap;}
                 }
                 if root.section=="connection": VerticalLayout {spacing:0px;
+                    if root.form.id!="": HorizontalLayout {alignment:start;padding-bottom:8px;
+                        Action {text:I18n.language=="ru" ? "Уведомления терминала" : "Terminal notifications";clicked=>{root.action("notifications");}}
+                    }
                     EditorRow {label:I18n.tr("editor.jumpHost");hint:I18n.tr("editor.jumpHint");Suggest {value<=>root.form.jump-host;label:I18n.tr("editor.jumpHost");choices:root.jumps;placeholder:I18n.tr("editor.jumpPlaceholder");}}
                     if root.jump-typed: EditorRow {label:I18n.tr("editor.jumpUser");Input {text<=>root.form.jump-user;label:I18n.tr("editor.jumpUser");placeholder:I18n.tr("editor.userPlaceholder");}}
                     if root.jump-typed: EditorRow {label:I18n.tr("editor.jumpPassword");control-height:root.form.has-jump-password ? 62px:32px;

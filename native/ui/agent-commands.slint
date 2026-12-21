@@ -11,6 +11,10 @@ export component AgentCommandsPanel inherits Rectangle {
     in property <length> output-line-height: 17px;
     in property <length> available-height;
     callback close();
+    callback stop();
+    in property <string> summary;
+    in property <bool> can-stop;
+    out property <bool> reading:root.visible && root.expanded && root.follow-output;
 
     property <bool> expanded: true;
     property <bool> follow-output: true;
@@ -93,12 +97,20 @@ export component AgentCommandsPanel inherits Rectangle {
     }
     Action {
         visible: root.expanded && !root.follow-output;
-        x: close-button.x - self.width - 4px;
+        x: close-button.x - self.width - (root.can-stop ? 38px : 4px);
         y: 8px; height: 26px;
         compact: true; ghost: true;
         icon: "arrowDown";
         text: I18n.tr("agents.jumpToLatest");
         clicked => { root.follow-output = true; }
+    }
+    Text {
+        x:156px; y:8px;height:26px; width:max(0px,parent.width - 246px);
+        text:root.summary;visible:root.follow-output || !root.expanded; color:Theme.text-2;overflow:elide;vertical-alignment:center;font-size:12px;
+    }
+    if root.can-stop: Action {
+        x:close-button.x - 34px;y:8px;height:26px;width:30px;compact:true;text:"■";label:I18n.language=="ru" ? "Остановить" : "Stop";
+        danger:true;ghost:true;clicked=>{root.stop();}
     }
     close-button := IconButton {
         x: parent.width - self.width - 12px;

@@ -1,0 +1,160 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Action, IconButton, Input, Toggle, FloatingPanel } from "controls.slint";
+import { I18n } from "i18n.slint";
+import { Typography } from "typography.slint";
+
+export struct Signal { level: int, count: int, key: bool, input: bool, tip: string, pending: int }
+export struct EventRow { id: string, title: string, detail: string, value: string, level: int, section: bool, switcher: bool, checked: bool, more: bool, stop: bool }
+export struct RuleForm { name: string, pattern: string, kind: int, sensitive: bool, whole: bool, sample: string }
+
+export component Pulse inherits Rectangle {
+    in property <bool> running;
+    property <bool> dim;
+    opacity: running && dim ? 0.53 : 1;
+    animate opacity {duration: 740ms; easing: ease-in-out;}
+    Timer { running:root.running && root.visible; interval:800ms; triggered=>{root.dim = !root.dim;} }
+}
+
+export component Badge inherits Pulse {
+    in property <Signal> data;
+    in property <bool> group;
+    property <color> ink: data.level==5 ? Theme.amber : data.level==4 ? Theme.red :
+        data.level==3 ? (Theme.variant==0 ? #1967aa : #73bcff) : data.level==2 ? Theme.green : Theme.text-2;
+    running: data.level>=3 && data.level!=4;
+    width: data.level==0 ? 0px : 30px + (data.key ? 13px : 0px) + (data.count>1 || data.level==2 || data.level==4 || data.pending>1 ? 10px : 0px);
+    height: 18px; border-radius: 5px;
+    background: ink.with-alpha(0.13);
+    visible: data.level>0;
+    Text {
+        width:parent.width - (root.data.key ? 13px : 0px);
+        text: "AI" + (root.group && root.data.pending>1 ? " "+root.data.pending : root.data.count>1 ? " "+root.data.count : root.data.level==2 ? " ✓" : root.data.level==4 ? " !" : "");
+        font-size:11px; font-weight:Typography.semibold; color:root.ink; horizontal-alignment:center; vertical-alignment:center;
+    }
+    if data.key: Path {
+        x:parent.width - 15px; y:3px; width:12px; height:12px;
+        viewbox-width:16;viewbox-height:16;stroke:root.ink;stroke-width:1.6px;
+        commands:"M 7 8 A 3 3 0 1 1 1 8 A 3 3 0 1 1 7 8 M 7 8 L 15 8 L 15 12 M 11 8 L 11 11";
+    }
+}
+
+export component Bell inherits Rectangle {
+    in property <int> count;
+    callback show();
+    accessible-role:button;
+    accessible-label: (I18n.language=="ru" ? "Активность" : "Activity")+" "+count;
+    accessible-action-default=>{root.show();}
+    border-radius:6px; background:area.has-hover ? Theme.hover : transparent;
+    Path {
+        x:5px;y:5px;width:18px;height:18px;viewbox-width:24;viewbox-height:24;
+        stroke:root.count>0 ? Theme.amber : Theme.text-2;stroke-width:1.6px;
+        commands:"M 4 17 Q 6 14 6 9 A 6 6 0 0 1 18 9 Q 18 14 20 17 Z M 10 20 Q 12 23 14 20 M 12 3 L 12 1";
+    }
+    if count>0: Rectangle {
+        x:15px;y:-2px;height:15px;width:root.count>9 ? 21px : 15px;border-radius:8px;background:Theme.amber;
+        Text {text:root.count>99 ? "99+" : ""+root.count;color:Theme.bg;font-size:10px;font-weight:700;vertical-alignment:center;horizontal-alignment:center;}
+    }
+    area:=TouchArea {clicked=>{root.show();}}
+}
+
+export component ActivityPanel inherits Rectangle {
+    in property <[EventRow]> rows;
+    in property <length> anchor;
+    in property <string> page;
+    in property <string> title;
+    in property <string> message;
+    in-out property <RuleForm> form;
+    callback action(string,string);
+    property <bool> ru:I18n.language=="ru";
+    property <bool> is-center:page=="center";
+    property <bool> editor:page=="edit";
+    property <bool> rules:page=="rules";
+    background:Theme.overlay;
+    TouchArea {clicked=>{root.action("dismiss","");}}
+    FloatingPanel {
+        width:min(root.width - 28px, root.is-center ? 454px : root.page=="actions" ? 404px : 584px);
+        height:min(root.height - 70px, root.editor ? 354px : max(152px,layout.preferred-height + 32px));
+        x:root.is-center ? clamp(root.anchor - 40px,10px,root.width - self.width - 10px) : (root.width - self.width)/2;
+        y:root.is-center ? 42px : (root.height - self.height)/2;
+        border-radius:12px; border-width:1px; border-color:Theme.control-border; background:Theme.bg;
+        TouchArea {}
+        layout:=VerticalLayout {
+            padding:16px;spacing:8px;
+            HorizontalLayout {
+                height:30px;spacing:5px;
+                Text { text:root.title;color:Theme.text;vertical-alignment:center;font-size:16px;font-weight:Typography.semibold;overflow:elide;horizontal-stretch:1;min-width:0px; }
+                if root.is-center: Action {text:root.ru ? "Настроить" : "Settings";ghost:true;clicked=>{root.action("settings","");}}
+                IconButton {icon:"x";label:I18n.tr("common.close");clicked=>{root.action("back","");}}
+            }
+            if root.rules: Input {placeholder:root.ru ? "Поиск шаблонов" : "Search patterns";edited(t)=>{root.action("search",t);}}
+            if root.message!="": Text {text:root.message;color:Theme.amber;wrap:word-wrap;min-width:0px;max-height:56px;overflow:elide;}
+            if root.editor: VerticalLayout {
+                spacing:9px;
+                Input {placeholder:root.ru ? "Название" : "Name";text<=>root.form.name;}
+                Input {placeholder:root.ru ? "Искомый текст" : "Pattern";text<=>root.form.pattern;monospace:true;}
+                HorizontalLayout {
+                    spacing:8px;
+                    Text {text:root.ru ? "Способ поиска" : "Match";color:Theme.text;vertical-alignment:center;horizontal-stretch:1;}
+                    Action {text:(root.ru ? ["Содержит","Начинается с","Заканчивается на","Совпадает","Регулярное выражение"] : ["Contains","Starts with","Ends with","Exact","Regular expression"])[root.form.kind];clicked=>{root.form.kind=mod(root.form.kind+1,5);}}
+                }
+                HorizontalLayout {
+                    spacing:8px;
+                    Toggle {checked<=>root.form.sensitive;}
+                    Text {text:root.ru ? "Учитывать регистр" : "Case sensitive";color:Theme.text;vertical-alignment:center;}
+                    Toggle {checked<=>root.form.whole;}
+                    Text {text:root.ru ? "Весь экран" : "Entire screen";color:Theme.text;vertical-alignment:center;}
+                }
+                Input {placeholder:root.ru ? "Пример строки для проверки" : "Sample line to test";text<=>root.form.sample;}
+                HorizontalLayout {
+                    alignment:end;spacing:8px;
+                    Action {text:root.ru ? "Проверить" : "Test";clicked=>{root.action("test","");}}
+                    Action {text:root.ru ? "Сохранить" : "Save";primary:true;clicked=>{root.action("save","");}}
+                }
+            }
+            if !root.editor: viewport:=ScrollView {
+                horizontal-scrollbar-policy:ScrollBarPolicy.always-off;
+                content-width:self.visible-width;
+                content-height:stack.preferred-height;
+                preferred-height:min(root.height - (root.rules ? 240px : 180px),stack.preferred-height);
+                min-height:40px;
+                changed content-height=>{if self.content-height<=self.visible-height {self.content-y=0px;}}
+                stack:=VerticalLayout {
+                    width:viewport.visible-width; height:self.preferred-height; spacing:2px;
+                    for row in root.rows: Rectangle {
+                        height:row.detail!="" ? 55px : row.section ? 32px : 38px;
+                        background:!row.section && touch.has-hover ? Theme.hover : transparent;
+                        border-radius:7px;
+                        if row.level>0: Rectangle {
+                            x:8px;y:14px;width:8px;height:8px;border-radius:4px;
+                            background:row.level==5 ? Theme.amber : row.level==4 ? Theme.red : row.level==3 ? (Theme.variant==0 ? #1967aa : #73bcff) : row.level==2 ? Theme.green : Theme.text-2;
+                        }
+                        property <length> left-pad:row.level>0 ? 25px : 8px;
+                        property <length> right-pad: (row.more ? 34px : 0px) + (row.stop ? 34px : 0px) + (row.switcher ? 48px : 0px);
+                        Text {
+                            x:parent.left-pad; y:row.detail=="" ? 0px : 6px; height:row.detail=="" ? parent.height : 21px;
+                            width:parent.width - self.x - parent.right-pad - val.preferred-width - 18px;
+                            color:row.section ? Theme.text-2 : Theme.text;text:row.title;font-size:row.section ? 12px : 13px;
+                            vertical-alignment:center;overflow:elide;font-weight:row.section || row.detail!="" ? Typography.semibold : Typography.medium;
+                        }
+                        val:=Text {text:row.value;x:parent.width - self.preferred-width - parent.right-pad - 8px;horizontal-alignment:right;vertical-alignment:center;color:row.level==5 ? Theme.amber : Theme.text-2;font-size:12px;}
+                        if row.detail!="": Text {x:parent.left-pad;y:27px;height:20px;width:parent.width - self.x - parent.right-pad - 16px - val.preferred-width;
+                            text:row.detail;color:Theme.text-2;overflow:elide;font-size:12px;}
+                        touch:=TouchArea {enabled:!row.section;clicked=>{root.action("choose",row.id);}}
+                        if row.switcher && !row.section: Toggle {x:parent.width - parent.right-pad + 5px;y:(parent.height - 20px)/2;checked:row.checked;label:row.title;toggled(_)=>{root.action("choose",row.id);}}
+                        if row.stop: Action {x:parent.width - parent.right-pad;y:(parent.height - 28px)/2;width:30px;height:28px;ghost:true;danger:true;compact:true;text:"■";label:root.ru ? "Остановить" : "Stop";clicked=>{root.action("stop",row.id);}}
+                        if row.more: IconButton {x:parent.width - 32px;y:(parent.height - 28px)/2;icon:"more";label:row.title;clicked=>{root.action("more",row.id);}}
+                    }
+                }
+            }
+            if root.rules: HorizontalLayout {
+                spacing:8px;alignment:end;
+                Action {text:root.ru ? "Сбросить исключения" : "Reset exclusions";clicked=>{root.action("reset","");}}
+                Action {text:root.ru ? "Добавить шаблон" : "Add pattern";primary:true;clicked=>{root.action("add","");}}
+            }
+            if root.page=="close": HorizontalLayout {
+                spacing:8px;alignment:end;
+                Action {text:I18n.tr("common.cancel");clicked=>{root.action("dismiss","");}}
+                Action {text:root.ru ? "Закрыть" : "Close";danger:true;clicked=>{root.action("confirm-close","");}}
+            }
+        }
+    }
+}

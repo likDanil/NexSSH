@@ -178,6 +178,19 @@ impl SessionManager {
             .is_some_and(|entry| !entry.sudo_grants.is_empty())
     }
 
+    pub fn has_sudo_for(&self, id: SessionId, caller: &str) -> bool {
+        lock(&self.shared.live)
+            .get(&id)
+            .is_some_and(|entry| entry.sudo_grants.contains_key(caller))
+    }
+    pub fn revoke_sudo_for(&self, id: SessionId, caller: &str) {
+        if let Some(entry) = lock(&self.shared.live).get_mut(&id)
+            && entry.sudo_grants.remove(caller).is_some()
+        {
+            entry.sudo_revision += 1;
+        }
+    }
+
     pub fn revoke_sudo(&self, id: SessionId) {
         if let Some(entry) = lock(&self.shared.live).get_mut(&id) {
             entry.sudo_grants.clear();

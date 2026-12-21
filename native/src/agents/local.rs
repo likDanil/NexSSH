@@ -46,6 +46,15 @@ impl Access {
         self.0.borrow().scope
     }
 
+    pub fn granted(&self, tab: SessionId, key: &str) -> bool {
+        let state = self.0.borrow();
+        state.scope.tab == Some(tab) && state.trusted_agents.contains(key)
+    }
+    pub fn forget(&self, tab: SessionId, key: &str) {
+        self.0
+            .send_if_modified(|s| s.scope.tab == Some(tab) && s.trusted_agents.remove(key));
+    }
+
     pub fn choose(&self, mode: AgentAccess) {
         self.0.send_modify(|state| {
             let s = &mut state.scope;
