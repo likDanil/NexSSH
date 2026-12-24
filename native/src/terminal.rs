@@ -135,9 +135,12 @@ fn web_links(screen: &vt100::Screen) -> Vec<Vec<SharedString>> {
 }
 
 #[derive(Default)]
-pub struct Replies(Vec<u8>);
+pub struct Replies(Vec<u8>, pub u64);
 
 impl vt100::Callbacks for Replies {
+    fn audible_bell(&mut self, _: &mut vt100::Screen) {
+        self.1 = self.1.wrapping_add(1);
+    }
     fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
         let [b"8", _, target @ ..] = params else {
             return;
@@ -191,6 +194,7 @@ type SelectionPoint = (usize, u16);
 pub struct Terminal {
     pub parser: vt100::Parser<Replies>,
     pub dirty: bool,
+    pub output_revision: u64,
     theme: usize,
     selection: Option<(SelectionPoint, SelectionPoint)>,
     pub highlighting: bool,
@@ -214,6 +218,7 @@ impl Terminal {
                 Replies::default(),
             ),
             dirty: true,
+            output_revision: 0,
             theme: 0,
             selection: None,
             highlighting: false,
@@ -234,6 +239,7 @@ impl Terminal {
     pub fn process(&mut self, bytes: &[u8]) {
         self.selection = None;
         self.parser.process(bytes);
+        self.output_revision = self.output_revision.wrapping_add(1);
         self.search.invalidate();
         self.dirty = true;
     }

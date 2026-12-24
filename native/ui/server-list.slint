@@ -1,3 +1,4 @@
+import { Badge, Pulse, Signal } from "activity.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Icon } from "controls.slint";
 import { ServerMenu, GroupMenu } from "server-menu.slint";
@@ -7,13 +8,15 @@ import { Typography } from "typography.slint";
 export struct ServerRow {
     id: string, name: string, address: string, host: string, group: string,
     header: bool, count: int, collapsed: bool, hidden: bool, state: int, auth: string, open-session:bool,
-    top: int, nav: int,
+    signal:Signal, top: int, nav: int,
 }
 
 export component GroupLabel inherits Rectangle {
     in property <ServerRow> item;
     Icon { name: root.item.collapsed ? "chevronRight" : "chevronDown"; x: 4px; y: 10px; width: 12px; height: 12px; colorize: Theme.text-2; }
-    Text { x: 24px; width: parent.width - 58px; text: root.item.name; color: Theme.text-2; font-size: 12px; font-weight: Typography.semibold; vertical-alignment: center; overflow: elide; }
+    Text { x: 24px; width: parent.width - 58px - group-chip.width; text: root.item.name; color: Theme.text-2; font-size: 12px; font-weight: Typography.semibold; vertical-alignment: center; overflow: elide; }
+    group-chip:=Badge {group:true;data:root.item.signal;x:parent.width - 33px - self.width;y:7px;}
+    if root.item.signal.input: Pulse {x:15px;y:13px;width:6px;height:6px;border-radius:3px;running:true;background:Theme.amber;}
     Text { x: parent.width - 32px; width: 24px; text: root.item.count; color: Theme.text-2; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
 }
 
@@ -92,10 +95,11 @@ export component ServerList inherits Rectangle {
                 if item.header: GroupLabel {item:item;}
                 if !item.header: Rectangle {
                     if root.current==item.id: Rectangle { x:1px;y:10px;height:20px;width:3px;background:Theme.primary;border-radius:2px; }
-                    Rectangle {x:12px;y:(parent.height - 7px)/2;width:7px;height:7px;border-radius:4px;background:item.state==2 ? Theme.green : item.state==1 ? Theme.amber : Theme.text-3;}
-                    Text {x:29px;y:root.side ? 4px : 0px;width:root.side ? parent.width - 63px : parent.width * 0.36 - 36px;height:root.side ? 17px : parent.height;text:item.name;color:Theme.text;vertical-alignment:center;font-weight:Typography.medium;overflow:elide;}
-                    Text {x:root.side ? 29px : parent.width * 0.36;y:root.side ? 21px : 0px;width:root.side ? parent.width - 63px : parent.width * 0.42;height:root.side ? 15px : parent.height;text:root.side ? item.host : item.address;color:Theme.text-2;font-size:12px;vertical-alignment:center;font-family:root.side ? Typography.family : root.mono;overflow:elide;}
-                    if !root.side: Text {x:parent.width * 0.78;width:parent.width * 0.22 - 34px;text:item.auth;color:Theme.text-2;horizontal-alignment:right;vertical-alignment:center;font-size:11px;overflow:elide;}
+                    Pulse {running:item.signal.input;x:12px;y:(parent.height - 7px)/2;width:7px;height:7px;border-radius:4px;background:item.signal.input ? Theme.amber : item.state==2 ? Theme.green : item.state==1 ? Theme.amber : item.state==3 ? Theme.red : Theme.text-3;}
+                    Text {x:29px;y:root.side ? 4px : 0px;width:root.side ? parent.width - 63px - badge.width : parent.width * 0.36 - 36px;height:root.side ? 17px : parent.height;text:item.name;color:Theme.text;vertical-alignment:center;font-weight:Typography.medium;overflow:elide;}
+                    Text {x:root.side ? 29px : parent.width * 0.36;y:root.side ? 21px : 0px;width:root.side ? parent.width - 63px - badge.width : parent.width * 0.42;height:root.side ? 15px : parent.height;text:root.side ? item.host : item.address;color:Theme.text-2;font-size:12px;vertical-alignment:center;font-family:root.side ? Typography.family : root.mono;overflow:elide;}
+                    if !root.side: Text {x:parent.width * 0.78;width:parent.width * 0.22 - 34px - badge.width;text:item.auth;color:Theme.text-2;horizontal-alignment:right;vertical-alignment:center;font-size:11px;overflow:elide;}
+                    badge:=Badge {data:item.signal;x:parent.width - 32px - self.width;y:(parent.height - self.height)/2;}
                     Icon {x:parent.width - 23px;y:12px;width:16px;height:16px;name:"more";colorize:Theme.text-2;}
                 }
             }
@@ -113,7 +117,9 @@ export component ServerList inherits Rectangle {
                         if root.start-index>=0 {root.origin=root.rows[root.start-index];}
                     }
                     if e.kind==PointerEventKind.up && e.button==PointerEventButton.right && self.mouse-y<root.total {
-                        root.context(root.rows[root.hit(self.mouse-y/1px,false)],self.mouse-x,self.mouse-y+list.content-y);
+                        let row=root.rows[root.hit(self.mouse-y/1px,false)];
+                        if !row.header && row.signal.level>0 && self.mouse-x>self.width - 80px && self.mouse-x<self.width - 32px {root.server("grants",row.id);return;}
+                        root.context(row,self.mouse-x,self.mouse-y+list.content-y);
                     }
                     if e.kind==PointerEventKind.up && e.button==PointerEventButton.left && root.dragging {
                         if root.inside && root.target-index>=0 {root.drop-row(root.origin,root.target,root.after);}
@@ -133,6 +139,7 @@ export component ServerList inherits Rectangle {
                 clicked=>{
                     if root.moved-away || root.start-index<0 || self.mouse-y>=root.total {return;}
                     if !root.origin.header && self.mouse-x>self.width - 32px {root.context(root.origin,self.mouse-x,self.mouse-y+list.content-y);return;}
+                    if !root.origin.header && root.origin.signal.level>0 && self.mouse-x>self.width - 80px {root.server("activity",root.origin.id);root.moved-away=true;return;}
                     if root.origin.header || !root.require-double {root.activate(root.origin);}
                     else {root.picked=root.origin.id;keys.focus();}
                 }

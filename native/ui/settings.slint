@@ -195,6 +195,10 @@ export component SettingsDialog inherits Rectangle {
                 width: scroll.visible-width;
                 height: self.preferred-height;
                 spacing:0px;padding-top:4px;padding-bottom:0px;padding-right:10px;
+                if root.section=="interface": HorizontalLayout {
+                    padding-bottom:10px;alignment:start;
+                    Action {text:I18n.language=="ru" ? "Уведомления и активность" : "Notifications and activity";clicked=>{root.action("notifications","");}}
+                }
                 if root.section == "terminal": VerticalLayout {
                     padding-bottom: 12px;
                     Rectangle {
@@ -320,6 +324,10 @@ export component SettingsDialog inherits Rectangle {
                             enabled: root.agents-enabled;
                             chosen(value) => { root.patch("localAgentAccess", value); }
                         }
+                    }
+                    HorizontalLayout {
+                        padding-top: 6px; padding-bottom: 6px; alignment: start;
+                        Action {text:I18n.language=="ru" ? "Запросы подтверждения" : "Approval requests";clicked=>{root.action("notifications","");}}
                     }
                     SecureTunnel {
                         state: root.tunnel;

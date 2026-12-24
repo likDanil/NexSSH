@@ -20,10 +20,6 @@ pub struct AgentUi {
     transcripts: HashMap<u64, Transcript>,
 }
 impl AgentUi {
-    pub fn commands(&self, session_id: u64, language: &str) -> String {
-        self.commands_with_waiting(session_id, language, |_| false)
-    }
-
     pub fn new(
         core: Arc<nexssh_core::Core>,
         runtime: &tokio::runtime::Runtime,

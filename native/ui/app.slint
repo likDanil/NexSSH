@@ -1,3 +1,5 @@
+import { Signal, Badge, Bell, Pulse, EventRow, ActivityPanel, RuleForm } from "activity.slint";
+export { Signal, EventRow, RuleForm } from "activity.slint";
 import { FloatingPanel } from "controls.slint";
 import { ScrollView, Palette } from "std-widgets.slint";
 import { Theme, Icon, Action, IconButton, Input, NavLink, Toggle, CheckBox } from "controls.slint";
@@ -43,7 +45,7 @@ component TabClose inherits IconButton {
 }
 
 // Layout values come from App.svelte, Sidebar, TabBar, ServerRow, Home and Modal.
-export struct TabRow { title: string, status: string, state: int, local: bool }
+export struct TabRow { signal: Signal, title: string, status: string, state: int, local: bool }
 export struct TerminalCell {
     row: int, col: int, span: int, shape: int, text: string,
     foreground: color, background: color, bold: bool, underline: bool, ascii: bool, link: string,
@@ -77,6 +79,21 @@ export component AppWindow inherits Window {
     in property <[AssociationRow]> settings-associations;
     in property <[Choice]> settings-editors;
     in property <string> agents-activity;
+    in property <int> waiting-count;
+    in property <string> hub-page;
+    in property <string> hub-title;
+    in property <string> hub-message;
+    in property <[EventRow]> hub-rows;
+    in-out property <RuleForm> hub-form;
+    in property <string> queue-time;
+    in property <bool> queue-urgent;
+    in property <string> ai-summary;
+    in property <string> ai-stop;
+    callback hub(string,string);
+    property <string> activity-tip;
+    property <length> activity-tip-x;
+    public function show-agent-output(){ agent-panel.show-output(); }
+    out property <bool> reading-output: agent-panel.reading;
     in property <string> agent-commands;
     in property <bool> show-agent-commands: true;
     in property <bool> agent-commands-hidden;
@@ -403,6 +420,7 @@ export component AppWindow inherits Window {
         width: 100%; height: 100%;
         forward-focus: home-keys;
         capture-key-pressed(event) => {
+            if root.hub-page!="" { if event.text==Key.Escape {root.hub("back","");return accept;} return reject; }
             if event.text==Key.Escape {
                 root.cancel-drag+=1;
                 if root.compact-search && root.overlay=="" && !root.prompt-visible {root.compact-search=false;root.filter-text="";root.filter-servers("");root.focus-terminal();return accept;}
@@ -453,7 +471,7 @@ export component AppWindow inherits Window {
         }
         // Home needs a visible focus target too: the terminal is hidden there.
         home-keys:=FocusScope {
-            enabled:root.overlay=="" && !root.prompt-visible;
+            enabled:root.overlay=="" && !root.prompt-visible && root.hub-page=="";
             focus-on-tab-navigation:false;
             key-pressed(event)=>{
                 if root.active-tab<0 && !event.modifiers.control && !event.modifiers.alt && event.text!=Key.F11 {return reject;}
@@ -471,7 +489,7 @@ export component AppWindow inherits Window {
                 brand := Text {
                     x: 45px; height: 40px; text: "NexSSH"; font-size: 13.5px;
                     font-weight: Typography.semibold; color: Theme.text; vertical-alignment: center;
-                    visible: self.x + self.preferred-width + 10px + version-link.width <= parent.width - 42px;
+                    visible: self.x + self.preferred-width + 10px + version-link.width <= parent.width - 75px;
                 }
                 version-link := Rectangle {
                     x: brand.visible ? brand.x + brand.preferred-width + 10px : brand.x;
@@ -494,14 +512,14 @@ export component AppWindow inherits Window {
                         changed has-hover => { root.version-hover = self.has-hover; }
                     }
                 }
-                IconButton { x: parent.width - 38px; y: 6px; icon: "sidebar"; label: I18n.tr("sidebar.hide"); clicked => { root.sidebar-hidden = true; } }
+                IconButton { x: parent.width - 72px; y: 6px; icon: "sidebar"; label: I18n.tr("sidebar.hide"); clicked => { root.sidebar-hidden = true; } }
             }
             Rectangle {
                 x: root.sidebar-size + 4px; width: max(0px, root.width - self.x - 176px - (root.sudo-active || root.local-agent-granted ? 134px : 0px)); height: 40px;
                 if root.sidebar-hidden: IconButton { x:0px; y: 6px; icon: "sidebar"; label: I18n.tr("tabs.showSidebar"); clicked => { root.sidebar-hidden = false; } }
                 tab-strip:=Flickable {
                     mouse-drag-pan-enabled:false;
-                    x: root.sidebar-hidden ? 32px : 0px; width: parent.width - self.x; height: 40px;
+                    x: root.sidebar-hidden ? 68px : 0px; width: parent.width - self.x; height: 40px;
                     content-width: max(self.width, tab-layout.preferred-width);
                     content-height: 40px;
                     Timer {
@@ -517,7 +535,7 @@ export component AppWindow inherits Window {
                     tab-layout := HorizontalLayout {
                         height: 40px; padding-top: 5px; padding-bottom: 5px; spacing: 2px; alignment: start;
                         for tab[index] in root.tabs: Rectangle {
-                            width: min(200px, max(96px, tab-name.preferred-width + 57px)); height: 30px;
+                            width: min(200px, max(96px, tab-name.preferred-width + 57px + chip.width)); height: 30px;
                             border-radius: 8px; border-width: 1px;
                             border-color: index == root.active-tab ? (Theme.variant == 0 ? Theme.control-border : Theme.border-soft) : transparent;
                             background: index == root.active-tab ? Theme.surface : (tab-touch.has-hover || tab-close.hovered) ? Theme.hover : transparent;
@@ -531,9 +549,9 @@ export component AppWindow inherits Window {
                             }
                             accessible-role: AccessibleRole.tab; accessible-label: tab.title;
                             accessible-action-default => { root.select-tab(index); keyboard.focus(); }
-                            if !tab.local: Rectangle { x: 11px; y: 11px; width: 8px; height: 8px; border-radius: 4px; border-width: tab.state == 0 ? 1.5px : 0px; border-color: Theme.text-3; background: tab.state == 2 ? Theme.green : tab.state == 1 ? Theme.amber : transparent; }
-                            if tab.local: Icon { name: "terminal"; x: 7px; y: 8px; width: 14px; height: 14px; colorize: tab.state == 2 ? Theme.green : Theme.text-2; }
-                            tab-name := Text { x: 26px; width: parent.width - 50px; height: parent.height; text: tab.title; font-weight: Typography.medium; color: index == root.active-tab ? Theme.text : Theme.text-2; vertical-alignment: center; overflow: elide; }
+                            if !tab.local: Pulse { running:tab.signal.input; x: 11px; y: 11px; width: 8px; height: 8px; border-radius: 4px; border-width: tab.state == 0 ? 1.5px : 0px; border-color: Theme.text-3; background: tab.signal.input ? Theme.amber : tab.state == 2 ? Theme.green : tab.state == 1 ? Theme.amber : tab.state==3 ? Theme.red : transparent; }
+                            if tab.local: Icon { name: "terminal"; x: 7px; y: 8px; width: 14px; height: 14px; colorize: tab.signal.input ? Theme.amber : tab.state == 2 ? Theme.green : Theme.text-2; }
+                            tab-name := Text { x: 26px; width: parent.width - 50px - chip.width; height: parent.height; text: tab.title; font-weight: Typography.medium; color: index == root.active-tab ? Theme.text : Theme.text-2; vertical-alignment: center; overflow: elide; }
                             property <int> insertion: !root.tab-drag || (index>0 && root.tab-x<self.x - 1px)
                                 || (index+1<root.tabs.length && root.tab-x>=self.x+self.width+1px) ? -1
                                 : root.tab-x<self.x+self.width/2 ? index : index+1;
@@ -575,6 +593,18 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
+                            chip:=Badge {
+                                data:tab.signal;x:parent.width - self.width - 25px;y:6px;
+                                chip-touch:=TouchArea {
+                                    mouse-cursor:pointer;
+                                    changed has-hover=>{
+                                        root.activity-tip=self.has-hover ? tab.signal.tip : "";
+                                        root.activity-tip-x=self.absolute-position.x;
+                                    }
+                                    clicked=>{root.activity-tip="";root.hub("tab",index+"");}
+                                    pointer-event(e)=>{if e.button==PointerEventButton.right && e.kind==PointerEventKind.up {root.activity-tip="";root.hub("agent-menu",index+"");}}
+                                }
+                            }
                             tab-close := TabClose {
                                 x: parent.width - 24px; y: 6px; width: 18px; height: 18px;
                                 tab-highlighted: index == root.active-tab || tab-touch.has-hover;
@@ -602,6 +632,10 @@ export component AppWindow inherits Window {
             IconButton { x: root.width - 46px; height: 40px; width: 46px; border-radius: 0px; icon: "winClose"; label: I18n.tr("window.close"); danger: true; clicked => { root.close-window(); } }
         }
 
+        Bell {
+            x:root.sidebar-hidden ? 36px : root.sidebar-size - 40px;y:6px;width:36px;height:28px;count:root.waiting-count;
+            show=>{root.hub("center","");}
+        }
         if !root.sidebar-hidden: Rectangle {
             x: 0px; y: 40px; width: root.sidebar-size; height: root.height - 40px;
             property <length> list-top: root.compact-navigation ? (root.compact-search || root.filter-active ? 84px : 46px) : 181px;
@@ -655,7 +689,7 @@ export component AppWindow inherits Window {
                 side:true;rows:root.grouped-servers;current:root.selected-server;filtered:root.filter-active;
                 require-double:root.connection-double;cancel-drag:root.cancel-drag;
                 hit(y,h)=>{return root.row-at(root.grouped-servers,y,h);}
-                server(cmd,id)=>{root.run-server(cmd,id);}
+                server(cmd,id)=>{if cmd=="activity" || cmd=="grants" {root.hub(cmd,id);}else{root.run-server(cmd,id);}}
                 group(cmd,name)=>{root.group-request("side",cmd,name);}
                 drop-row(src,dst,after)=>{root.move-row("side",src,dst,after);}
             }
@@ -692,7 +726,7 @@ export component AppWindow inherits Window {
                 clip: true;
                 visible: root.active-tab >= 0;
                 keyboard := FocusScope {
-                    enabled: !root.prompt-visible && root.overlay == "";
+                    enabled: !root.prompt-visible && root.overlay == "" && root.hub-page=="";
                     key-pressed(event) => { root.terminal-key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift); accept }
                 }
                 terminal-pointer := TouchArea {
@@ -819,6 +853,8 @@ export component AppWindow inherits Window {
                 enabled: root.show-agent-commands && root.active-tab >= 0 && !root.agent-commands-hidden;
                 active-tab: root.active-tab;
                 transcript: root.agent-commands;
+                summary:root.ai-summary;can-stop:root.ai-stop!="";
+                stop=>{root.hub("stop",root.ai-stop);}
                 terminal-font: root.resolved-font;
                 output-font-size: (root.font-size - 2) * 1px;
                 output-line-height: root.cell-height;
@@ -879,7 +915,7 @@ export component AppWindow inherits Window {
                     rows:root.home-servers;mono:root.resolved-font;
                     require-double:root.connection-double;cancel-drag:root.cancel-drag;
                     hit(y,h)=>{return root.row-at(root.home-servers,y,h);}
-                    server(cmd,id)=>{root.run-server(cmd,id);}
+                    server(cmd,id)=>{if cmd=="activity" || cmd=="grants" {root.hub(cmd,id);}else{root.run-server(cmd,id);}}
                     group(cmd,name)=>{root.group-request("home",cmd,name);}
                     drop-row(src,dst,after)=>{root.move-row("home",src,dst,after);}
                 }
@@ -950,7 +986,7 @@ export component AppWindow inherits Window {
         local-agent-supported:root.local-agent-supported;local-agent-access:root.local-agent-access;
         select-section(section) => { root.settings-select(section); }
         patch(key,value) => { root.settings-update(key,value); }
-        action(key,value) => { root.settings-action(key,value); }
+        action(key,value) => { if key=="notifications" {root.hub("settings","");}else{root.settings-action(key,value);} }
         tunnel: root.settings-tunnel;
         tunnel-auto-start: root.settings-tunnel-auto-start;
         tunnel-saved-key: root.settings-tunnel-preview;
@@ -1136,7 +1172,7 @@ export component AppWindow inherits Window {
         form<=>root.server-form;forwards<=>root.server-forwards;groups:root.server-groups;keys:root.server-keys;jumps:root.server-jumps;
         key-detail:root.server-key-detail;jump-hint:root.server-jump-hint;jump-typed:root.server-jump-typed;keychain-ok:root.settings-keychain-ok;agents-enabled:root.settings-agents-enabled;
         busy:root.server-busy;error:root.server-error;error-section:root.server-error-section;section<=>root.server-section;
-        action(command)=>{root.server-action(command,root.server-form.id);}save(connect)=>{root.save-server(connect);}
+        action(command)=>{if command=="notifications" {root.hub("settings",root.server-form.id);} else {root.server-action(command,root.server-form.id);}}save(connect)=>{root.save-server(connect);}
     }
     if root.prompt-visible: prompt-backdrop := Rectangle {
         x: root.prompt-visible && root.prompt-auth ? root.sidebar-size + 6px : 0px;
@@ -1157,6 +1193,8 @@ export component AppWindow inherits Window {
                 spacing: root.prompt-visible && root.prompt-auth ? 10px : 14px;
                 header := HorizontalLayout {
                     Text { text: root.prompt-title; color: Theme.text; font-size: root.prompt-auth ? 14px : 15px; font-weight: Typography.semibold; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
+                    if root.queue-time!="": Text {text:root.queue-time;vertical-alignment:center;color:root.queue-urgent ? Theme.red : Theme.amber;font-size:12px;}
+                    if root.queue-time!="": Action {text:I18n.language=="ru" ? "Позже" : "Later";ghost:true;clicked=>{root.hub("later","");}}
                     IconButton { visible: !root.prompt-auth; icon: "x"; label: "Закрыть диалог"; clicked => { if root.prompt-visible { root.answer-prompt(false); } else { root.close-overlay(); } } }
                 }
                 prompt-scroll := ScrollView {
@@ -1259,4 +1297,15 @@ export component AppWindow inherits Window {
     }
     }
     callback dismiss-notice();
+
+    if root.activity-tip!="" && root.hub-page=="" && root.overlay=="" && !root.prompt-visible: Rectangle {
+        x:clamp(root.activity-tip-x - 80px,8px,root.width - self.width - 8px);y:41px;width:min(390px,root.width - 24px);
+        height:min(info.preferred-height + 20px,190px);background:Theme.elevated;border-color:Theme.border;border-width:1px;border-radius:8px;
+        info:=Text {x:10px;width:parent.width - 20px;vertical-alignment:center;wrap:word-wrap;overflow:elide;text:root.activity-tip;color:Theme.text;}
+    }
+    if root.hub-page!="": ActivityPanel {
+        x:0px;y:0px;width:root.width;height:root.height;anchor:root.sidebar-size;
+        rows:root.hub-rows;page:root.hub-page;title:root.hub-title;message:root.hub-message;form<=>root.hub-form;
+        action(op,id)=>{root.hub(op,id);}
+    }
 }
