@@ -1,4 +1,4 @@
-//! Windows non-client resize handles and a notification icon while hidden.
+//! Windows caption handling, resize handles and a notification icon while hidden.
 use gpui::Window;
 #[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -88,6 +88,11 @@ unsafe extern "system" fn events(
         if msg == crate::drag::START {
             crate::drag::start(hwnd);
             return LRESULT(0);
+        }
+        if matches!(msg, WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK) && wp.0 == HTCAPTION as usize {
+            // GPUI's focus handler prevents the default mouse action. Let Windows
+            // handle caption clicks directly so dragging and double-clicking work.
+            return DefWindowProcW(hwnd, msg, wp, lp);
         }
         if msg == WM_NCHITTEST
             && !IsZoomed(hwnd).as_bool()

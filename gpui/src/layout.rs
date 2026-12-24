@@ -14,7 +14,101 @@ pub fn icon(name: &str) -> Svg {
         .size(px(16.))
         .flex_shrink_0()
 }
+
+struct TabDrag {
+    owner: EntityId,
+    session: SessionId,
+}
+
+pub(super) struct TabDragPreview {
+    scroll: ScrollHandle,
+    color: Rgba,
+}
+
+fn tab_insertion(scroll: &ScrollHandle, position: Point<Pixels>) -> Option<(usize, Pixels)> {
+    if !scroll.bounds().contains(&position) {
+        return None;
+    }
+    let offset = scroll.offset().x;
+    let count = scroll.children_count();
+    for index in 0..count {
+        let bounds = scroll.bounds_for_item(index)?;
+        if position.x < bounds.center().x + offset {
+            return Some((index, bounds.left() + offset));
+        }
+    }
+    let last = scroll.bounds_for_item(count.checked_sub(1)?)?;
+    Some((count, last.right() + offset))
+}
+
+fn tab_edge_scroll(scroll: &ScrollHandle, position: Point<Pixels>) -> Pixels {
+    let bounds = scroll.bounds();
+    let offset = scroll.offset().x;
+    if !bounds.contains(&position) {
+        return offset;
+    }
+    let edge = px(18.).min(bounds.size.width / 2.);
+    if position.x < bounds.left() + edge {
+        (offset + px(6.)).min(px(0.))
+    } else if position.x > bounds.right() - edge {
+        (offset - px(6.)).max(-scroll.max_offset().width)
+    } else {
+        offset
+    }
+}
+
+impl Render for TabDragPreview {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if tab_edge_scroll(&self.scroll, w.mouse_position()) != self.scroll.offset().x {
+            let preview = cx.entity().downgrade();
+            let scroll = self.scroll.clone();
+            w.on_next_frame(move |w, cx| {
+                if cx.has_active_drag() && preview.upgrade().is_some() {
+                    let x = tab_edge_scroll(&scroll, w.mouse_position());
+                    scroll.set_offset(point(x, scroll.offset().y));
+                    w.refresh();
+                }
+            });
+        }
+        let scroll = self.scroll.clone();
+        let color = self.color;
+        canvas(
+            |_, _, _| {},
+            move |_, _, w, _| {
+                if let Some((_, x)) = tab_insertion(&scroll, w.mouse_position()) {
+                    let viewport = scroll.bounds();
+                    let x = x.min(viewport.right() - px(2.)).max(viewport.left());
+                    let marker = Bounds::new(
+                        point(x, viewport.top() + px(1.)),
+                        size(px(2.), viewport.size.height - px(2.)),
+                    );
+                    w.paint_quad(fill(marker, color));
+                }
+            },
+        )
+    }
+}
+
 impl Client {
+    fn drop_tab(&mut self, drag: &TabDrag, w: &mut Window, cx: &mut Context<Self>) {
+        if drag.owner != cx.entity_id() {
+            return;
+        }
+        let Some((slot, _)) = tab_insertion(&self.tabs_scroll, w.mouse_position()) else {
+            return;
+        };
+        let Some(from) = self.tabs.iter().position(|tab| tab.id == drag.session) else {
+            return;
+        };
+        if slot > self.tabs.len() || slot == from || slot == from + 1 {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs
+            .insert(if slot > from { slot - 1 } else { slot }, tab);
+        cx.notify();
+    }
+
     pub fn c(&self, key: &str) -> Rgba {
         static COLORS: std::sync::LazyLock<Vec<std::collections::HashMap<&str, u32>>> =
             std::sync::LazyLock::new(|| {
@@ -98,7 +192,8 @@ impl Client {
             .track_scroll(&self.tabs_scroll)
             .overflow_x_scroll()
             .min_w_0()
-            .gap(px(2.));
+            .gap(px(2.))
+            .on_drop(cx.listener(Self::drop_tab));
         for tab in &self.tabs {
             let id = tab.id;
             let active = self.active == Some(id);
@@ -108,6 +203,64 @@ impl Client {
                 _ => "text-3",
             });
             let hover = self.c("hover");
+            let owner = cx.entity();
+            let scroll = self.tabs_scroll.clone();
+            let primary = self.c("primary");
+            let label = row()
+                .id(("tab-label", id))
+                .h_full()
+                .min_w_0()
+                .flex_grow()
+                .cursor_pointer()
+                .on_click(cx.listener(move |v, _, w, cx| v.select(Some(id), w, cx)))
+                .when(self.tabs.len() > 1, |label| {
+                    label.on_drag(
+                        TabDrag {
+                            owner: owner.entity_id(),
+                            session: id,
+                        },
+                        move |_, _, _, cx| {
+                            let preview = cx.new(|_| TabDragPreview {
+                                scroll: scroll.clone(),
+                                color: primary,
+                            });
+                            owner.update(cx, |v, _| v.tab_drag = Some(preview.downgrade()));
+                            preview
+                        },
+                    )
+                })
+                .when(tab.remote, |label| {
+                    label.child(
+                        div()
+                            .ml(px(10.))
+                            .mr(px(7.))
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(color),
+                    )
+                })
+                .when(!tab.remote, |label| {
+                    label.child(
+                        icon(if tab.bucket.is_some() {
+                            "globe"
+                        } else {
+                            "terminal"
+                        })
+                        .ml(px(6.))
+                        .mr(px(5.))
+                        .size(px(14.))
+                        .text_color(color),
+                    )
+                })
+                .child(
+                    div()
+                        .truncate()
+                        .min_w_0()
+                        .flex_grow()
+                        .text_color(self.c(if active { "text" } else { "text-2" }))
+                        .font_weight(FontWeight::NORMAL)
+                        .child(tab.title.clone()),
+                );
             tabs = tabs.child(
                 row()
                     .id(SharedString::from(format!("tab{id}")))
@@ -140,38 +293,7 @@ impl Client {
                                     .bg(self.c("primary")),
                             )
                     })
-                    .when(tab.remote, |t| {
-                        t.child(
-                            div()
-                                .ml(px(10.))
-                                .mr(px(7.))
-                                .size(px(8.))
-                                .rounded_full()
-                                .bg(color),
-                        )
-                    })
-                    .when(!tab.remote, |t| {
-                        t.child(
-                            icon(if tab.bucket.is_some() {
-                                "globe"
-                            } else {
-                                "terminal"
-                            })
-                            .ml(px(6.))
-                            .mr(px(5.))
-                            .size(px(14.))
-                            .text_color(color),
-                        )
-                    })
-                    .child(
-                        div()
-                            .truncate()
-                            .min_w_0()
-                            .flex_grow()
-                            .text_color(self.c(if active { "text" } else { "text-2" }))
-                            .font_weight(FontWeight::NORMAL)
-                            .child(tab.title.clone()),
-                    )
+                    .child(label)
                     .when_some(self.tab_badge(id, cx), |r, b| r.child(b))
                     .child(
                         self.btn(format!("close{id}"), "x", "", cx, move |v, w, cx| {
@@ -193,9 +315,6 @@ impl Client {
                     .on_mouse_down(
                         MouseButton::Middle,
                         cx.listener(move |v, _, w, cx| v.close(id, w, cx)),
-                    )
-                    .on_click(
-                        cx.listener(move |v, _: &ClickEvent, w, cx| v.select(Some(id), w, cx)),
                     ),
             );
         }
@@ -601,7 +720,18 @@ impl Render for Client {
         let mut root = row()
             .relative()
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::key))
+            .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+                if e.keystroke.key == "escape"
+                    && v.tab_drag.as_ref().and_then(WeakEntity::upgrade).is_some()
+                    && cx.stop_active_drag(w)
+                {
+                    v.tab_drag = None;
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    return;
+                }
+                v.key(e, w, cx);
+            }))
             .size_full()
             .bg(self.c("frame"))
             .text_color(self.c("text"))

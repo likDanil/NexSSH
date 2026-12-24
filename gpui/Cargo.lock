@@ -4245,7 +4245,7 @@ dependencies = [
 
 [[package]]
 name = "nexssh-gpui"
-version = "2.0.0-alpha.9"
+version = "2.0.0-alpha.10"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",

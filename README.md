@@ -15,9 +15,9 @@
 
 ## Why
 
-The [NexSSH 2.0.0-alpha.9 preview](https://github.com/likDanil/NexSSH/releases/tag/v2.0.0-alpha.9)
+The [NexSSH 2.0.0-alpha.10 preview](https://github.com/likDanil/NexSSH/releases/tag/v2.0.0-alpha.10)
 uses GPUI on Windows x64 and adds S3 storage, redesigned settings and an activity center.
-See the [build instructions](gpui/README.md) and [release notes](docs/releases/2.0.0-alpha.9.md).
+See the [build instructions](gpui/README.md) and [release notes](docs/releases/2.0.0-alpha.10.md).
 
 The following description covers the stable 1.x client.
 
