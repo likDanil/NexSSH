@@ -557,7 +557,7 @@ pub fn rows(settings: &Settings, section: &str, context: &Context<'_>) -> Rows<S
             rows.push(info(
                 "version",
                 "settings.about",
-                &format!("NexSSH {} · Rust + Slint", env!("CARGO_PKG_VERSION")),
+                &format!("NexSSH {} · Rust + GPUI", env!("CARGO_PKG_VERSION")),
             ));
             rows.push(info(
                 "data-path",

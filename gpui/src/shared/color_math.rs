@@ -43,7 +43,6 @@ fn rgb(r: f32, g: f32, b: f32) -> ColorValue {
         maximum * 100.0,
     )
 }
-#[allow(clippy::useless_conversion)] // Slint uses SharedString, GPUI uses String.
 fn hsv(h: f32, s: f32, v: f32) -> ColorValue {
     let (h, s, v) = (
         h.rem_euclid(360.0),
@@ -62,8 +61,8 @@ fn hsv(h: f32, s: f32, v: f32) -> ColorValue {
         (v - l) / l.min(1.0 - l)
     };
     ColorValue {
-        hex: format!("#{r:02x}{g:02x}{b:02x}").into(),
-        digits: format!("{r:02x}{g:02x}{b:02x}").into(),
+        hex: format!("#{r:02x}{g:02x}{b:02x}"),
+        digits: format!("{r:02x}{g:02x}{b:02x}"),
         color: color_from_rgb(r, g, b),
         hue: h,
         saturation: s * 100.0,

@@ -6,7 +6,7 @@ pub struct Settings {
     pub value: Value,
     dirty: Option<Instant>,
 }
-include!("../../native/src/shared/preferences.rs");
+include!("shared/preferences.rs");
 
 impl Settings {
     pub fn load(dir: &std::path::Path) -> std::io::Result<Self> {
@@ -71,7 +71,7 @@ pub mod catalog {
     fn collect_rows<T>(items: Vec<T>) -> Rows<T> {
         items
     }
-    include!("../../native/src/shared/settings_catalog.rs");
+    include!("shared/settings_catalog.rs");
 }
 
 impl Settings {

@@ -1,4 +1,4 @@
-#[path = "../native/build/settings.rs"]
+#[path = "build/settings.rs"]
 mod settings;
 use std::{collections::BTreeMap, env, fs, path::PathBuf};
 fn block<'a>(source: &'a str, start: &str, end: &str) -> &'a str {

@@ -9,7 +9,6 @@ on:
       - scripts/native-release.ps1
       - scripts/native_release.py
       - gpui/**
-      - native/**
       - dragout/**
       - explorer/**
       - core/**

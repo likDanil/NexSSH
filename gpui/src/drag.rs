@@ -5,7 +5,7 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::WindowsAndMessaging::{PostMessageW, WM_APP},
 };
-include!("../../native/src/shared/drag_source.rs");
+include!("shared/drag_source.rs");
 
 pub(super) enum Event {
     Transfer {

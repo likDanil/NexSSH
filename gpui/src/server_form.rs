@@ -30,7 +30,7 @@ struct ForwardRow {
     target_host: String,
     target_port: String,
 }
-include!("../../native/src/shared/server_save.rs");
+include!("shared/server_save.rs");
 
 pub(super) struct Forward {
     pub kind: ForwardKind,

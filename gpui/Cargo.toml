@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["vendor/vt100"]
 
 [package]
 name = "nexssh-gpui"
@@ -34,7 +35,7 @@ open = "5"
 log = "0.4"
 fontdb = { version = "=0.24.0", default-features = false, features = ["fs"] }
 nexssh-core = { path = "../core" }
-vt100 = { path = "../native/vendor/vt100" }
+vt100 = { path = "vendor/vt100" }
 gpui = "=0.2.2"
 gpui-component = "=0.5.1"
 gpui-component-assets = "=0.5.1"

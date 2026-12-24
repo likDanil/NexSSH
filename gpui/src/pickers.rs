@@ -41,7 +41,7 @@ pub(crate) struct ColorValue {
 fn color_from_rgb(r: u8, g: u8, b: u8) -> Rgba {
     gpui::rgb(u32::from_be_bytes([0, r, g, b]))
 }
-include!("../../native/src/shared/color_math.rs");
+include!("shared/color_math.rs");
 
 struct Picker {
     key: String,

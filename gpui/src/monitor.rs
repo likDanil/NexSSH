@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-include!("../../native/src/shared/metrics.rs");
+include!("shared/metrics.rs");
 
 #[derive(Default)]
 pub(super) struct History {

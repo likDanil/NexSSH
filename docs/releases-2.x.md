@@ -179,22 +179,14 @@ git push origin v2.0.0-alpha.9
 Следующий выпуск: изменить версию в `gpui/Cargo.toml`, выполнить `cargo check --manifest-path gpui/Cargo.toml`
 для обновления `gpui/Cargo.lock`, сохранить изменения и создать соответствующий тег.
 
-## Проверка загрузки в прежнем интерфейсе Slint
+## Проверки обновлений GPUI
 
-Для сборок Slint есть UI-тест с подписанной фикстурой `9999.0.0`.
-Высокая тестовая версия позволяет проверять обновление после смены номера alpha;
-эта фикстура не публикуется и подписана отдельным тестовым ключом:
+Тесты GPUI используют подписанную фикстуру `9999.0.0` для проверки подписи,
+целостности файла и совпадения подписанной версии с манифестом.
 
 ```powershell
-$env:NEXSSH_UPDATER_PUBLIC_KEY = (Get-Content native/tests/fixtures/updater/test.key.pub -Raw).Trim()
-cargo build -p nexssh-slint --features slint/mcp
-Remove-Item Env:NEXSSH_UPDATER_PUBLIC_KEY
-python native/tests/updater_ui.py target/debug/nexssh-slint.exe
+cargo test --locked --manifest-path gpui/Cargo.toml updates::tests
 ```
-
-Это отдельная тестовая сборка с тестовым public key; её не следует распространять.
-Тест загружает фикстуру, проверяет отказ от установки и отклонение подмены файла
-и версии. Сам установщик он не запускает.
 
 `NEXSSH_UPDATE_URL` позволяет подать тестовый manifest с localhost. HTTP разрешён
 только для loopback, остальные URL и перенаправления требуют HTTPS. Этот параметр

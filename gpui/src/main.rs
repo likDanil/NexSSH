@@ -26,10 +26,8 @@ struct FindStatus {
     index: i32,
     invalid: bool,
 }
-#[path = "../../native/src/agents/mod.rs"]
 #[cfg_attr(test, allow(dead_code))]
 mod agents;
-#[path = "../../native/src/secure_tunnel.rs"]
 mod secure_tunnel;
 use preferences as settings;
 mod agent_host;
@@ -38,19 +36,14 @@ mod detection;
 mod dialogs;
 #[cfg(windows)]
 mod drag;
-#[path = "../../native/src/editor.rs"]
 mod editor;
-#[path = "../../native/src/explorer.rs"]
 mod explorer;
 mod files;
-#[path = "../../native/src/fonts.rs"]
 mod fonts;
-#[path = "../../native/src/highlight.rs"]
 mod highlight;
-#[path = "../../native/src/shared/translations.rs"]
+#[path = "shared/translations.rs"]
 mod i18n;
 mod layout;
-#[path = "../../native/src/logger.rs"]
 mod logger;
 mod monitor;
 mod navigation;
@@ -58,7 +51,6 @@ mod pane;
 mod preferences;
 mod restore;
 mod terminal;
-#[path = "../../native/src/updates.rs"]
 mod updates;
 mod window_frame;
 
@@ -1275,7 +1267,7 @@ fn main() -> anyhow::Result<()> {
         gpui_component::init(cx);
         cx.text_system()
             .add_fonts(vec![Cow::Borrowed(
-                include_bytes!("../../native/assets/fonts/JetBrainsMono.ttf").as_slice(),
+                include_bytes!("../assets/fonts/JetBrainsMono.ttf").as_slice(),
             )])
             .unwrap();
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);

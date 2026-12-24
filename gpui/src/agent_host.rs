@@ -3,7 +3,7 @@ use agents::{ActivityStatus, Agents, Event, local};
 use nexssh_core::exec::ExecStream;
 use std::fmt::Write;
 type AgentUi = Integration;
-include!("../../native/src/shared/agent_commands.rs");
+include!("shared/agent_commands.rs");
 use dialogs::Kind;
 use std::collections::HashMap;
 

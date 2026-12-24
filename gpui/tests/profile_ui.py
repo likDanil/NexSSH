@@ -102,7 +102,7 @@ def commands_panel(binary, path):
         assert not grip(405) and not grip(701)
         click(hwnd, 1018, 20)
         click(hwnd, 925, 201)
-        assert grip(405), "Reopening the panel lost its height"
+        wait_for(lambda: grip(405), "Reopening the panel lost its height")
 
 
 def settings(binary, path):
@@ -149,11 +149,11 @@ def pickers(binary, path):
     assert abs(opts["lineHeight"] - 1.3) < 1e-5
     assert opts["editorAssociations"][0]["editor"] == "custom"
     assert opts["highlightColors"]["error"] == "#ffca00"
-    assert not opts["agentsEnabled"]  # Importing Slint preferences must not start another listener.
+    assert not opts["agentsEnabled"]  # Imported preferences require a fresh GPUI opt-in.
 
 
 def navigation(binary, path, output):
-    from files_ui import Server
+    from ssh_fixture import Server
     from visual import capture
     home = path.parent / "remote/home/test"
     (home / "docs").mkdir(parents=True)

@@ -2,7 +2,7 @@ use std::{num::NonZeroU16, sync::LazyLock};
 
 use regex::Regex;
 
-#[path = "../../native/src/terminal/search.rs"]
+#[path = "terminal/search.rs"]
 mod search;
 type SharedString = String;
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]

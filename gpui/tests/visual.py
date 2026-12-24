@@ -1,21 +1,17 @@
-"""Capture the same isolated screens and dialog sections with the Slint inspector and GPUI on Windows."""
+"""Capture GPUI screens and dialog sections with isolated profiles on Windows."""
 import argparse
 import ctypes as c
 from ctypes import wintypes as wt
-from io import BytesIO
 import json
 import os
 from pathlib import Path
-import shutil
-import socket
 import subprocess
 import tempfile
 import time
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image
 
-from loopback import ROOT, user, window, payload, wait_for
-from terminal_fonts_ui import Inspector, screenshot
-from metrics_ui import Fixture
+from loopback import ROOT, user, window
+from ssh_fixture import Fixture, payload, wait_for
 
 
 def capture(hwnd):
@@ -109,29 +105,6 @@ def gpui(binary, path, screen):
             proc.wait()
 
 
-def slint(binary, path, screen):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    env = dict(os.environ, NEXSSH_DATA_DIR=str(path), SLINT_MCP_PORT=str(port), SLINT_BACKEND="headless")
-    proc = subprocess.Popen([binary], env=env, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
-    try:
-        ui = Inspector(port)
-        screen, tab, _ = PANELS.get(screen, (screen, None, None))
-        label = dict(settings="Настройки", editor="Добавить сервер", quick="Подключиться",
-                     term="Font fixture").get(screen)
-        if label:
-            ui.press(label)
-            if tab:
-                ui.press(tab, "Tab")
-        time.sleep(0.65)
-        return Image.open(BytesIO(screenshot(ui))).convert("RGB")
-    finally:
-        proc.terminate()
-        proc.wait()
-
-
 def profile(path, fixture, screen):
     path.mkdir()
     settings = dict(language="ru", theme="black", autoUpdateCheck=False, agentsEnabled=False,
@@ -149,29 +122,19 @@ def profile(path, fixture, screen):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--slint", type=Path, default=ROOT / "target/debug/nexssh-slint.exe")
     parser.add_argument("--gpui", type=Path, default=ROOT / "gpui/target/release/nexssh-gpui.exe")
-    parser.add_argument("--out", type=Path, default=ROOT / "target/gpui-comparison")
+    parser.add_argument("--out", type=Path, default=ROOT / "target/gpui-visual")
     parser.add_argument("--screens", nargs="+", default=["home", "saved", "term", "settings", "editor", "quick", *PANELS])
     args = parser.parse_args()
     args.out.mkdir(exist_ok=True, parents=True)
-    shutil.copyfile(Path(__file__).with_name("compare.html"), args.out / "index.html")
     fixture = Fixture(payload())
     try:
         for screen in args.screens:
             with tempfile.TemporaryDirectory() as d:
-                images = []
-                for renderer, binary in [(slint, args.slint), (gpui, args.gpui)]:
-                    path = Path(d) / renderer.__name__
-                    profile(path, fixture, screen)
-                    shot = renderer(binary.resolve(), path, screen)
-                    shot.save(args.out / f"{screen}-{renderer.__name__}.png")
-                    images.append(shot)
-                assert images[0].size == images[1].size, [im.size for im in images]
-                difference = ImageChops.difference(*images)
-                changed = sum(difference.convert("L").histogram()[21:])
-                average = sum(ImageStat.Stat(difference).mean) / 3
-                print(f"{screen}: mean absolute channel error {average:.3f}/255, pixels above 20 gray levels {changed}")
+                path = Path(d) / "gpui"
+                profile(path, fixture, screen)
+                shot = gpui(args.gpui.resolve(), path, screen)
+                shot.save(args.out / f"{screen}.png")
     finally:
         fixture.close()
 

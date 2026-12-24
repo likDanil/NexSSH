@@ -60,7 +60,7 @@ try {
       resources = @{ '../target/native-runtime/vcruntime140.dll' = 'vcruntime140.dll' }
       windows = @{
         webviewInstallMode = @{ type = 'skip' }; allowDowngrades = $false
-        nsis = @{ installerHooks = (Join-Path $root 'native\windows\hooks.nsh') }
+        nsis = @{ installerHooks = (Join-Path $root 'gpui\windows\hooks.nsh') }
       }
     }
   }

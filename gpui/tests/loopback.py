@@ -7,13 +7,12 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
+from ssh_fixture import Filesystem, Server, payload, wait_for
+
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "native/tests"))
-from terminal_fonts_ui import payload, wait_for
-from files_ui import Filesystem, Server
-import threading
 
 user = c.windll.user32
 user.GetWindowThreadProcessId.argtypes = [wt.HWND, c.POINTER(wt.DWORD)]

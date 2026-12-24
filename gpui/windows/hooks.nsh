@@ -1,6 +1,6 @@
 !include "${__FILEDIR__}\..\..\desktop\windows\hooks.nsh"
 
-; The Slint updater exits through its normal shutdown path: sessions, editors and settings
+; The GPUI updater exits through its normal shutdown path: sessions, editors and settings
 ; finish before the installer checks for running applications or replaces the executable.
 !macro NSIS_HOOK_PREINSTALL
   ${If} $UpdateMode = 1

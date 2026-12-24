@@ -8,7 +8,6 @@ use gpui_component::{
 use layout::icon;
 use nexssh_core::AgentAccess;
 
-// Notifications are specific to GPUI. Keep the shared Slint catalog unchanged.
 pub(crate) const NOTIFICATIONS: usize = 6;
 pub(crate) const SETTINGS_PAGES: usize = preferences::catalog::SECTIONS.len() + 1;
 impl Client {

@@ -8,7 +8,7 @@ import tempfile
 import time
 
 from visual import capture, profile, user, wait_for, window
-from files_ui import Server
+from ssh_fixture import Server
 
 
 def run(binary):

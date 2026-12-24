@@ -14,10 +14,10 @@
     "test": "npm run test --workspace ui",
     "ui:dev": "npm run dev --workspace ui",
     "ui:build": "npm run build --workspace ui",
-    "native:dev": "cargo run -p nexssh-slint",
-    "native:build": "cargo build -p nexssh-slint --release",
-    "native:check": "cargo check -p nexssh-slint",
-    "native:test": "cargo test -p nexssh-slint"
+    "native:dev": "cargo run --locked --manifest-path gpui/Cargo.toml",
+    "native:build": "cargo build --locked --manifest-path gpui/Cargo.toml --release",
+    "native:check": "cargo check --locked --manifest-path gpui/Cargo.toml",
+    "native:test": "cargo test --locked --manifest-path gpui/Cargo.toml"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.0"

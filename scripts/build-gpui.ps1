@@ -4,7 +4,7 @@ param(
     [switch]$SkipTests,
     [switch]$Loopback,
     [ValidateRange(1,32)][int]$Sessions = 22,
-    [switch]$Compare,
+    [switch]$Visual,
     [switch]$Run
 )
 $ErrorActionPreference = 'Stop'
@@ -31,11 +31,9 @@ try {
         python gpui/tests/loopback.py $binary $Sessions
         if ($LASTEXITCODE) { throw 'SSH loopback test failed' }
     }
-    if ($Compare) {
-        cargo build --locked -p nexssh-slint --features slint/mcp
-        if ($LASTEXITCODE) { throw 'Reference build failed' }
+    if ($Visual) {
         python gpui/tests/visual.py --gpui $binary
-        if ($LASTEXITCODE) { throw 'Window comparison failed' }
+        if ($LASTEXITCODE) { throw 'GPUI screen capture checks failed' }
         python gpui/tests/profile_ui.py --gpui $binary
         if ($LASTEXITCODE) { throw 'Preference and tab restoration checks failed' }
     }

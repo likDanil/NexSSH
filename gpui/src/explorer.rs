@@ -1,4 +1,4 @@
-//! The installed Slint client uses the same Explorer identity and hooks as 1.x.
+//! The GPUI installer uses the same Explorer identity and hooks as NexSSH 1.x.
 #[cfg(windows)]
 #[path = "../../explorer/menu.rs"]
 mod shared;
