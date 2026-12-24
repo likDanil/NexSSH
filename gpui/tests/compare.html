@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NexSSH · Slint и GPUI</title>
+<style>
+*{box-sizing:border-box}
+body{max-width:1220px;margin:36px auto;padding:0 20px;background:#141518;color:#e3e5e9;font:14px "Segoe UI",sans-serif}
+h1{font-size:22px;font-weight:600;margin:0 0 18px}
+nav,footer{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+button{color:#b4bac2;background:#222429;border:1px solid #383b42;padding:7px 14px;border-radius:8px;cursor:pointer;font:inherit}
+button[aria-pressed=true]{background:#d7dce2;color:#15161a}
+figure{margin:18px 0;position:relative;cursor:ew-resize;touch-action:none;user-select:none;outline:1px solid #363940}
+img{display:block;width:100%;pointer-events:none}
+#gpui{position:absolute;inset:0;clip-path:inset(0 0 0 var(--split))}
+i{position:absolute;top:0;bottom:0;left:var(--split);background:#78dab2;width:2px}
+footer{gap:16px}
+input{flex:1;accent-color:#78dab2}
+p{color:#a1a7b2}
+</style>
+<h1>NexSSH · Сравнение интерфейсов</h1>
+<nav></nav>
+<figure style="--split:50%"><img id="slint" alt="Slint"><img id="gpui" alt="GPUI"><i></i></figure>
+<footer><button id="left">Slint</button><input type="range" min="0" max="100" value="50" aria-label="Граница сравнения"><button id="right">GPUI</button></footer>
+<p>Перетащите границу или нажмите название версии для просмотра полного снимка. Тестовый профиль Windows, 1180 × 760.</p>
+<script>
+const frame=document.querySelector("figure"), slider=document.querySelector("input");
+function split(n){slider.value=n;frame.style.setProperty("--split",slider.value+"%")}
+slider.oninput=()=>split(slider.value);
+document.querySelector("#left").onclick=()=>split(100);
+document.querySelector("#right").onclick=()=>split(0);
+function move(e){const r=frame.getBoundingClientRect();split(100*(e.clientX-r.left)/r.width)}
+frame.onpointerdown=e=>{frame.setPointerCapture(e.pointerId);move(e)};
+frame.onpointermove=e=>{if(frame.hasPointerCapture(e.pointerId))move(e)};
+for(const [id,title] of Object.entries({term:"Терминал",home:"Главная",saved:"Серверы",settings:"Настройки",editor:"Новый сервер",quick:"Подключиться",interface:"Интерфейс",terminal:"Настройки терминала",files:"Файлы",keyboard:"Клавиатура",agents:"ИИ-агенты",backup:"Резервная копия",about:"О программе",login:"Вход",connection:"Подключение",ports:"Порты",commands:"Команды",access:"Доступ"})){
+ const b=document.createElement("button");b.textContent=title;document.querySelector("nav").append(b);
+ b.onclick=()=>{for(const t of document.querySelectorAll("nav button"))t.setAttribute("aria-pressed",t===b);
+ for(const version of ["slint","gpui"])document.getElementById(version).src=id+"-"+version+".png"};
+}
+document.querySelector("nav button").click();
+</script></html>

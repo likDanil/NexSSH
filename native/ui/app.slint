@@ -777,7 +777,8 @@ export component AppWindow inherits Window {
                 }
                 for cell in root.cells: Rectangle {
                     x: cell.col * root.cell-width; y: cell.row * root.cell-height;
-                    width: cell.span * root.cell-width; height: root.cell-height; background: cell.background;
+                    width: cell.span * root.cell-width; height: root.cell-height;
+                    background: cell.background == Theme.surface ? transparent : cell.background;
                     if cell.shape != 0: GridShape {
                         width: parent.width; height: parent.height;
                         shape: cell.shape; ink: cell.foreground; scale-factor: root.render-scale;

@@ -150,6 +150,9 @@ impl Caller {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
+    #[serde(skip)]
+    pub expires: std::time::Instant,
+    pub tab: Option<SessionId>,
     pub id: u64,
     pub agent: String,
     pub server_id: String,
@@ -294,6 +297,8 @@ struct Inner {
     reads: HashMap<u64, oneshot::Sender<Result<Screen, String>>>,
     activity: VecDeque<Activity>,
     /// "Don't ask again": caller key and server id.
+    owners: HashMap<u64, String>,
+    stops: HashMap<u64, oneshot::Sender<()>>,
     trusted: HashSet<(String, String)>,
     ssh_tabs: HashMap<SessionId, InteractiveTab>,
     next_id: u64,
@@ -326,7 +331,7 @@ pub struct Agents {
     pub(crate) local: local::Access,
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -393,6 +398,7 @@ impl Agents {
         inner.listening = None;
         inner.error = None;
         // Nobody can answer those any more: requests are denied, tabs no longer awaited.
+        inner.trusted.clear();
         inner.requests.clear();
         inner.opens.clear();
         inner.reads.clear();
@@ -604,8 +610,10 @@ impl Agents {
         preview: Option<String>,
     ) -> Result<bool, String> {
         let tab_scoped = matches!(tool, INTERACTIVE_APPROVAL | local::TOOL);
-        let remember_key = (!tab_scoped).then(|| (caller.key.clone(), target_id.to_string()));
-        let can_remember = !tab_scoped || caller.tab_approval_key().is_some();
+        let once = tool.starts_with("s3_");
+        let remember_key =
+            (!once && !tab_scoped).then(|| (caller.key.clone(), target_id.to_string()));
+        let can_remember = !once && (!tab_scoped || caller.tab_approval_key().is_some());
         let (tx, rx) = oneshot::channel();
         let _withdraw = {
             let mut inner = lock(&self.inner);
@@ -617,6 +625,14 @@ impl Agents {
             }
             let id = inner.next_id();
             let request = Request {
+                expires: std::time::Instant::now() + tools::ANSWER_TIMEOUT,
+                tab: if tool == local::TOOL {
+                    self.local.scope().tab
+                } else {
+                    self.app
+                        .get()
+                        .and_then(|host| host.core.sessions.connected(target_id))
+                },
                 id,
                 agent: caller.name.clone(),
                 server_id: target_id.to_string(),
@@ -869,6 +885,7 @@ impl Agents {
     ) -> u64 {
         let mut inner = lock(&self.inner);
         let id = inner.next_id();
+        inner.owners.insert(id, caller.key.clone());
         inner.activity.push_front(Activity {
             id,
             at: now_ms(),
@@ -884,7 +901,14 @@ impl Agents {
             duration_ms: None,
             error: None,
         });
-        inner.activity.truncate(MAX_ACTIVITY);
+        if inner.activity.len() > MAX_ACTIVITY
+            && let Some(n) = inner.activity.iter().rposition(|a| {
+                !matches!(a.status, ActivityStatus::Running | ActivityStatus::Waiting)
+            })
+            && let Some(old) = inner.activity.remove(n)
+        {
+            inner.owners.remove(&old.id);
+        }
         drop(inner);
         self.changed();
         id
@@ -900,17 +924,60 @@ impl Agents {
             ) {
                 item.duration_ms =
                     Some(now_ms().saturating_sub(item.started_at.unwrap_or(item.at)));
+                inner.stops.remove(&id);
             }
         }
         drop(inner);
         self.changed();
     }
 
+    pub(crate) fn owner(&self, id: u64) -> Option<String> {
+        lock(&self.inner).owners.get(&id).cloned()
+    }
+
+    pub(crate) fn grants(&self, tab: SessionId, server: &str, key: &str) -> (bool, bool) {
+        let inner = lock(&self.inner);
+        (
+            inner.trusted.contains(&(key.into(), server.into())),
+            inner
+                .ssh_tabs
+                .get(&tab)
+                .is_some_and(|s| s.approved_agents.contains(key)),
+        )
+    }
+
+    pub(crate) fn revoke(&self, tab: SessionId, server: &str, key: &str, interactive: bool) {
+        let mut inner = lock(&self.inner);
+        if interactive {
+            if let Some(s) = inner.ssh_tabs.get_mut(&tab) {
+                s.approved_agents.remove(key);
+            }
+        } else {
+            inner.trusted.remove(&(key.into(), server.into()));
+        }
+    }
+
+    fn cancellation(&self, id: u64) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        lock(&self.inner).stops.insert(id, tx);
+        rx
+    }
+    pub fn cancel_command(&self, id: u64) {
+        if let Some(tx) = lock(&self.inner).stops.remove(&id) {
+            let _ = tx.send(());
+        }
+    }
     /// Empties the activity list (requests in progress stay).
     pub fn clear_activity(&self) {
-        lock(&self.inner)
+        let mut inner = lock(&self.inner);
+        inner
             .activity
             .retain(|a| matches!(a.status, ActivityStatus::Waiting | ActivityStatus::Running));
+        let Inner {
+            activity, owners, ..
+        } = &mut *inner;
+        owners.retain(|id, _| activity.iter().any(|a| a.id == *id));
+        drop(inner);
         self.changed();
     }
 }

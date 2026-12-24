@@ -13,6 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::Host;
+#[cfg(nexssh_s3)]
+mod s3_tools {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/s3_tools.rs"));
+}
 use nexssh_core::exec::{
     Captured, ExecOptions, ExecOutput, ExecStream, Exit, SudoCommand, SudoEvent,
 };
@@ -205,6 +209,8 @@ pub(super) fn list() -> Vec<Value> {
             "annotations": { "destructiveHint": true, "openWorldHint": true }
         }));
     }
+    #[cfg(nexssh_s3)]
+    tools.extend(s3_tools::list());
     tools
 }
 
@@ -278,6 +284,8 @@ pub(super) async fn call(app: &Host, caller: &Caller, params: &Value) -> Result<
         .filter(|a| a.is_object())
         .unwrap_or(&none);
     let outcome = match name {
+        #[cfg(nexssh_s3)]
+        _ if s3_tools::known(name) => s3_tools::call(app, caller, name, args).await,
         "list_servers" => list_servers(app),
         "run_command" => run_command(app, caller, args).await,
         local::TOOL if cfg!(windows) => run_local_command(app, caller, args).await,
@@ -294,6 +302,12 @@ pub(super) async fn call(app: &Host, caller: &Caller, params: &Value) -> Result<
             ));
         }
     };
+    #[cfg(nexssh_s3)]
+    if name == "s3_read_image" && !outcome.error {
+        return Ok(
+            json!({"resultType":"complete","content":[{"type":"image","mimeType":"image/png","data":outcome.text}],"isError":false}),
+        );
+    }
     Ok(json!({
         "resultType": "complete",
         "content": [{ "type": "text", "text": outcome.text }],
@@ -599,7 +613,20 @@ where
             a.started_at = Some(now_ms());
         }
     });
-    let finished = work(session, noted.id).await;
+    let finished = if tool == "run_command" {
+        let cancel = agents.cancellation(noted.id);
+        tokio::select! {
+            biased;
+            _ = cancel => {
+                let reason="Stopped by the user in NexSSH. The remote process may still be running.";
+                noted.end(ActivityStatus::Failed,Some(reason.into()),None);
+                return Outcome::error(reason);
+            }
+            result=work(session,noted.id)=>result,
+        }
+    } else {
+        work(session, noted.id).await
+    };
     match finished.failure {
         None => {
             noted.end(ActivityStatus::Done, None, finished.exit_code);
@@ -890,6 +917,7 @@ async fn run_local_command(app: &Host, caller: &Caller, args: &Value) -> Outcome
         id: agents.begin_for(caller, "", "This Windows PC", local::TOOL, command),
         finished: false,
     };
+    let cancel = agents.cancellation(noted.id);
     let work = async {
         let (answer, reply) = tokio::sync::oneshot::channel();
         app.events
@@ -937,6 +965,7 @@ async fn run_local_command(app: &Host, caller: &Caller, args: &Value) -> Outcome
     };
     let result = tokio::select! {
         biased;
+        _=cancel=>Err("Stopped by the user in NexSSH.".into()),
         () = agents.local.revoked(scope.revision) => Err(local::REVOKED.into()),
         result = work => result,
     };
@@ -1461,7 +1490,10 @@ mod tests {
     #[test]
     fn tools_are_described_completely() {
         let tools = list();
-        assert_eq!(tools.len(), if cfg!(windows) { 9 } else { 8 });
+        let expected = if cfg!(windows) { 9 } else { 8 };
+        #[cfg(nexssh_s3)]
+        let expected = expected + s3_tools::list().len();
+        assert_eq!(tools.len(), expected);
         assert_eq!(
             tools.iter().any(|tool| tool["name"] == "run_local_command"),
             cfg!(windows)

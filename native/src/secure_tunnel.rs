@@ -1,4 +1,5 @@
 //! Manages the optional official OpenAI tunnel runtime alongside the local MCP server.
+#[path = "secure_tunnel/install.rs"]
 mod install;
 
 use crate::agents::Agents;

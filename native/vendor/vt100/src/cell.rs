@@ -2,6 +2,24 @@ use alloc::{string::String, sync::Arc};
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 const CONTENT_BYTES: usize = 22;
+// One UTF-8 scalar and most combining sequences fit alongside the flags,
+// attributes and a single optional pointer in a 24-byte cell on 64-bit.
+const INLINE_BYTES: usize = 6;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CellExtra {
+    hyperlink: Option<Arc<String>>,
+    contents: [u8; CONTENT_BYTES],
+}
+
+impl CellExtra {
+    pub(crate) fn link(uri: String) -> Arc<Self> {
+        Arc::new(Self {
+            hyperlink: Some(Arc::new(uri)),
+            ..Self::default()
+        })
+    }
+}
 
 const IS_WIDE: u8 = 0b1000_0000;
 const IS_WIDE_CONTINUATION: u8 = 0b0100_0000;
@@ -10,10 +28,10 @@ const LEN_BITS: u8 = 0b0001_1111;
 /// Represents a single terminal cell.
 #[derive(Clone, Debug, Eq)]
 pub struct Cell {
-    contents: [u8; CONTENT_BYTES],
+    contents: [u8; INLINE_BYTES],
     len: u8,
     attrs: crate::attrs::Attrs,
-    pub(crate) hyperlink: Option<Arc<String>>,
+    pub(crate) extra: Option<Arc<CellExtra>>,
 }
 
 impl PartialEq<Self> for Cell {
@@ -24,9 +42,7 @@ impl PartialEq<Self> for Cell {
         if self.attrs != other.attrs {
             return false;
         }
-        let len = self.len();
-        self.contents[..len] == other.contents[..len]
-            && self.hyperlink == other.hyperlink
+        self.bytes() == other.bytes() && self.hyperlink() == other.hyperlink()
     }
 }
 
@@ -35,15 +51,24 @@ impl Cell {
 
     pub(crate) const fn new() -> Self {
         Self {
-            contents: [0; CONTENT_BYTES],
+            contents: [0; INLINE_BYTES],
             len: 0,
             attrs: crate::attrs::Attrs::new(),
-            hyperlink: None,
+            extra: None,
         }
     }
 
     fn len(&self) -> usize {
         usize::from(self.len & LEN_BITS)
+    }
+
+    fn bytes(&self) -> &[u8] {
+        let len = self.len();
+        if len <= INLINE_BYTES {
+            &self.contents[..len]
+        } else {
+            &self.extra.as_ref().unwrap().contents[..len]
+        }
     }
 
     pub(crate) fn set(&mut self, c: char, a: crate::attrs::Attrs) {
@@ -53,7 +78,7 @@ impl Cell {
         // character to determine the cell width
         self.set_wide(c.width().unwrap_or(1) > 1);
         self.attrs = a;
-        self.hyperlink = None;
+        self.extra = None;
     }
 
     pub(crate) fn append(&mut self, c: char) {
@@ -70,21 +95,26 @@ impl Cell {
         self.append_char(self.len(), c);
     }
 
-    pub(crate) fn set_contents(&mut self, s: &str, a: crate::attrs::Attrs) {
-        let mut chars = s.chars();
-        let Some(c) = chars.next() else {
-            return;
-        };
-        self.set(c, a);
-        for c in chars {
-            self.append(c);
+    pub(crate) fn with_attrs(&self, attrs: crate::attrs::Attrs) -> Self {
+        Self {
+            attrs,
+            ..self.clone()
         }
     }
 
-    // Writes bytes representing c at start
-    // Requires caller to verify start <= CODEPOINTS_IN_CELL * 4
+    // Keep the entire sequence contiguous for contents(). Link metadata can
+    // be shared by many cells, so detach only when writing a long sequence.
     fn append_char(&mut self, start: usize, c: char) {
-        c.encode_utf8(&mut self.contents[start..]);
+        if start + c.len_utf8() <= INLINE_BYTES {
+            c.encode_utf8(&mut self.contents[start..]);
+        } else {
+            let extra = Arc::make_mut(self.extra.get_or_insert_default());
+            if start <= INLINE_BYTES {
+                extra.contents[..start]
+                    .copy_from_slice(&self.contents[..start]);
+            }
+            c.encode_utf8(&mut extra.contents[start..]);
+        }
         self.len += u8::try_from(c.len_utf8()).unwrap();
         // if we're appending characters, we have to account for emoji
         // presentation being requested, which can turn a base character that
@@ -97,13 +127,17 @@ impl Cell {
     pub(crate) fn clear(&mut self, attrs: crate::attrs::Attrs) {
         self.len = 0;
         self.attrs = attrs;
-        self.hyperlink = None;
+        self.extra = None;
     }
 
     /// Returns the hyperlink assigned when this cell was drawn.
     #[must_use]
     pub fn hyperlink(&self) -> Option<&str> {
-        self.hyperlink.as_deref().map(String::as_str)
+        self.extra
+            .as_ref()?
+            .hyperlink
+            .as_deref()
+            .map(String::as_str)
     }
 
     /// Returns the text contents of the cell.
@@ -115,7 +149,7 @@ impl Cell {
     #[allow(clippy::missing_panics_doc)]
     #[must_use]
     pub fn contents(&self) -> &str {
-        core::str::from_utf8(&self.contents[..self.len()]).unwrap()
+        core::str::from_utf8(self.bytes()).unwrap()
     }
 
     /// Returns whether the cell contains any text data.

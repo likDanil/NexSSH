@@ -56,6 +56,14 @@ list_directory for files on a server, and upload and download to move files and 
 between this computer and a server. When the user talks about something in their terminal (an \
 error, a program's output), terminal_read shows what their tab of the server shows.";
 
+fn instructions() -> String {
+    let base = INSTRUCTIONS.to_owned();
+    #[cfg(nexssh_s3)]
+    let base = base
+        + " For S3 storage, start with s3_list_buckets instead. S3 keys are relative to the shared root. Use s3_search to find objects and s3_read_image for previews. Creating, deleting and transferring files require approval each time.";
+    base
+}
+
 /// A JSON-RPC error.
 #[derive(Debug)]
 pub(super) struct RpcError {
@@ -298,7 +306,7 @@ pub(super) fn local(method: &str, params: &Value) -> Option<Result<Value, RpcErr
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": server_info(),
-                "instructions": INSTRUCTIONS,
+                "instructions": instructions(),
             })
         }
         "server/discover" => json!({
@@ -306,7 +314,7 @@ pub(super) fn local(method: &str, params: &Value) -> Option<Result<Value, RpcErr
             "supportedVersions": SUPPORTED,
             "capabilities": { "tools": { "listChanged": false } },
             "_meta": { "io.modelcontextprotocol/serverInfo": server_info() },
-            "instructions": INSTRUCTIONS,
+            "instructions": instructions(),
             "ttlMs": 3_600_000,
             "cacheScope": "public",
         }),

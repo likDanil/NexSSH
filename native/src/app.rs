@@ -1265,7 +1265,7 @@ impl App {
                             .or_else(|| tabs.last().copied())
                     };
                     let screen = selected.map(|tab| {
-                        let mut terminal = tab.terminal.lock().unwrap();
+                        let terminal = tab.terminal.lock().unwrap();
                         let screen = terminal.parser.screen();
                         let (rows, cols) = screen.size();
                         let (row, col) = screen.cursor_position();

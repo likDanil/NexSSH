@@ -1,5 +1,5 @@
 use crate::term::BufWrite as _;
-use alloc::{string::String, string::ToString as _, sync::Arc};
+use alloc::{string::String, sync::Arc};
 use unicode_width::UnicodeWidthChar as _;
 
 const MODE_APPLICATION_KEYPAD: u8 = 0b0000_0001;
@@ -92,7 +92,7 @@ pub struct Screen {
     cursor_style: CursorStyle,
 
     last_char: Option<char>,
-    hyperlink: Option<Arc<String>>,
+    hyperlink: Option<Arc<crate::cell::CellExtra>>,
 }
 
 impl Screen {
@@ -129,7 +129,7 @@ impl Screen {
 
     /// Sets the hyperlink for subsequently drawn cells.
     pub fn set_hyperlink(&mut self, uri: Option<String>) {
-        self.hyperlink = uri.map(Arc::new);
+        self.hyperlink = uri.map(crate::cell::CellExtra::link);
     }
 
     /// Resizes the screen **without calling** the [`on_scroll`] callback.
@@ -962,11 +962,8 @@ impl Screen {
         if new_pos.col == 0 {
             let attrs = self.attrs;
             let old_cell = self.grid().drawing_cell(old_pos).unwrap();
-            let contents = old_cell.contents().to_string();
-            let hyperlink = old_cell.hyperlink.clone();
-            let new_cell = self.grid_mut().drawing_cell_mut(new_pos).unwrap();
-            new_cell.set_contents(&contents, attrs);
-            new_cell.hyperlink = hyperlink;
+            let moved = old_cell.with_attrs(attrs);
+            *self.grid_mut().drawing_cell_mut(new_pos).unwrap() = moved;
             self.grid_mut()
                 .drawing_cell_mut(old_pos)
                 .unwrap()
@@ -1122,7 +1119,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
             let hyperlink = screen.hyperlink.clone();
             let cell = screen.grid_mut().drawing_cell_mut(base_pos).unwrap();
             cell.set(c, attrs);
-            cell.hyperlink = hyperlink;
+            cell.extra = hyperlink;
             screen.last_char = Some(c);
             screen.grid_mut().col_inc(width);
         } else {

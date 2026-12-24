@@ -29,6 +29,20 @@ impl<'a> InteractiveCommand<'a> {
     }
 }
 
+struct ShellGuard(Option<Channel<client::Msg>>);
+impl Drop for ShellGuard {
+    fn drop(&mut self) {
+        if let Some(channel) = self.0.take()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            rt.spawn(async move {
+                let _ = timeout(Duration::from_secs(1), channel.data_bytes(vec![3])).await;
+                let _ = channel.close().await;
+            });
+        }
+    }
+}
+
 pub(crate) async fn run(
     handle: &Handle<ClientHandler>,
     command: InteractiveCommand<'_>,
@@ -39,9 +53,11 @@ pub(crate) async fn run(
         return Err(Error::invalid(i18n::interactive_stdin()));
     }
     let deadline = Instant::now() + options.timeout;
-    let mut channel = timeout_at(deadline, handle.channel_open_session())
+    let channel = timeout_at(deadline, handle.channel_open_session())
         .await
         .map_err(|_| Error::Timeout(options.timeout.as_secs() as u32))??;
+    let mut guard = ShellGuard(Some(channel));
+    let channel = guard.0.as_mut().unwrap();
     let mut output = ExecOutput {
         stdout: Captured::new(options.max_output),
         stderr: Captured::new(0),
@@ -50,10 +66,11 @@ pub(crate) async fn run(
     };
     let result = timeout_at(
         deadline,
-        capture(&mut channel, command, &mut output.stdout, &mut emit),
+        capture(channel, command, &mut output.stdout, &mut emit),
     )
     .await;
     let _ = timeout(Duration::from_secs(1), channel.close()).await;
+    guard.0 = None;
     match result {
         Ok(result) => result?,
         Err(_) => output.timed_out = true,

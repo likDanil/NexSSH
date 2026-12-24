@@ -26,12 +26,15 @@ MARKERS = [0, 7, 15, 31, 47, 63]
 
 
 def payload():
-    text = "\x1b[?25l\x1b[2J\x1b[H" + "|" * 64 + "\r\n"
+    # Keep the calibration grid at fixed row numbers while the font changes.
+    # The primary screen reflows its top rows into history on resize.
+    text = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H" + "|" * 64 + "\r\n"
     text += "".join(("\x1b[37m" if i % 2 else "\x1b[36m") + "|" * 8 for i in range(8)) + "\x1b[0m\r\n"
     text += "\x1b[1m" + "|" * 64 + "\x1b[0m"
     for row, weight in [(4, "0"), (5, "1")]:
         for col in MARKERS:
             text += f"\x1b[{row};{col+1}H\x1b[{weight}m|"
+    text += "\x1b[0m\x1b[6;1H" + "|  " * 21 + "|"
     text += ("\x1b[0m\x1b[7;1HBusyBox v1.37.0 built-in shell (ash)\r\n"
              "~ # neo status\r\n\x1b[1m Checking HydraRoute Neo daemon...             \x1b[32malive.\x1b[0m\r\n"
              "~ # neo\r\n\x1b[1m Usage: /opt/bin/neo (start|stop|restart|check|status)\x1b[0m\r\n"
@@ -75,10 +78,12 @@ def check_grid(ui, raw, font_size):
     width = round(bounds["size"]["width"] * scale)
     height = math.ceil(font_size * 1.25 * scale)
     image = Image.open(BytesIO(raw))
-    positions = [bars(image, x, y+row*height, width, height) for row in range(5)]
-    assert [len(p) for p in positions] == [64, 64, 64, 6, 6], [len(p) for p in positions]
+    positions = [bars(image, x, y+row*height, width, height) for row in range(6)]
+    assert [len(p) for p in positions] == [64, 64, 64, 6, 6, 22], [len(p) for p in positions]
     error = max(abs(positions[row][col] - positions[anchor][i])
                 for row, anchor in [(0,3),(1,3),(2,4)] for i,col in enumerate(MARKERS))
+    # Words separated by short spaces now share a single text layout.
+    error = max(error, max(abs(center - positions[0][i*3]) for i, center in enumerate(positions[5])))
     assert error <= 1, f"Text drifts {error}px from terminal columns"
     return error
 

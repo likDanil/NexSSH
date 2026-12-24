@@ -338,32 +338,16 @@ impl Terminal {
             hit.end.1,
         )
     }
-    pub fn history(&mut self, limit: usize) -> String {
-        let screen = self.parser.screen_mut();
-        let original = screen.scrollback();
+    pub fn history(&self, limit: usize) -> String {
+        let screen = self.parser.screen();
         let (rows, cols) = screen.size();
-        let history = screen.scrollback_len();
-        let total = history + usize::from(rows.get());
-        let mut start = total.saturating_sub(limit);
-        let mut text = String::new();
-        while start < total {
-            let offset = history.saturating_sub(start);
-            screen.set_scrollback(offset);
-            let first = start.saturating_sub(history) as u16;
-            let lines: Vec<_> = screen.rows(0, cols.get()).collect();
-            for row in first..rows.get() {
-                text.push_str(&lines[row as usize]);
-                if !screen.row_wrapped(row) {
-                    text.push('\n');
-                }
-                start += 1;
-                if start >= total {
-                    break;
-                }
-            }
-        }
-        screen.set_scrollback(original);
-        text.trim_end_matches('\n').into()
+        let total = screen.scrollback_len() + usize::from(rows.get());
+        // Moving the viewport would permanently pad every visited history row
+        // to the full terminal width, even for a read from a background tab.
+        let mut text = screen
+            .buffer_contents_between((total.saturating_sub(limit), 0), (total - 1, cols.get()));
+        text.truncate(text.trim_end_matches('\n').len());
+        text
     }
     pub fn find(
         &mut self,
@@ -522,21 +506,28 @@ impl Terminal {
                     continue;
                 }
                 let span = if cell.is_wide() { 2 } else { 1 };
-                // Merge only ASCII: each Unicode grapheme keeps its exact cell position.
+                // Keep short gaps inside an ASCII run so Skia doesn't need a
+                // separate text layout per word. Never extend a link, painted
+                // background or underline across an implicit blank.
                 if text.is_ascii()
                     && let Some(last) = cells.last_mut()
                     && last.row == i32::from(row)
-                    && last.col + last.span == i32::from(col)
-                    && last.text.is_ascii()
+                    && last.ascii
                     && last.foreground == fg
                     && last.background == bg
                     && last.bold == cell.bold()
                     && last.underline == underline
                     && last.link.as_str() == link
                 {
-                    last.text.push_str(text);
-                    last.span += span;
-                    continue;
+                    let gap = i32::from(col) - last.col - last.span;
+                    if gap == 0 || ((1..=4).contains(&gap) && !underline && bg == background) {
+                        if gap > 0 {
+                            last.text.push_str(&"    "[..gap as usize]);
+                        }
+                        last.text.push_str(text);
+                        last.span += gap + span;
+                        continue;
+                    }
                 }
                 // Intern single non-ASCII scalars only. Multi-codepoint clusters
                 // keep their original shaping and never enter the cache.
@@ -705,6 +696,87 @@ pub fn encode_key(text: &str, control: bool, alt: bool, shift: bool, application
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_words_share_layouts_without_extending_links_or_backgrounds() {
+        let mut term = Terminal::new(4, 60);
+        term.process(b"one two    three     far\r\n\x1b[44mA\x1b[0m \x1b[44mB\x1b[0m\r\n");
+        term.process(b"\x1b]8;;https://example.test/\x07x\x1b]8;;\x07 ");
+        term.process(b"\x1b]8;;https://example.test/\x07y\x1b]8;;\x07\r\n");
+        term.process("left 界 right".as_bytes());
+        let cells = term.frame();
+        let runs = cells
+            .iter()
+            .map(|c| (c.row, c.col, c.span, c.text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            runs,
+            [
+                (0, 0, 16, "one two    three"),
+                (0, 21, 3, "far"),
+                (1, 0, 1, "A"),
+                (1, 2, 1, "B"),
+                (2, 0, 1, "x"),
+                (2, 2, 1, "y"),
+                (3, 0, 4, "left"),
+                (3, 5, 2, "界"),
+                (3, 8, 5, "right"),
+            ]
+        );
+        assert_eq!(cells[4].link, "https://example.test/");
+        assert_eq!(cells[4].link, cells[5].link);
+    }
+
+    #[test]
+    fn long_combining_sequences_preserve_shared_links_and_screen_snapshots() {
+        assert!(std::mem::size_of::<vt100::Cell>() <= 24);
+        let mut term = Terminal::new(2, 16);
+        let cluster = "я\u{301}\u{302}\u{303}";
+        term.process(b"\x1b]8;;https://example.test/\x07A");
+        term.process(cluster.as_bytes());
+        let snapshot = term.parser.screen().clone();
+        term.process("\u{304}B\x1b]8;;\x07\r\nnext\r\nlast".as_bytes());
+        term.scroll(1);
+        let screen = term.parser.screen();
+        assert_eq!(snapshot.cell(0, 1).unwrap().contents(), cluster);
+        assert_eq!(
+            screen.cell(0, 1).unwrap().contents(),
+            format!("{cluster}\u{304}")
+        );
+        assert_eq!(screen.cell(0, 0).unwrap().contents(), "A");
+        assert_eq!(screen.cell(0, 2).unwrap().contents(), "B");
+        for col in 0..3 {
+            assert_eq!(
+                screen.cell(0, col).unwrap().hyperlink(),
+                Some("https://example.test/")
+            );
+        }
+        term.resize(3, 20);
+        assert_eq!(
+            term.parser.screen().cell(0, 1).unwrap().contents(),
+            format!("{cluster}\u{304}")
+        );
+        term.process(b"\x1b[1;2HZ");
+        let overwritten = term.parser.screen().cell(0, 1).unwrap();
+        assert_eq!(overwritten.contents(), "Z");
+        assert_eq!(overwritten.hyperlink(), None);
+    }
+
+    #[test]
+    fn history_reads_physical_row_limits_without_moving_the_viewport() {
+        let mut term = Terminal::new(2, 6);
+        term.process(b"first\r\nabcdefgh\r\n\r\nlast\r\n");
+        term.scroll(3);
+        let offset = term.parser.screen().scrollback();
+        let visible = term.parser.screen().contents();
+        assert_eq!(term.history(0), "");
+        assert_eq!(term.history(2), "last");
+        assert_eq!(term.history(4), "gh\n\nlast");
+        assert_eq!(term.history(5), "abcdefgh\n\nlast");
+        assert_eq!(term.history(100), "first\nabcdefgh\n\nlast");
+        assert_eq!(term.parser.screen().scrollback(), offset);
+        assert_eq!(term.parser.screen().contents(), visible);
+    }
 
     #[test]
     fn grid_shapes_preserve_unicode_text_and_cell_offsets() {

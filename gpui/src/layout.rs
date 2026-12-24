@@ -1,0 +1,676 @@
+use super::*;
+use dialogs::Kind;
+use gpui::prelude::*;
+
+pub const THEMES: [&str; 4] = ["light", "graphite", "black", "navy"];
+pub fn row() -> Div {
+    div().flex().flex_row().items_center()
+}
+
+pub fn icon(name: &str) -> Svg {
+    svg()
+        .text_color(rgb(0x858c96))
+        .path(format!("nex/{name}.svg"))
+        .size(px(16.))
+        .flex_shrink_0()
+}
+impl Client {
+    pub fn c(&self, key: &str) -> Rgba {
+        static COLORS: std::sync::LazyLock<Vec<std::collections::HashMap<&str, u32>>> =
+            std::sync::LazyLock::new(|| {
+                THEMES
+                    .iter()
+                    .map(|name| {
+                        include_str!("../../ui/src/app.css")
+                            .split_once(&format!(":root[data-theme='{name}'] {{"))
+                            .unwrap()
+                            .1
+                            .split_once('}')
+                            .unwrap()
+                            .0
+                            .lines()
+                            .filter_map(|line| {
+                                let (key, value) =
+                                    line.trim().strip_prefix("--")?.split_once(": #")?;
+                                let v = value.trim_end_matches(';');
+                                let hex = if v.len() == 3 {
+                                    v.chars().flat_map(|ch| [ch, ch]).collect()
+                                } else {
+                                    v.to_owned()
+                                };
+                                Some((key, u32::from_str_radix(&hex, 16).ok()?))
+                            })
+                            .collect()
+                    })
+                    .collect()
+            });
+        rgb(*COLORS[self.theme].get(key).unwrap_or(&0x868a92))
+    }
+    pub fn btn(
+        &self,
+        id: impl Into<SharedString>,
+        symbol: &str,
+        label: &str,
+        cx: &mut Context<Self>,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let id: SharedString = id.into();
+        let primary = matches!(id.as_str(), "submit" | "welcome-add");
+        let hover = if primary {
+            self.c("primary")
+        } else {
+            match symbol {
+                "winClose" => rgb(0xc42b1c),
+                _ => self.c("hover"),
+            }
+        };
+        row()
+            .id(id)
+            .h(px(30.))
+            .flex_shrink_0()
+            .gap(px(9.))
+            .px(px(10.))
+            .when(label.is_empty(), |r| r.px_0().justify_center().w(px(28.)))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .when(!symbol.is_empty(), |b| {
+                b.child(
+                    icon(symbol)
+                        .size(px(if symbol.starts_with("win") { 16. } else { 15. }))
+                        .text_color(self.c(if primary { "primary-text" } else { "text-2" })),
+                )
+            })
+            .when(!label.is_empty(), |b| {
+                b.child(div().min_w_0().truncate().child(label.to_owned()))
+            })
+            .on_click(cx.listener(move |v, _: &ClickEvent, w, cx| {
+                cx.stop_propagation();
+                act(v, w, cx);
+                cx.notify()
+            }))
+    }
+    fn title(&self, cx: &mut Context<Self>) -> Div {
+        let arrow = std::rc::Rc::new(std::cell::Cell::new(Point::<Pixels>::default()));
+        let anchor = arrow.clone();
+        let mut tabs = row()
+            .id("tabs")
+            .track_scroll(&self.tabs_scroll)
+            .overflow_x_scroll()
+            .min_w_0()
+            .gap(px(2.));
+        for tab in &self.tabs {
+            let id = tab.id;
+            let active = self.active == Some(id);
+            let color = self.c(match tab.status {
+                SessionStatus::Connected => "green",
+                SessionStatus::Connecting => "amber",
+                _ => "text-3",
+            });
+            let hover = self.c("hover");
+            tabs = tabs.child(
+                row()
+                    .id(SharedString::from(format!("tab{id}")))
+                    .relative()
+                    .h(px(30.))
+                    .min_w(px(96.))
+                    .max_w(px(200.))
+                    .flex_shrink_0()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(transparent_black())
+                    .when(!active, |t| t.hover(move |s| s.bg(hover)))
+                    .when(active, |r| {
+                        r.bg(self.c("surface"))
+                            .border_color(self.c(if self.theme == 0 {
+                                "control-border"
+                            } else {
+                                "border-soft"
+                            }))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom(px(-1.))
+                                    .left(relative(0.5))
+                                    .ml(px(-21.))
+                                    .w(px(42.))
+                                    .h(px(2.))
+                                    .rounded_full()
+                                    .bg(self.c("primary")),
+                            )
+                    })
+                    .when(tab.remote, |t| {
+                        t.child(
+                            div()
+                                .ml(px(10.))
+                                .mr(px(7.))
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(color),
+                        )
+                    })
+                    .when(!tab.remote, |t| {
+                        t.child(
+                            icon(if tab.bucket.is_some() {
+                                "globe"
+                            } else {
+                                "terminal"
+                            })
+                            .ml(px(6.))
+                            .mr(px(5.))
+                            .size(px(14.))
+                            .text_color(color),
+                        )
+                    })
+                    .child(
+                        div()
+                            .truncate()
+                            .min_w_0()
+                            .flex_grow()
+                            .text_color(self.c(if active { "text" } else { "text-2" }))
+                            .font_weight(FontWeight::NORMAL)
+                            .child(tab.title.clone()),
+                    )
+                    .when_some(self.tab_badge(id, cx), |r, b| r.child(b))
+                    .child(
+                        self.btn(format!("close{id}"), "x", "", cx, move |v, w, cx| {
+                            v.close(id, w, cx)
+                        })
+                        .w(px(18.))
+                        .h(px(18.))
+                        .ml(px(7.))
+                        .mr(px(5.)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            v.dialog(Kind::TabOptions(id), w, cx);
+                            v.modal.as_mut().unwrap().anchor = Some(e.position);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |v, _, w, cx| v.close(id, w, cx)),
+                    )
+                    .on_click(
+                        cx.listener(move |v, _: &ClickEvent, w, cx| v.select(Some(id), w, cx)),
+                    ),
+            );
+        }
+        row()
+            .h(px(40.))
+            .pl(px(4.))
+            .flex_shrink_0()
+            .when(!self.sidebar, |r| {
+                r.child(self.toggle(cx)).child(self.bell(cx))
+            })
+            .child(tabs)
+            .child(self.btn("new", "plus", "", cx, |v, w, cx| {
+                v.dialog(Kind::Quick, w, cx)
+            }))
+            .child(
+                self.btn("new-menu", "chevronDown", "", cx, move |v, w, cx| {
+                    v.dialog(Kind::NewTab, w, cx);
+                    if let Some(m) = &mut v.modal {
+                        m.anchor = Some(anchor.get())
+                    }
+                })
+                .relative()
+                .child(
+                    canvas(
+                        move |bounds, _, _| arrow.set(bounds.origin),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .w(px(20.))
+                .h(px(28.)),
+            )
+            .child(self.window_drag())
+            .when(self.current().is_some_and(|t| t.bucket.is_none()), |r| {
+                r.child(
+                    self.btn("session-menu", "more", "", cx, |v, w, cx| {
+                        v.dialog(Kind::Session, w, cx)
+                    })
+                    .mr(px(10.)),
+                )
+            })
+            .child(self.window_buttons(cx))
+    }
+    pub(crate) fn window_drag(&self) -> Div {
+        div()
+            .flex_1()
+            .min_w(px(18.))
+            .h_full()
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |e, w, _| {
+                if e.click_count == 2 {
+                    Self::toggle_maximize(w)
+                } else {
+                    w.start_window_move()
+                }
+            })
+    }
+    fn toggle_maximize(w: &Window) {
+        // GPUI 0.2.2 on Windows only implements the maximize half of zoom_window.
+        #[cfg(windows)]
+        if w.is_maximized() {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            use windows::Win32::{
+                Foundation::HWND,
+                UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync},
+            };
+            if let Ok(handle) = HasWindowHandle::window_handle(w)
+                && let RawWindowHandle::Win32(win) = handle.as_raw()
+            {
+                // SAFETY: this is the live native handle borrowed from the current GPUI window.
+                unsafe {
+                    let _ = ShowWindowAsync(HWND(win.hwnd.get() as *mut _), SW_RESTORE);
+                }
+                return;
+            }
+        }
+        w.zoom_window();
+    }
+    pub(crate) fn window_buttons(&self, cx: &mut Context<Self>) -> Div {
+        let zoom = if self.maximized {
+            "winRestore"
+        } else {
+            "winMax"
+        };
+        let mut buttons = row().flex_shrink_0();
+        for button in [
+            self.btn("window-min", "winMin", "", cx, |_, w, _| {
+                w.minimize_window()
+            }),
+            self.btn("window-max", zoom, "", cx, |_, w, _| {
+                Self::toggle_maximize(w)
+            }),
+            self.btn("window-quit", "winClose", "", cx, |v, w, cx| {
+                if v.request_close(w, cx) {
+                    w.remove_window()
+                }
+            }),
+        ] {
+            buttons = buttons.child(button.w(px(46.)).h(px(40.)).rounded_none().justify_center());
+        }
+        buttons
+    }
+    pub(crate) fn command_text(&self) -> Option<String> {
+        if !self.options.boolean("agentsEnabled") || !self.options.boolean("showAgentCommands") {
+            return None;
+        }
+        let text = self.integration.commands_with_waiting(
+            self.current()?.id,
+            self.options.text("language"),
+            |id| self.hub.waiting(id),
+        );
+        (!text.is_empty()).then_some(text)
+    }
+    fn commands_space(&self) -> f32 {
+        (self.viewport_height - 46. - if self.show_status { 32. } else { 0. }).max(160.)
+    }
+    fn commands_height(&self) -> f32 {
+        if self.commands_collapsed {
+            36.
+        } else {
+            let avail = self.commands_space();
+            (avail * self.commands_fraction).clamp(128., (avail - 120.).max(128.))
+        }
+    }
+    fn command_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.integration.hidden {
+            return None;
+        }
+        let text = self.command_text()?;
+        let hover = self.c("text-2");
+        Some(
+            div()
+                .mx(px(6.))
+                .h(px(self.commands_height()))
+                .bg(self.c("surface"))
+                .rounded(px(7.))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .h(px(7.))
+                        .w_full()
+                        .flex_shrink_0()
+                        .cursor_row_resize()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w(px(42.))
+                                .h(px(3.))
+                                .rounded_full()
+                                .bg(self.c("control-border")),
+                        )
+                        .hover(move |s| s.bg(hover))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                                if e.click_count == 2 {
+                                    v.commands_collapsed = false;
+                                    v.commands_fraction = 1. / 3.;
+                                    cx.notify();
+                                } else {
+                                    v.resize_commands =
+                                        Some((e.position.y.into(), v.commands_height()));
+                                }
+                            }),
+                        ),
+                )
+                .child(self.command_header(cx).h(px(29.)).flex_shrink_0())
+                .when(!self.commands_collapsed, |r| {
+                    r.child(
+                        div()
+                            .id("commands-text")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px_3()
+                            .pb_2()
+                            .font_family("Consolas")
+                            .child(text),
+                    )
+                }),
+        )
+    }
+    fn metric_target(&self, item: Div, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        item.id(("status-meter", index))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .on_hover(cx.listener(move |v, hover: &bool, _, cx| {
+                if *hover {
+                    v.metric_hover = Some(index)
+                } else if v.metric_hover == Some(index) {
+                    v.metric_hover = None
+                }
+                cx.notify()
+            }))
+    }
+    fn status(&self, expanded: bool, cx: &mut Context<Self>) -> Div {
+        let Some(t) = self.current() else {
+            return div();
+        };
+        let color = self.c(match t.status {
+            SessionStatus::Connected => "green",
+            SessionStatus::Connecting => "amber",
+            _ => "text-3",
+        });
+        let host = t
+            .server
+            .as_ref()
+            .map(|s| s.destination())
+            .unwrap_or_else(|| t.title.clone());
+        let mut bar = row()
+            .h(px(26.))
+            .pl(px(12.))
+            .pr(px(14.))
+            .flex_shrink_0()
+            .gap(px(16.))
+            .text_size(px(11.5))
+            .text_color(self.c("text-2"))
+            .child(
+                row()
+                    .id("status")
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .child(div().size(px(6.)).rounded_full().bg(color))
+                    .child(div().truncate().child(host))
+                    .when(!self.notice.is_empty(), |r| {
+                        r.child(div().truncate().child(self.notice.clone()))
+                    })
+                    .on_click(cx.listener(|v, _, w, cx| v.dialog(Kind::Log, w, cx))),
+            );
+        let Some(data) = self.metrics.get(t.id, self.english) else {
+            return bar;
+        };
+        let mut tip = None;
+        if (expanded || data.rows.is_empty()) && !data.uptime.is_empty() {
+            bar = bar.child(
+                self.metric_target(
+                    div()
+                        .text_color(self.c("text-3"))
+                        .child(data.uptime.clone()),
+                    0,
+                    cx,
+                ),
+            );
+            if self.metric_hover == Some(0) {
+                tip = Some(&data.uptime_tip)
+            }
+        }
+        for (index, m) in data.rows.iter().enumerate() {
+            let color = self.c(match m.level {
+                2 => "red",
+                1 => "amber",
+                _ => "text-2",
+            });
+            let mut meter = row()
+                .gap(px(6.))
+                .child(div().text_color(self.c("text-3")).child(m.label.clone()));
+            if expanded {
+                let runs = m.graph.clone();
+                meter = meter.child(
+                    div()
+                        .w(px(60.))
+                        .h(px(16.))
+                        .bg(Hsla::from(self.c("active")).opacity(0.7))
+                        .rounded(px(3.))
+                        .overflow_hidden()
+                        .child(
+                            canvas(
+                                |_, _, _| {},
+                                move |bounds, _, w, _| {
+                                    let pos = |x: f64, y: f64| {
+                                        bounds.origin + point(px(x as f32), px(y as f32))
+                                    };
+                                    for run in runs {
+                                        let mut area = PathBuilder::fill();
+                                        let mut line = PathBuilder::stroke(px(1.25));
+                                        area.move_to(pos(run[0].0, 16.));
+                                        for (i, (x, y)) in run.iter().copied().enumerate() {
+                                            area.line_to(pos(x, y));
+                                            if i == 0 {
+                                                line.move_to(pos(x, y))
+                                            } else {
+                                                line.line_to(pos(x, y))
+                                            }
+                                        }
+                                        area.line_to(pos(run[run.len() - 1].0, 16.));
+                                        area.close();
+                                        if let Ok(path) = area.build() {
+                                            w.paint_path(path, Hsla::from(color).opacity(0.18))
+                                        }
+                                        if let Ok(path) = line.build() {
+                                            w.paint_path(path, color)
+                                        }
+                                    }
+                                },
+                            )
+                            .size_full(),
+                        ),
+                );
+            }
+            meter = meter.child(
+                div()
+                    .min_w(px(32.))
+                    .when(m.level == 2, |d| d.text_color(color))
+                    .child(m.value.clone()),
+            );
+            bar = bar.child(self.metric_target(meter, index + 1, cx));
+            if self.metric_hover == Some(index + 1) {
+                tip = Some(&m.detail)
+            }
+        }
+        if let Some(text) = tip.filter(|s| !s.is_empty())
+            && self.modal.is_none()
+        {
+            bar = bar.relative().child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .bottom(px(31.))
+                    .w(px(380.))
+                    .max_w_full()
+                    .bg(self.c("elevated"))
+                    .border_1()
+                    .border_color(self.c("border"))
+                    .rounded(px(7.))
+                    .p(px(8.))
+                    .text_color(self.c("text"))
+                    .line_height(px(15.))
+                    .child(text.clone()),
+            );
+        }
+        bar
+    }
+}
+impl Render for Client {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(windows)]
+        self.drag.zones.borrow_mut().clear();
+        self.viewport_width = w.viewport_size().width.into();
+        self.maximized = w.is_maximized();
+        self.viewport_height = w.viewport_size().height.into();
+        let width = f32::from(w.viewport_size().width)
+            - if self.sidebar { self.sidebar_width } else { 0. }
+            - 12.;
+        let mut pane = row()
+            .mx(px(6.))
+            .h_full()
+            .min_w_0()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(self.c("surface"))
+            .border_1()
+            .border_color(self.c("border"))
+            .rounded(px(10.));
+        if let Some(tab) = self.current() {
+            if let Some(b) = &tab.bucket {
+                pane = pane.child(self.bucket_view(b, cx))
+            } else if tab.pending_target.is_some() {
+                let lang = if self.english { "en" } else { "ru" };
+                pane = pane.child(
+                    div()
+                        .p_4()
+                        .text_color(self.c("text-2"))
+                        .child(i18n::tr("restore.pressEnter", lang)),
+                )
+            } else {
+                pane = pane.child(self.pane(tab, cx));
+            }
+        } else {
+            pane = pane.child(self.home(width < 740., cx))
+        }
+        let body = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .flex_1()
+            .h_full()
+            .child(self.title(cx))
+            .child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .pb(px(6.))
+                    .child(pane)
+                    .when_some(self.files.as_ref(), |r, f| {
+                        r.child(self.drawer(f, width, cx))
+                    }),
+            )
+            .when_some(self.command_panel(cx), |r, p| r.child(p))
+            .when(
+                self.current().is_some_and(|t| t.bucket.is_none()) && self.show_status,
+                |r| r.child(self.status(width > 760., cx).mx(px(6.))),
+            );
+        let mut root = row()
+            .relative()
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::key))
+            .size_full()
+            .bg(self.c("frame"))
+            .text_color(self.c("text"))
+            .text_size(px(13.))
+            .font_family("Segoe UI Variable")
+            .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, _w, cx| {
+                #[cfg(windows)]
+                v.drag_file(e, _w, cx);
+                if v.add_hover {
+                    let x = f32::from(e.position.x);
+                    let bottom = v.viewport_height - f32::from(e.position.y);
+                    if !v.sidebar
+                        || v.modal.is_some()
+                        || x < 10.
+                        || x > v.sidebar_width - 42.
+                        || !(8.0..=86.).contains(&bottom)
+                    {
+                        v.add_hover = false;
+                        cx.notify()
+                    }
+                }
+                if let Some((y, height)) = v.resize_commands
+                    && e.dragging()
+                {
+                    let available = v.commands_space();
+                    let next = height + y - f32::from(e.position.y);
+                    v.commands_collapsed = false;
+                    v.commands_fraction =
+                        next.clamp(128., (available - 120.).max(128.)) / available;
+                    cx.notify()
+                }
+                if let Some((x, width)) = v.resize_files
+                    && e.dragging()
+                {
+                    v.files_width = (width + x - f32::from(e.position.x)).clamp(300., 640.);
+                    cx.notify()
+                }
+                if let Some((x, width)) = v.resize_from
+                    && e.dragging()
+                {
+                    v.sidebar_width = (width + f32::from(e.position.x) - x).clamp(190., 380.);
+                    cx.notify()
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|v, _, _, _| {
+                    #[cfg(windows)]
+                    {
+                        v.drag.origin = None;
+                    }
+                    v.resize_commands = None;
+                    if v.resize_from.take().is_some() || v.resize_files.take().is_some() {
+                        v.save()
+                    }
+                }),
+            );
+        if !matches!(self.modal.as_ref().map(|m| &m.kind), Some(Kind::Settings)) {
+            if self.sidebar {
+                root = root.child(self.side(cx))
+            }
+            root = root.child(body);
+        }
+        if let Some(m) = &self.modal {
+            root = root.child(self.overlay(m, cx));
+            if let Some(popup) = &m.pick {
+                root = root.child(self.popup(popup, w, cx))
+            }
+        }
+        root
+    }
+}

@@ -17,6 +17,7 @@ fn block<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
 mod explorer_package;
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(nexssh_s3)");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo::rerun-if-changed=../desktop/icons/icon.ico");
         tauri_winres::WindowsResource::new()
