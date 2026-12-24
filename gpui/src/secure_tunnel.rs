@@ -344,85 +344,6 @@ pub fn saved_key(core: &Core, id: &str) -> Result<Option<Zeroizing<String>>> {
         .map(|(_, key)| Zeroizing::new(key.to_owned())))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nexssh_core::secrets::Secrets;
-
-    #[test]
-    fn validates_legacy_and_namespaced_tunnel_ids() {
-        let suffix = "a".repeat(32);
-        assert!(valid_id(&format!("tunnel_{suffix}")));
-        assert!(valid_id(&format!("tunnel_a1b2_{suffix}")));
-        assert!(!valid_id(&format!("tunnel_a1b_{suffix}")));
-        assert!(!valid_id(&format!("tunnel_{suffix}/")));
-        assert!(!valid_id(&format!("tunnel_{}", suffix.to_uppercase())));
-    }
-
-    #[test]
-    fn readiness_requires_a_successful_openai_poll() {
-        let snapshot = |status, details| {
-            serde_json::from_value::<Health>(serde_json::json!({
-                "ready": true,
-                "components": {"control-plane": {"status": status, "details": details}}
-            }))
-            .unwrap()
-        };
-        assert_eq!(
-            snapshot("unknown", serde_json::json!({}))
-                .phase(Duration::from_secs(32))
-                .unwrap(),
-            "tunnel.firstPoll"
-        );
-        assert!(
-            snapshot("degraded", serde_json::json!({"http_status": 403}))
-                .phase(Duration::ZERO)
-                .is_err()
-        );
-        assert_eq!(
-            snapshot(
-                "ok",
-                serde_json::json!({"last_success": "2026-12-07T04:00:00Z"})
-            )
-            .phase(Duration::ZERO)
-            .unwrap(),
-            "tunnel.ready"
-        );
-        assert_eq!(
-            snapshot("degraded", serde_json::json!({}))
-                .phase(Duration::from_secs(32))
-                .unwrap(),
-            "tunnel.waiting"
-        );
-    }
-
-    #[test]
-    fn unlink_preserves_external_executable_and_saved_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let core = Arc::new(Core::with_secrets(dir.path(), Secrets::in_memory()).unwrap());
-        let mut worker = Worker::new(core.clone(), Arc::new(Agents::default()));
-        let external = dir.path().join("client-fixture.exe");
-        fs::write(&external, b"user-owned").unwrap();
-        worker.set_external(Some(external.clone())).unwrap();
-        core.secrets
-            .set(&worker.account, "tunnel_123\nfixture-key")
-            .unwrap();
-
-        worker.action(Action::Remove).unwrap();
-        assert!(worker.external.is_none());
-        assert_eq!(fs::read(external).unwrap(), b"user-owned");
-        assert!(core.secrets.has(&worker.account));
-        assert_eq!(
-            saved_key(&core, "tunnel_123").unwrap().unwrap().as_str(),
-            "fixture-key"
-        );
-        assert!(saved_key(&core, "tunnel_other").unwrap().is_none());
-
-        worker.action(Action::Forget).unwrap();
-        assert!(saved_key(&core, "tunnel_123").unwrap().is_none());
-    }
-}
-
 fn valid_id(id: &str) -> bool {
     let Some(rest) = id.strip_prefix("tunnel_") else {
         return false;
@@ -656,4 +577,83 @@ fn command(path: &Path) -> Command {
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nexssh_core::secrets::Secrets;
+
+    #[test]
+    fn validates_legacy_and_namespaced_tunnel_ids() {
+        let suffix = "a".repeat(32);
+        assert!(valid_id(&format!("tunnel_{suffix}")));
+        assert!(valid_id(&format!("tunnel_a1b2_{suffix}")));
+        assert!(!valid_id(&format!("tunnel_a1b_{suffix}")));
+        assert!(!valid_id(&format!("tunnel_{suffix}/")));
+        assert!(!valid_id(&format!("tunnel_{}", suffix.to_uppercase())));
+    }
+
+    #[test]
+    fn readiness_requires_a_successful_openai_poll() {
+        let snapshot = |status, details| {
+            serde_json::from_value::<Health>(serde_json::json!({
+                "ready": true,
+                "components": {"control-plane": {"status": status, "details": details}}
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            snapshot("unknown", serde_json::json!({}))
+                .phase(Duration::from_secs(32))
+                .unwrap(),
+            "tunnel.firstPoll"
+        );
+        assert!(
+            snapshot("degraded", serde_json::json!({"http_status": 403}))
+                .phase(Duration::ZERO)
+                .is_err()
+        );
+        assert_eq!(
+            snapshot(
+                "ok",
+                serde_json::json!({"last_success": "2026-12-07T04:00:00Z"})
+            )
+            .phase(Duration::ZERO)
+            .unwrap(),
+            "tunnel.ready"
+        );
+        assert_eq!(
+            snapshot("degraded", serde_json::json!({}))
+                .phase(Duration::from_secs(32))
+                .unwrap(),
+            "tunnel.waiting"
+        );
+    }
+
+    #[test]
+    fn unlink_preserves_external_executable_and_saved_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(Core::with_secrets(dir.path(), Secrets::in_memory()).unwrap());
+        let mut worker = Worker::new(core.clone(), Arc::new(Agents::default()));
+        let external = dir.path().join("client-fixture.exe");
+        fs::write(&external, b"user-owned").unwrap();
+        worker.set_external(Some(external.clone())).unwrap();
+        core.secrets
+            .set(&worker.account, "tunnel_123\nfixture-key")
+            .unwrap();
+
+        worker.action(Action::Remove).unwrap();
+        assert!(worker.external.is_none());
+        assert_eq!(fs::read(external).unwrap(), b"user-owned");
+        assert!(core.secrets.has(&worker.account));
+        assert_eq!(
+            saved_key(&core, "tunnel_123").unwrap().unwrap().as_str(),
+            "fixture-key"
+        );
+        assert!(saved_key(&core, "tunnel_other").unwrap().is_none());
+
+        worker.action(Action::Forget).unwrap();
+        assert!(saved_key(&core, "tunnel_123").unwrap().is_none());
+    }
 }
