@@ -15,9 +15,11 @@
 
 ## Why
 
-An experimental native **2.0.0 Slint client** is being developed on `codex/2.0.0-slint`.
-Run it with `cargo run -p nexssh-slint` (Rust 1.95+).
-See [native/README.md](native/README.md) for the migration status and remaining work.
+The [NexSSH 2.0.0-alpha.9 preview](https://github.com/likDanil/NexSSH/releases/tag/v2.0.0-alpha.9)
+uses GPUI on Windows x64 and adds S3 storage, redesigned settings and an activity center.
+See the [build instructions](gpui/README.md) and [release notes](docs/releases/2.0.0-alpha.9.md).
+
+The following description covers the stable 1.x client.
 
 * **Light.** A Rust core and the system webview (Tauri 2) instead of a bundled browser:
   a small installer, low memory use and practically no CPU while idle.

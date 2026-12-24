@@ -10,7 +10,10 @@ fn block<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
         .expect(end)
         .0
 }
+#[path = "../explorer/build_support.rs"]
+mod explorer_package;
 fn main() {
+    explorer_package::embed(env!("CARGO_PKG_VERSION"));
     println!("cargo:rustc-check-cfg=cfg(nexssh_s3)");
     println!("cargo:rustc-cfg=nexssh_s3");
     println!("cargo::rerun-if-changed=../desktop/tauri.conf.json");

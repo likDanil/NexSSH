@@ -1,4 +1,4 @@
-name: Release Slint 2.x
+name: Release GPUI 2.x
 
 on:
   push:
@@ -8,7 +8,10 @@ on:
       - .github/workflows/native-release.yml
       - scripts/native-release.ps1
       - scripts/native_release.py
+      - gpui/**
       - native/**
+      - dragout/**
+      - explorer/**
       - core/**
       - Cargo.toml
       - Cargo.lock
@@ -75,15 +78,18 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: native-release
+          shared-key: gpui-release
+          workspaces: |
+            . -> target
+            gpui -> target
           cache-on-failure: true
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: cargo test --locked -p nexssh-slint
-      - run: cargo clippy --locked -p nexssh-slint --all-targets -- -D warnings
+      - run: cargo test --locked --release --manifest-path gpui/Cargo.toml
+      - run: cargo clippy --locked --release --manifest-path gpui/Cargo.toml --all-targets --no-deps -- -D warnings
       - name: Build native installer
         shell: pwsh
         env:
@@ -102,7 +108,7 @@ jobs:
             python scripts/native_release.py manifest --repository $env:GITHUB_REPOSITORY
             if ($LASTEXITCODE) { throw 'Update manifest failed' }
             $installer = (Get-ChildItem target/native-dist/*-setup.exe).FullName
-            python -c "import subprocess,sys; subprocess.run(sys.argv[1:], check=True)" ./target/release/nexssh-slint.exe --verify-update "target/native-dist/$env:CHANNEL_MANIFEST" $installer
+            python -c "import subprocess,sys; subprocess.run(sys.argv[1:], check=True)" ./gpui/target/release/nexssh-gpui.exe --verify-update "target/native-dist/$env:CHANNEL_MANIFEST" $installer
             if ($LASTEXITCODE) { throw 'Installer signature verification failed' }
           }
       - uses: actions/upload-artifact@v4
@@ -114,7 +120,7 @@ jobs:
       - name: Install, update and uninstall on disposable runner
         shell: powershell
         run: ./scripts/installer-test.ps1 -Installer (Get-ChildItem target/native-dist/*-setup.exe).FullName
-      - name: Upgrade 1.x to Slint and preserve user data
+      - name: Upgrade 1.x to GPUI and preserve user data
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
@@ -125,6 +131,7 @@ jobs:
     if: ${{ needs.plan.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: NexSSH-${{ needs.plan.outputs.version }}-windows-x64
@@ -151,7 +158,10 @@ jobs:
             echo "::error::Release $TAG already exists; inspect it before retrying"
             exit 1
           fi
+          notes=(--generate-notes)
+          file="docs/releases/${TAG#v}.md"
+          if [[ -s "$file" ]]; then notes=(--notes-file "$file"); fi
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "NexSSH $TAG" --generate-notes --draft --latest=false
+            --target "$GITHUB_SHA" --title "NexSSH $TAG" "${notes[@]}" --draft --latest=false
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false "${flags[@]}"
           echo "Published $TAG ($CHANNEL); manifest: $MANIFEST" >> "$GITHUB_STEP_SUMMARY"

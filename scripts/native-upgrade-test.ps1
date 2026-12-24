@@ -35,7 +35,7 @@ $before = DataHashes
 try {
   Run (Get-ChildItem -LiteralPath $baseline -Filter '*-setup.exe').FullName '/S'
   Run $Installer '/S /UPDATE'
-  if (-not (Test-Path (Join-Path $dir 'NexSSH.exe'))) { throw 'Slint executable is missing' }
+  if (-not (Test-Path (Join-Path $dir 'NexSSH.exe'))) { throw 'GPUI executable is missing' }
   if (-not (Test-Path (Join-Path $dir 'vcruntime140.dll'))) { throw 'The app-local MSVC runtime is missing' }
   $version = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\NexSSH').DisplayVersion
   if ($version -notmatch '^2\.') { throw "Upgrade did not install 2.x: $version" }
@@ -47,4 +47,4 @@ try {
   if (Test-Path -LiteralPath $uninstaller) { Run $uninstaller '/S' }
 }
 if ((DataHashes) -ne $before) { throw 'Uninstall deleted user data' }
-Write-Host "Verified $tag -> Slint -> Slint; settings, servers and known_hosts preserved"
+Write-Host "Verified $tag -> GPUI -> GPUI; settings, servers and known_hosts preserved"

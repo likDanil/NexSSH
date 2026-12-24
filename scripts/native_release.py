@@ -15,7 +15,7 @@ def plan(version, tag=None):
     if not VERSION.fullmatch(version):
         raise ValueError(f"Unsupported native release version: {version}")
     if tag and tag != f"v{version}":
-        raise ValueError(f"Tag {tag} differs from native/Cargo.toml ({version})")
+        raise ValueError(f"Tag {tag} differs from gpui/Cargo.toml ({version})")
     preview = "-" in version
     return {"version": version, "tag": f"v{version}",
             "channel": "preview" if preview else "stable",
@@ -61,7 +61,7 @@ def main():
     parser.add_argument("--directory", default="target/native-dist")
     parser.add_argument("--repository", default="likDanil/NexSSH")
     args = parser.parse_args()
-    version = args.version or tomllib.loads(Path("native/Cargo.toml").read_text())["package"]["version"]
+    version = args.version or tomllib.loads(Path("gpui/Cargo.toml").read_text())["package"]["version"]
     metadata = plan(version, args.tag)
     if args.command == "plan":
         for key, value in metadata.items():

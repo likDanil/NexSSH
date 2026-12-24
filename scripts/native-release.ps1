@@ -1,4 +1,4 @@
-<# Builds the Slint executable and compatible NSIS installer. Does not install or publish it. #>
+<# Builds the GPUI executable and compatible NSIS installer. Does not install or publish it. #>
 param(
   [string] $Out = 'target\native-dist',
   [switch] $SkipBuild,
@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot
 Set-Location $root
-$version = (Select-String -Path native/Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+$version = (Select-String -Path gpui/Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
 if ($version -notmatch '^2\.\d+\.\d+(-(alpha|beta|rc)\.[1-9]\d*)?$') { throw "Unsupported native release version: $version" }
 if ($RequireSignature -and -not $env:TAURI_SIGNING_PRIVATE_KEY) { throw 'TAURI_SIGNING_PRIVATE_KEY is required' }
 if ($RequireSignature -and $env:NEXSSH_UPDATER_PUBLIC_KEY) { throw 'Publishing with a public-key override is forbidden' }
@@ -26,12 +26,15 @@ try {
     $env:NEXSSH_EXPLORER_PACKAGE = Join-Path $root 'target\explorer-package'
   } else { $env:NEXSSH_EXPLORER_PACKAGE = $null }
   if (-not $SkipBuild) {
-    cargo build --locked -p nexssh-slint --release
-    if ($LASTEXITCODE) { throw 'Slint build failed' }
+    cargo build --locked --manifest-path gpui/Cargo.toml --release
+    if ($LASTEXITCODE) { throw 'GPUI build failed' }
   }
   $targetDir = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $root 'target' }
   $releaseDir = Join-Path $targetDir 'release'
-  $sourceBinary = Join-Path $releaseDir 'nexssh-slint.exe'
+  $metadata = cargo metadata --format-version 1 --manifest-path gpui/Cargo.toml --locked --no-deps | ConvertFrom-Json
+  if ($LASTEXITCODE) { throw 'GPUI metadata failed' }
+  $sourceBinary = Join-Path $metadata.target_directory 'release\nexssh-gpui.exe'
+  New-Item -ItemType Directory -Force $releaseDir | Out-Null
   if ((Get-Item -LiteralPath $sourceBinary).VersionInfo.ProductVersion -ne $version) { throw 'The built executable has a different version' }
   # Rust's MSVC build imports VCRUNTIME140.dll. Ship the redistributable beside the app,
   # rather than requiring a separate machine-wide installation on a clean Windows PC.

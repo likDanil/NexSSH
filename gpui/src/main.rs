@@ -40,6 +40,8 @@ mod dialogs;
 mod drag;
 #[path = "../../native/src/editor.rs"]
 mod editor;
+#[path = "../../native/src/explorer.rs"]
+mod explorer;
 mod files;
 #[path = "../../native/src/fonts.rs"]
 mod fonts;
@@ -148,6 +150,7 @@ struct Client {
     active: Option<SessionId>,
     servers: nexssh_core::StoreData,
     shells: Vec<ShellProfile>,
+    launch_dirs: Vec<PathBuf>,
     focus: FocusHandle,
     files_focus: FocusHandle,
     filter: Entity<InputState>,
@@ -337,6 +340,7 @@ impl Client {
             tabs: vec![],
             active: None,
             shells: vec![],
+            launch_dirs: vec![],
             focus,
             files_focus: cx.focus_handle(),
             filter,
@@ -512,7 +516,20 @@ impl Client {
             });
             let mut args = std::env::args().skip(1);
             while let Some(arg) = args.next() {
-                if arg == "--connect" {
+                if arg == "--cwd" || arg.starts_with("--cwd=") {
+                    let path = if arg == "--cwd" {
+                        args.next()
+                    } else {
+                        arg.strip_prefix("--cwd=").map(str::to_owned)
+                    };
+                    if let Some(mut path) = path.filter(|s| !s.is_empty()) {
+                        if cfg!(windows) && path.ends_with('"') {
+                            path.pop();
+                            path.push('\\');
+                        }
+                        v.launch_dirs.push(nexssh_core::expand_tilde(&path));
+                    }
+                } else if arg == "--connect" {
                     if let Some(server) = args.next().and_then(|id| v.core.store.get(&id)) {
                         v.connect(Some(server), None, w, cx)
                     } else {
@@ -520,7 +537,7 @@ impl Client {
                     }
                 }
             }
-            if v.tabs.is_empty() {
+            if v.tabs.is_empty() && v.launch_dirs.is_empty() {
                 v.offer_tabs(w, cx)
             }
         }
@@ -594,6 +611,11 @@ impl Client {
         }
         if result.is_err() {
             return;
+        }
+        if key == "explorerMenu"
+            && let Err(e) = explorer::apply(self.options.boolean(key))
+        {
+            self.notice = e.to_string();
         }
         if key == "autoUpdateCheck" && self.options.boolean(key) && !self.updater.offer() {
             self.updater.check();
@@ -778,10 +800,20 @@ impl Client {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.connect_in(server, shell, None, w, cx)
+    }
+    fn connect_in(
+        &mut self,
+        server: Option<Server>,
+        shell: Option<usize>,
+        cwd: Option<&std::path::Path>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let local = if server.is_none() {
             let selected = self.options.text("localShell");
             if (shell.is_none() && selected == "custom") || shell == Some(self.shells.len()) {
-                match nexssh_core::LocalCommand::parse(self.options.text("localShellCommand"), None)
+                match nexssh_core::LocalCommand::parse(self.options.text("localShellCommand"), cwd)
                 {
                     Ok(cmd) => self.start(
                         None,
@@ -806,7 +838,7 @@ impl Client {
                 cx.notify();
                 return;
             };
-            Some((s.name.clone(), s.command(None)))
+            Some((s.name.clone(), s.command(cwd)))
         } else {
             None
         };
@@ -1057,7 +1089,12 @@ impl Client {
                 self.terminal_font = fonts::resolve(Some(&fonts), &self.terminal_font).to_owned();
                 self.fonts = fonts
             }
-            Message::Shells(shells) => self.shells = shells,
+            Message::Shells(shells) => {
+                self.shells = shells;
+                for dir in std::mem::take(&mut self.launch_dirs) {
+                    self.connect_in(None, None, Some(&dir), w, cx);
+                }
+            }
             Message::Notice(s) => {
                 self.notice = s;
                 self.servers = self.core.store.snapshot();
@@ -1190,6 +1227,30 @@ impl Client {
     }
 }
 fn main() -> anyhow::Result<()> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|a| a == "--verify-update") {
+        let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            if args.len() != 3 {
+                return Err("Usage: --verify-update <manifest.json> <installer.exe>".into());
+            }
+            let release = serde_json::from_slice(&std::fs::read(&args[1])?)?;
+            updates::verify(
+                &std::fs::read(&args[2])?,
+                &release,
+                env!("NEXSSH_UPDATER_PUBLIC_KEY"),
+            )
+        })();
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if let Some(code) = explorer::command(&args) {
+        std::process::exit(code);
+    }
+
     if matches!(std::env::args().nth(1).as_deref(), Some("mcp" | "--mcp")) {
         std::process::exit(agents::run_bridge())
     }

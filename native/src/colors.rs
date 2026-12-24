@@ -14,11 +14,11 @@ pub fn init(ui: &AppWindow) {
     });
     api.on_contains(|model, color| model.iter().any(|swatch| swatch.hex == color));
     api.on_hsv(hsv);
-    api.on_channel(|current, name, value| channel(current,&name,&value));
+    api.on_channel(|current, name, value| channel(current, &name, &value));
 }
 
-fn color_from_rgb(r:u8,g:u8,b:u8)->slint::Color{
-    slint::Color::from_rgb_u8(r,g,b)
+fn color_from_rgb(r: u8, g: u8, b: u8) -> slint::Color {
+    slint::Color::from_rgb_u8(r, g, b)
 }
 
 include!("shared/color_math.rs");

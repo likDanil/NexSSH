@@ -10,8 +10,18 @@ include!("../../native/src/shared/preferences.rs");
 
 impl Settings {
     pub fn load(dir: &std::path::Path) -> std::io::Result<Self> {
-        let prefs: Value = serde_json::from_slice(&std::fs::read(dir.join("gpui-settings.json"))?)?;
-        Ok(Self::from_profiles(Value::Null, Value::Null, &prefs))
+        let read = |name: &str| -> std::io::Result<Value> {
+            match std::fs::read(dir.join(name)) {
+                Ok(data) => Ok(serde_json::from_slice(&data)?),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+                Err(e) => Err(e),
+            }
+        };
+        Ok(Self::from_profiles(
+            read("settings.json")?,
+            read("native-settings.json")?,
+            &read("gpui-settings.json")?,
+        ))
     }
     pub fn from_profiles(legacy: Value, native: Value, prefs: &Value) -> Self {
         let mut value = defaults();

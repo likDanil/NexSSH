@@ -1,7 +1,7 @@
-# NexSSH 2.0 — Slint preview
+# NexSSH 2.0 — Slint reference client
 
-Experimental native client on branch `codex/2.0.0-slint`. This is the first migration
-slice, version **2.0.0-alpha.8**, not a replacement for the 1.x release yet.
+The [2.0.0-alpha.9 preview](../docs/releases/2.0.0-alpha.9.md) uses [GPUI](../gpui/README.md).
+This directory contains the earlier Slint client and shared Rust modules used by both clients.
 It renders with Slint/Skia and uses `nexssh-core` directly, without Tauri or a WebView.
 
 ## Run

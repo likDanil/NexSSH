@@ -4236,6 +4236,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexssh-explorer"
+version = "1.5.1"
+dependencies = [
+ "windows 0.62.2",
+ "winreg 0.55.0",
+]
+
+[[package]]
 name = "nexssh-gpui"
 version = "2.0.0-alpha.9"
 dependencies = [
@@ -4258,6 +4266,7 @@ dependencies = [
  "minisign-verify",
  "nexssh-core",
  "nexssh-dragout",
+ "nexssh-explorer",
  "object_store",
  "open",
  "quick-xml 0.38.4",
@@ -4277,6 +4286,7 @@ dependencies = [
  "vt100",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "winreg 0.55.0",
  "zeroize",
  "zip",
 ]
