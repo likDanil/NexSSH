@@ -15,9 +15,10 @@
 
 ## Зачем
 
-Разработка нативной **2.0.0 на Slint** начата в ветке `codex/2.0.0-slint`.
-Запуск прототипа: `cargo run -p nexssh-slint` (Rust 1.95+).
-Готовые возможности и план переноса — в [native/README.md](native/README.md).
+Предварительная версия **NexSSH 2.0 на GPUI** для Windows x64 разрабатывается в ветке [`codex/2.0.0-gpui`](https://github.com/likDanil/NexSSH/tree/codex/2.0.0-gpui).
+[Инструкция по сборке](gpui/README.md) · [Что нового в alpha.9](docs/releases/2.0.0-alpha.9.md)
+
+Ниже описана стабильная версия 1.x.
 
 * **Лёгкий.** Ядро на Rust и системный webview (Tauri 2) вместо встроенного браузера:
   маленький установщик, мало памяти, почти нулевая нагрузка на CPU в простое.

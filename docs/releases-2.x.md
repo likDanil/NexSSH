@@ -1,6 +1,6 @@
 # Выпуск NexSSH 2.x (GPUI)
 
-Разработка идёт в `codex/2.0.0-slint`. Версия приложения задаётся в
+Разработка идёт в `codex/2.0.0-gpui`. Версия приложения задаётся в
 `gpui/Cargo.toml`; версия 1.x в корневом `Cargo.toml` остаётся отдельной.
 Текущая предварительная версия — `2.0.0-alpha.9`.
 
@@ -170,7 +170,7 @@ Native build берёт его оттуда же. Менять ключ при �
 Пример публикации предварительной версии
 
 ```powershell
-git push origin codex/2.0.0-slint
+git push origin codex/2.0.0-gpui
 # Дождаться успешного dry run и CI, проверить артефакт установщика.
 git tag v2.0.0-alpha.9
 git push origin v2.0.0-alpha.9
