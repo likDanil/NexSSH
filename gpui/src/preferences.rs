@@ -28,8 +28,10 @@ impl Settings {
         for profile in [legacy, native, prefs["options"].clone()] {
             if let Some(fields) = profile.as_object() {
                 for (key, item) in fields {
-                    if matches!(key.as_str(), "activityCenter" | "connectionRules")
-                        || value.get(key).is_some()
+                    if matches!(
+                        key.as_str(),
+                        "activityCenter" | "connectionRules" | "markers"
+                    ) || value.get(key).is_some()
                     {
                         merge(&mut value, serde_json::json!({(key):item}));
                     }
@@ -115,6 +117,17 @@ impl Settings {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn restore_group_and_server_colors_from_saved_options() {
+        let colors = json!({
+            "group": {"Network": "53bdba"},
+            "server": {"backup": "e6bc54"}
+        });
+        let prefs = json!({"options": {"markers": colors}});
+        let settings = Settings::from_profiles(Value::Null, Value::Null, &prefs);
+        assert_eq!(settings.value["markers"], colors);
+    }
+
     #[test]
     fn migrate_settings_and_keep_renderer_out_of_the_ui() {
         let mut settings = Settings::from_profiles(
