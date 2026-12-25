@@ -336,6 +336,142 @@ async fn runs_show_version_in_a_separate_interactive_channel() {
     session.close().await;
 }
 
+async fn agent_shell(session: &Session, agent: &str, cmd: &str) -> (String, bool) {
+    let (out, reused) = session
+        .core
+        .sessions
+        .exec_agent_interactive_with_output(
+            session.id,
+            agent,
+            InteractiveCommand::parse(cmd).unwrap(),
+            ExecOptions {
+                timeout: Duration::from_secs(5),
+                ..Default::default()
+            },
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+    assert!(!out.timed_out);
+    (stdout(&out), reused)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_pty_stays_open_across_commands_until_tab_close() {
+    let (closed, mut ended) = tokio::sync::mpsc::unbounded_channel();
+    let server = LocalServer::start(Options {
+        shell_closed: Some(closed),
+        shell_prompt: "(config)> ",
+        ..Default::default()
+    })
+    .await;
+    let mut tab = connected(&server, "pty").await;
+    tab.wait_output("(config)> ").await;
+    let (first, reused) = agent_shell(&tab, "A", "test-channel-id").await;
+    assert!(!reused);
+    assert_eq!(
+        agent_shell(&tab, "A", "show version").await,
+        ("Version: mock CLI 1.0\n".into(), true)
+    );
+    // Match the observation window of the network-device regression.
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert!(ended.try_recv().is_err());
+    assert_eq!(
+        agent_shell(&tab, "A", "show log 20 once").await,
+        ("ran: show log 20 once\n".into(), true)
+    );
+    assert_eq!(
+        agent_shell(&tab, "A", "test-channel-id").await,
+        (first.clone(), true)
+    );
+    tab.write("user-check\r");
+    tab.wait_output("ran: user-check").await;
+    assert!(!tab.output.contains("show version") && !tab.output.contains("show log"));
+    assert!(ended.try_recv().is_err());
+    tab.close().await;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let id = tokio::time::timeout(Duration::from_secs(3), ended.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        ids.push(format!("{id:?}\n"));
+    }
+    assert!(ids.contains(&first));
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_pty_scopes_and_serializes_commands() {
+    let server = LocalServer::start(Options::default()).await;
+    let mut tab = connected(&server, "pty").await;
+    let (a, b) = tokio::join!(
+        agent_shell(&tab, "A", "first"),
+        agent_shell(&tab, "A", "second")
+    );
+    assert_eq!(a.0, "ran: first\n");
+    assert_eq!(b.0, "ran: second\n");
+    assert_ne!(a.1, b.1);
+    let (id, reused) = agent_shell(&tab, "A", "test-channel-id").await;
+    assert!(reused);
+    let other = agent_shell(&tab, "B", "test-channel-id").await;
+    assert_ne!(id, other.0);
+    assert!(!other.1);
+    tab.core.sessions.forget_agent_shell(tab.id, "A");
+    assert!(!agent_shell(&tab, "A", "test-channel-id").await.1);
+    assert_eq!(
+        agent_shell(&tab, "B", "test-channel-id").await,
+        (other.0, true)
+    );
+    for _ in 0..2 {
+        assert!(!agent_shell(&tab, "", "show version").await.1);
+    }
+    let mut profile = server.server();
+    profile.id = "pty".into();
+    let mut second = Session::open(tab.core.clone(), profile);
+    second.expect_status(SessionStatus::Connected).await;
+    assert!(!agent_shell(&second, "A", "show version").await.1);
+    second.close().await;
+    assert!(agent_shell(&tab, "A", "show version").await.1);
+    tab.core.sessions.disconnect(tab.id).unwrap();
+    tab.expect_status(SessionStatus::Disconnected).await;
+    tab.core.sessions.reconnect(tab.id).unwrap();
+    tab.expect_status(SessionStatus::Connected).await;
+    assert!(!agent_shell(&tab, "A", "show version").await.1);
+    tab.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_pty_discards_dead_timed_out_and_cancelled_shells() {
+    let server = LocalServer::start(Options::default()).await;
+    let tab = connected(&server, "pty").await;
+    let run = |cmd, ms| {
+        tab.core.sessions.exec_agent_interactive_with_output(
+            tab.id,
+            "A",
+            InteractiveCommand::parse(cmd).unwrap(),
+            ExecOptions {
+                timeout: Duration::from_millis(ms),
+                ..Default::default()
+            },
+            |_, _| {},
+        )
+    };
+    assert!(run("test-close-before-prompt", 3000).await.is_err());
+    assert!(!agent_shell(&tab, "A", "test-close-when-idle").await.1);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(!agent_shell(&tab, "A", "show version").await.1);
+    assert!(run("test-no-prompt", 400).await.unwrap().0.timed_out);
+    assert!(!agent_shell(&tab, "A", "show version").await.1);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), run("test-no-prompt", 3000))
+            .await
+            .is_err()
+    );
+    assert!(!agent_shell(&tab, "A", "show version").await.1);
+    tab.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn interactive_channels_close_without_losing_the_terminal() {
     // Exercise both paths on the same connection. No automatic reconnect is running here.

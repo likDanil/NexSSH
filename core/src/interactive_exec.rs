@@ -1,9 +1,10 @@
-//! Run one command in a dedicated SSH shell without writing to the user's terminal.
+//! Run commands in a dedicated SSH shell without writing to the user's terminal.
 
 use std::time::Duration;
 
 use russh::client::{self, Handle};
 use russh::{Channel, ChannelMsg, Pty};
+use tokio::sync::{Mutex, oneshot, watch};
 use tokio::time::{Instant, timeout, timeout_at};
 use vte::{Params, Parser, Perform};
 
@@ -43,47 +44,129 @@ impl Drop for ShellGuard {
     }
 }
 
+// Owned by one Live connection and one caller. A queued command must not
+// follow a reconnect or a revocation to a different shell.
+pub(crate) struct AgentShell {
+    pub gate: std::sync::Arc<Mutex<Option<Idle>>>,
+    pub lifetime: watch::Sender<()>,
+}
+impl Default for AgentShell {
+    fn default() -> Self {
+        Self {
+            gate: Default::default(),
+            lifetime: watch::channel(()).0,
+        }
+    }
+}
+
+type Ready = (ShellGuard, String);
+pub(crate) struct Idle(oneshot::Sender<oneshot::Sender<Ready>>);
+
+impl Idle {
+    // Drain the receiver while parked so unsolicited data cannot block the
+    // other SSH channels. Never pass stale output into the next response.
+    fn park(mut guard: ShellGuard, prompt: String) -> Self {
+        let (send, mut resume) = oneshot::channel::<oneshot::Sender<Ready>>();
+        tokio::spawn(async move {
+            let channel = guard.0.as_mut().unwrap();
+            let mut parser = Parser::new();
+            let mut view = ShellText::default();
+            loop {
+                tokio::select! {
+                    biased;
+                    msg = channel.wait() => match msg {
+                        Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                            parser.advance(&mut view, &data);
+                            if view.overflow { break; }
+                            view.completed.clear();
+                        }
+                        Some(ChannelMsg::Close | ChannelMsg::Eof | ChannelMsg::Failure
+                            | ChannelMsg::ExitStatus { .. } | ChannelMsg::ExitSignal { .. }) | None => break,
+                        Some(_) => {}
+                    },
+                    reply = &mut resume => {
+                        // Never type a command into an unexpected pending input prompt.
+                        if let Ok(tx) = reply
+                            && (view.line.trim().is_empty() || view.line.trim_end() == prompt)
+                        {
+                            let _ = tx.send((guard, prompt));
+                            return;
+                        }
+                        break;
+                    }
+                }
+            }
+            if let Some(channel) = guard.0.take() {
+                let _ = timeout(Duration::from_secs(1), channel.close()).await;
+            }
+        });
+        Self(send)
+    }
+
+    async fn resume(self) -> Option<Ready> {
+        let (tx, rx) = oneshot::channel();
+        self.0.send(tx).ok()?;
+        rx.await.ok()
+    }
+}
+
 pub(crate) async fn run(
     handle: &Handle<ClientHandler>,
     command: InteractiveCommand<'_>,
     options: ExecOptions,
     mut emit: impl FnMut(ExecStream, &[u8]),
-) -> Result<ExecOutput> {
+    mut slot: Option<&mut Option<Idle>>,
+) -> Result<(ExecOutput, bool)> {
     if !options.stdin.is_empty() {
         return Err(Error::invalid(i18n::interactive_stdin()));
     }
     let deadline = Instant::now() + options.timeout;
-    let channel = timeout_at(deadline, handle.channel_open_session())
-        .await
-        .map_err(|_| Error::Timeout(options.timeout.as_secs() as u32))??;
-    let mut guard = ShellGuard(Some(channel));
-    let channel = guard.0.as_mut().unwrap();
     let mut output = ExecOutput {
         stdout: Captured::new(options.max_output),
         stderr: Captured::new(0),
         exit: None,
         timed_out: false,
     };
-    let result = timeout_at(
-        deadline,
-        capture(channel, command, &mut output.stdout, &mut emit),
-    )
-    .await;
-    let _ = timeout(Duration::from_secs(1), channel.close()).await;
-    guard.0 = None;
-    match result {
+    let mut reused = false;
+    let run = async {
+        let ready = match slot.as_deref_mut().and_then(Option::take) {
+            Some(idle) => idle.resume().await,
+            None => None,
+        };
+        reused = ready.is_some();
+        let (mut guard, prompt) = match ready {
+            Some((guard, prompt)) => (guard, Some(prompt)),
+            None => {
+                let channel = handle.channel_open_session().await?;
+                let mut guard = ShellGuard(Some(channel));
+                start_shell(guard.0.as_mut().unwrap()).await?;
+                (guard, None)
+            }
+        };
+        // Once the command has been sent, never replay it, even on EOF.
+        let prompt = capture(
+            guard.0.as_mut().unwrap(),
+            prompt,
+            command,
+            &mut output.stdout,
+            &mut emit,
+        )
+        .await?;
+        if let Some(slot) = slot {
+            *slot = Some(Idle::park(guard, prompt));
+        } else if let Some(channel) = guard.0.take() {
+            let _ = timeout(Duration::from_secs(1), channel.close()).await;
+        }
+        Ok::<(), Error>(())
+    };
+    match timeout_at(deadline, run).await {
         Ok(result) => result?,
         Err(_) => output.timed_out = true,
     }
-    Ok(output)
+    Ok((output, reused))
 }
 
-async fn capture(
-    channel: &mut Channel<client::Msg>,
-    command: InteractiveCommand<'_>,
-    stdout: &mut Captured,
-    emit: &mut impl FnMut(ExecStream, &[u8]),
-) -> Result<()> {
+async fn start_shell(channel: &mut Channel<client::Msg>) -> Result<()> {
     channel
         .request_pty(true, "xterm-256color", 160, 60, 0, 0, &[(Pty::ECHO, 1)])
         .await?;
@@ -97,9 +180,23 @@ async fn capture(
         }
     }
     channel.request_shell(true).await?;
+    Ok(())
+}
+
+async fn capture(
+    channel: &mut Channel<client::Msg>,
+    mut prompt: Option<String>,
+    command: InteractiveCommand<'_>,
+    stdout: &mut Captured,
+    emit: &mut impl FnMut(ExecStream, &[u8]),
+) -> Result<String> {
     let mut parser = Parser::new();
     let mut view = ShellText::default();
-    let mut prompt: Option<String> = None;
+    if prompt.is_some() {
+        channel
+            .data_bytes(format!("{}\r", command.0).into_bytes())
+            .await?;
+    }
     let mut first_line = true;
     loop {
         match channel.wait().await {
@@ -122,7 +219,7 @@ async fn capture(
                         emit(ExecStream::Stdout, b"\n");
                     }
                     if view.line.trim_end() == prompt {
-                        return Ok(());
+                        return Ok(prompt.clone());
                     }
                 } else {
                     view.completed.clear();

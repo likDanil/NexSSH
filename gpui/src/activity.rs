@@ -1557,7 +1557,10 @@ impl Client {
                     match key {
                         "sudo-off" => self.core.sessions.revoke_sudo_for(subject, owner),
                         "local-off" => ctl.local.forget(subject, owner),
-                        _ => ctl.revoke(subject, &a.server_id, owner, key == "pty-off"),
+                        _ => {
+                            ctl.revoke(subject, &a.server_id, owner, key == "pty-off");
+                            self.core.sessions.forget_agent_shell(subject, owner);
+                        }
                     }
                 }
                 h.dirty = true;

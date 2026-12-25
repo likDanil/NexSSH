@@ -83,7 +83,7 @@ pub(super) fn list() -> Vec<Value> {
         json!({
             "name": "run_command",
             "title": "Run a command",
-            "description": "Runs a shell command over the user's SSH connection in NexSSH. Uses SSH exec by default or a dedicated shell with a PTY if enabled for the server. To request interactive SSH for a command, prefix the command with `nexssh:pty ` (e.g. `nexssh:pty show version`). NexSSH asks for approval unless this agent has permission for the current tab. The output ends when the shell prompt returns. Leave stdin empty in that mode. Send `sudo program arguments` as a separate command without stdin or the PTY prefix. NexSSH shows the sudo approval window unless the user already granted sudo for this SSH connection. Never request a password in chat or pass it as stdin.",
+            "description": "Runs a shell command over the user's SSH connection in NexSSH. Uses SSH exec by default or a dedicated shell with a PTY if enabled for the server. To request interactive SSH for a command, prefix the command with `nexssh:pty ` (e.g. `nexssh:pty show version`). NexSSH asks for approval unless this agent has permission for the current tab. The output ends when the shell prompt returns. The same agent can reuse its interactive shell in this tab until SSH disconnects. Shell state may persist between commands. Leave stdin empty in that mode. Send `sudo program arguments` as a separate command without stdin or the PTY prefix. NexSSH shows the sudo approval window unless the user already granted sudo for this SSH connection. Never request a password in chat or pass it as stdin.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -912,6 +912,7 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
             let started = Instant::now();
             let mut emit = command_output(app, id);
             let mut actual = None;
+            let mut channel_status = None;
             let result = match (&sudo, interactive) {
                 (Some(sudo), _) => {
                     app.core
@@ -934,12 +935,29 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
                         )
                         .await
                 }
-                (None, Some(command)) => {
-                    app.core
-                        .sessions
-                        .exec_interactive_with_output(session, command, options, emit)
-                        .await
-                }
+                (None, Some(command)) => app
+                    .core
+                    .sessions
+                    .exec_agent_interactive_with_output(
+                        session,
+                        caller.tab_approval_key().unwrap_or(""),
+                        command,
+                        options,
+                        emit,
+                    )
+                    .await
+                    .map(|(out, reused)| {
+                        if !out.timed_out {
+                            channel_status = Some(if reused {
+                                "reused"
+                            } else if caller.tab_approval_key().is_none() {
+                                "single-use"
+                            } else {
+                                "new"
+                            });
+                        }
+                        out
+                    }),
                 (None, None) => {
                     app.core
                         .sessions
@@ -951,6 +969,10 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
                 Ok(output) => {
                     let mut finished =
                         command_result(&output, started.elapsed(), timeout, interactive.is_some());
+                    if let Some(state) = channel_status {
+                        finished.text =
+                            format!("Interactive SSH channel: {state}\n{}", finished.text);
+                    }
                     super::lock(&app.agents().inner)
                         .output
                         .finish(id, &mut finished.text);

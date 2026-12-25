@@ -34,6 +34,7 @@ use crate::common::{self, Session};
 pub struct Options {
     /// Added to every packet in each direction (half the round trip).
     pub delay: Duration,
+    pub shell_prompt: &'static str,
     /// Optional observer for the end of each PTY, independent of the client status.
     pub shell_closed: Option<tokio::sync::mpsc::UnboundedSender<ChannelId>>,
     /// Bytes per second in each direction; `None` for no cap.
@@ -59,6 +60,7 @@ impl Default for Options {
         Options {
             delay: Duration::ZERO,
             shell_closed: None,
+            shell_prompt: "$ ",
             bandwidth: None,
             limits: true,
             max_read: 255 * 1024,
@@ -293,9 +295,10 @@ impl russh::server::Handler for SshHandler {
         match self.channels.remove(&id) {
             Some(channel) => {
                 session.channel_success(id)?;
+                let prompt = self.options.shell_prompt;
                 let closed = self.options.shell_closed.clone();
                 tokio::spawn(async move {
-                    fake_shell(channel).await;
+                    fake_shell(channel, prompt).await;
                     if let Some(tx) = closed {
                         let _ = tx.send(id);
                     }
@@ -431,8 +434,10 @@ fn linux_metrics() -> String {
 
 /// A shell that greets, shows a prompt, echoes what is typed and says what it ran for every
 /// line: enough to see what a client types into a session, and when.
-async fn fake_shell(mut channel: Channel<Msg>) {
-    let _ = channel.data_bytes(b"Welcome\r\n$ ".to_vec()).await;
+async fn fake_shell(mut channel: Channel<Msg>, prompt: &str) {
+    let _ = channel
+        .data_bytes(format!("Welcome\r\n{prompt}").into_bytes())
+        .await;
     let mut line = Vec::new();
     while let Some(msg) = channel.wait().await {
         let data = match msg {
@@ -442,13 +447,29 @@ async fn fake_shell(mut channel: Channel<Msg>) {
         };
         for &byte in data.iter() {
             if byte == b'\r' || byte == b'\n' {
-                let reply = if line == b"show version" {
-                    b"\r\n\x1b[KVersion: mock CLI 1.0\r\n$ ".to_vec()
+                if line == b"test-close-before-prompt" {
+                    let _ = channel.close().await;
+                    return;
+                }
+                if line == b"test-no-prompt" {
+                    line.clear();
+                    let _ = channel.data_bytes(b"\r\nwaiting\r\n".to_vec()).await;
+                    continue;
+                }
+                let quit = line == b"test-close-when-idle";
+                let reply = if line == b"test-channel-id" {
+                    format!("\r\n{:?}\r\n{prompt}", channel.id()).into_bytes()
+                } else if line == b"show version" {
+                    format!("\r\n\x1b[KVersion: mock CLI 1.0\r\n{prompt}").into_bytes()
                 } else {
-                    format!("\r\nran: {}\r\n$ ", String::from_utf8_lossy(&line)).into_bytes()
+                    format!("\r\nran: {}\r\n{prompt}", String::from_utf8_lossy(&line)).into_bytes()
                 };
                 line.clear();
                 let _ = channel.data_bytes(reply).await;
+                if quit {
+                    let _ = channel.close().await;
+                    return;
+                }
             } else {
                 line.push(byte);
                 let _ = channel.data_bytes(vec![byte]).await;

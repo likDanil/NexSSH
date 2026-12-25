@@ -232,12 +232,16 @@ impl SessionManager {
         if let Some(entry) = lock(&self.shared.live).get_mut(&id)
             && entry.sudo_grants.remove(caller).is_some()
         {
+            entry.agent_shells.remove(caller);
             entry.sudo_revision += 1;
         }
     }
 
     pub fn revoke_sudo(&self, id: SessionId) {
         if let Some(entry) = lock(&self.shared.live).get_mut(&id) {
+            for owner in entry.sudo_grants.keys() {
+                entry.agent_shells.remove(owner);
+            }
             entry.sudo_grants.clear();
             entry.sudo_revision += 1;
         }
@@ -249,6 +253,7 @@ impl SessionManager {
             .values_mut()
             .filter(|entry| server_id.is_none_or(|id| id == entry.server_id))
         {
+            entry.agent_shells.clear();
             entry.sudo_grants.clear();
             entry.sudo_revision += 1;
         }

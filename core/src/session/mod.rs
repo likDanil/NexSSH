@@ -412,7 +412,66 @@ impl SessionManager {
                 .ok_or_else(|| Error::Disconnected(i18n::not_connected()))?;
             Arc::clone(&entry.handle)
         };
-        crate::interactive_exec::run(&handle, command, options, on_output).await
+        crate::interactive_exec::run(&handle, command, options, on_output, None)
+            .await
+            .map(|v| v.0)
+    }
+
+    /// The caller must authorize each request before entering this method.
+    /// The flag reports whether this particular command reused a ready PTY.
+    pub async fn exec_agent_interactive_with_output(
+        &self,
+        id: SessionId,
+        caller: &str,
+        command: crate::InteractiveCommand<'_>,
+        mut options: ExecOptions,
+        on_output: impl FnMut(ExecStream, &[u8]),
+    ) -> Result<(ExecOutput, bool)> {
+        if caller.is_empty() {
+            return self
+                .exec_interactive_with_output(id, command, options, on_output)
+                .await
+                .map(|out| (out, false));
+        }
+        let (handle, gate, mut lifetime) = {
+            let mut live = lock(&self.shared.live);
+            let entry = live
+                .get_mut(&id)
+                .ok_or_else(|| Error::Disconnected(i18n::not_connected()))?;
+            let shell = entry.agent_shells.entry(caller.into()).or_default();
+            (
+                entry.handle.clone(),
+                shell.gate.clone(),
+                shell.lifetime.subscribe(),
+            )
+        };
+        let deadline = tokio::time::Instant::now() + options.timeout;
+        tokio::select! {
+            biased;
+            _ = lifetime.changed() => Err(Error::Cancelled),
+            result = async {
+                let mut slot = tokio::time::timeout_at(deadline, gate.lock()).await
+                    .map_err(|_| Error::Timeout(options.timeout.as_secs() as u32))?;
+                options.timeout = deadline.checked_duration_since(tokio::time::Instant::now())
+                    .ok_or(Error::Timeout(options.timeout.as_secs() as u32))?;
+                crate::interactive_exec::run(&handle, command, options, on_output, Some(&mut *slot)).await
+            } => result,
+        }
+    }
+
+    pub fn forget_agent_shell(&self, id: SessionId, caller: &str) {
+        if let Some(live) = lock(&self.shared.live).get_mut(&id) {
+            live.agent_shells.remove(caller);
+        }
+    }
+
+    pub fn forget_server_shells(&self, server: &str) {
+        for live in lock(&self.shared.live)
+            .values_mut()
+            .filter(|l| l.server_id == server)
+        {
+            live.agent_shells.clear();
+        }
     }
 
     /// A connected session of the saved server `server_id` (the one connected first).
@@ -449,6 +508,7 @@ pub(crate) struct Live {
     sudo_grants: HashMap<String, (Option<SudoPassword>, bool)>,
     sudo_revision: u64,
     sudo_gate: Arc<tokio::sync::Mutex<()>>,
+    agent_shells: HashMap<String, crate::interactive_exec::AgentShell>,
 }
 
 impl Shared {
@@ -471,6 +531,7 @@ impl Shared {
                 sudo_grants: HashMap::new(),
                 sudo_revision: 0,
                 sudo_gate: Arc::default(),
+                agent_shells: HashMap::new(),
             },
         );
         self.live_changes.send_modify(|n| *n += 1);

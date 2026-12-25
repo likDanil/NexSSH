@@ -1029,6 +1029,7 @@ impl Client {
                         self.integration
                             .controller
                             .forget_interactive_server(&saved.id);
+                        self.core.sessions.forget_server_shells(&saved.id);
                     }
                     self.servers = self.core.store.snapshot();
                     // Apply just the monitoring policy to live tabs, without rebinding a
