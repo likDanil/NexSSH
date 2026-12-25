@@ -337,6 +337,65 @@ async fn runs_show_version_in_a_separate_interactive_channel() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn interactive_channels_close_without_losing_the_terminal() {
+    // Exercise both paths on the same connection. No automatic reconnect is running here.
+    let (closed, mut ended) = tokio::sync::mpsc::unbounded_channel();
+    let server = LocalServer::start(Options {
+        shell_closed: Some(closed),
+        ..Options::default()
+    })
+    .await;
+    let mut session = connected(&server, "channel-check").await;
+    session.wait_output("$ ").await;
+    let mut seen = Vec::new();
+    for monitor in [false, true] {
+        for command in ["show version", "show log 20 once"] {
+            let client = &session.core.sessions;
+            let run = client.exec_interactive_with_output(
+                session.id,
+                InteractiveCommand::parse(command).unwrap(),
+                ExecOptions {
+                    timeout: Duration::from_secs(5),
+                    ..Default::default()
+                },
+                |_, _| {},
+            );
+            let result = if monitor {
+                let (result, readings) =
+                    tokio::join!(run, nexssh_core::metrics::read(client, session.id));
+                assert!(readings.is_ok());
+                result
+            } else {
+                run.await
+            }
+            .unwrap();
+            assert!(!result.timed_out);
+            assert!(stdout(&result).contains(if command == "show version" {
+                "Version: mock CLI"
+            } else {
+                "ran: show log 20 once"
+            }));
+            let closed_id = tokio::time::timeout(Duration::from_secs(3), ended.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!seen.contains(&closed_id));
+            seen.push(closed_id);
+            // On the reported device the terminal drops within a few seconds.
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            assert!(client.is_ssh_connected(session.id));
+            assert!(ended.try_recv().is_err());
+            let check = format!("probe-{}", seen.len());
+            session.write(&format!("{check}\r"));
+            session.wait_output(&format!("ran: {check}")).await;
+            eprintln!("{command} monitor={monitor} closed={closed_id:?} user shell still replies");
+        }
+    }
+    assert!(!session.output.contains("show version") && !session.output.contains("show log"));
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn gives_input_then_ends_it() {
     let server = LocalServer::start(Options::default()).await;
     let session = connected(&server, "").await;

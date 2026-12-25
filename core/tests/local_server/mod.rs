@@ -34,6 +34,8 @@ use crate::common::{self, Session};
 pub struct Options {
     /// Added to every packet in each direction (half the round trip).
     pub delay: Duration,
+    /// Optional observer for the end of each PTY, independent of the client status.
+    pub shell_closed: Option<tokio::sync::mpsc::UnboundedSender<ChannelId>>,
     /// Bytes per second in each direction; `None` for no cap.
     pub bandwidth: Option<u64>,
     /// Announces `limits@openssh.com` like OpenSSH 8.6+.
@@ -56,6 +58,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             delay: Duration::ZERO,
+            shell_closed: None,
             bandwidth: None,
             limits: true,
             max_read: 255 * 1024,
@@ -290,7 +293,13 @@ impl russh::server::Handler for SshHandler {
         match self.channels.remove(&id) {
             Some(channel) => {
                 session.channel_success(id)?;
-                tokio::spawn(fake_shell(channel));
+                let closed = self.options.shell_closed.clone();
+                tokio::spawn(async move {
+                    fake_shell(channel).await;
+                    if let Some(tx) = closed {
+                        let _ = tx.send(id);
+                    }
+                });
             }
             None => session.channel_failure(id)?,
         }

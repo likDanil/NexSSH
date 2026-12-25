@@ -150,6 +150,7 @@ impl Client {
                 active = Some(id)
             }
             self.tabs.push(Tab {
+                interactive_agent: false,
                 slot: getrandom::u64().expect("tab identifier"),
                 pinned: item["pinned"] == true,
                 panel: Default::default(),

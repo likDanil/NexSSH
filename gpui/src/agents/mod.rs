@@ -177,6 +177,7 @@ pub struct Request {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Open {
+    pub interactive: bool,
     pub id: u64,
     pub agent: String,
     pub server_id: String,
@@ -826,6 +827,7 @@ impl Agents {
         caller: &Caller,
         server_id: &str,
         tab: Option<SessionId>,
+        interactive: bool,
     ) -> (
         Withdraw<'_>,
         oneshot::Receiver<String>,
@@ -839,6 +841,7 @@ impl Agents {
         inner.opens.push((
             Open {
                 id,
+                interactive,
                 agent: caller.name.clone(),
                 server_id: server_id.to_string(),
                 tab,

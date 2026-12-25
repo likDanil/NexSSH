@@ -80,6 +80,7 @@ enum Message {
     Upload(SessionId, usize, String, Vec<std::path::PathBuf>),
     Agents(agents::Event),
     Metrics(usize, Box<nexssh_core::metrics::Metrics>),
+    Probe(usize, monitor::Probe),
     Event(usize, SessionEvent),
     Frame(usize),
     CheckUi,
@@ -127,6 +128,7 @@ impl EventSink for Sink {
     }
 }
 struct Tab {
+    interactive_agent: bool,
     slot: u64,
     pinned: bool,
     link: connections::Link,
@@ -955,6 +957,7 @@ impl Client {
             }
         }
         self.tabs.push(Tab {
+            interactive_agent: false,
             slot: getrandom::u64().expect("tab identifier"),
             pinned: false,
             panel: Default::default(),
@@ -1003,14 +1006,41 @@ impl Client {
             return;
         };
         let id = tab.id;
+        let mode = tab
+            .server
+            .as_ref()
+            .map(|s| s.resource_monitoring)
+            .unwrap_or_default();
+        let profile_pty = tab.server.as_ref().is_some_and(|s| s.agent_interactive_ssh);
+        let agent_pty = tab.interactive_agent;
+        let term = tab.term.clone();
         let epoch = self.epoch;
         let tx = self.tx.clone();
         let core = self.core.clone();
         self.monitor = Some(self.runtime.spawn(async move {
+            use nexssh_core::model::ResourceMonitoring;
+            // Do not probe a network CLI to identify it. Wait for the main shell's
+            // greeting, unless the profile or the requested command already decides.
+            let screen = if mode == ResourceMonitoring::Auto && !profile_pty && !agent_pty {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                term.lock().unwrap().history(128)
+            } else {
+                String::new()
+            };
+            let probe = monitor::Probe::decide(mode, profile_pty, agent_pty, &screen);
+            if tx.send(Message::Probe(epoch, probe)).await.is_err()
+                || probe != monitor::Probe::Linux
+            {
+                return;
+            }
             let mut first = true;
             loop {
                 let delay = match nexssh_core::metrics::read(&core.sessions, id).await {
                     Ok(m) => {
+                        if mode == ResourceMonitoring::Auto && m.is_empty() {
+                            // Avoid repeatedly sending unsupported commands.
+                            return;
+                        }
                         let delay = monitor::interval(&m, first);
                         first = m.cpu.is_none();
                         if tx.send(Message::Metrics(epoch, Box::new(m))).await.is_err() {
@@ -1148,6 +1178,19 @@ impl Client {
                 .detach();
             }
 
+            Message::Probe(epoch, probe) => {
+                if epoch == self.epoch
+                    && let Some(t) = self.tabs.iter_mut().find(|t| Some(t.id) == self.active)
+                {
+                    if probe != monitor::Probe::Linux {
+                        self.metrics.retain(|id| id != t.id);
+                    }
+                    let message = probe.message(self.english);
+                    if !t.log.back().is_some_and(|s| s.ends_with(message)) {
+                        connections::record(t, message);
+                    }
+                }
+            }
             Message::Metrics(epoch, data) => {
                 if epoch != self.epoch {
                     return;

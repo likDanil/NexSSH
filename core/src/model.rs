@@ -108,6 +108,21 @@ impl ForwardSpec {
     }
 }
 
+/// Linux resource probes on a live SSH connection. Missing in older profiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResourceMonitoring {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+impl ResourceMonitoring {
+    fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+
 /// A saved server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -152,6 +167,8 @@ pub struct Server {
     /// Run AI commands through a separate interactive shell instead of SSH exec.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub agent_interactive_ssh: bool,
+    #[serde(skip_serializing_if = "ResourceMonitoring::is_auto")]
+    pub resource_monitoring: ResourceMonitoring,
     /// Typed into the shell after every login, one command per line (see
     /// [`Server::startup_input`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -182,6 +199,7 @@ impl Default for Server {
             last_used: None,
             agents: AgentAccess::Off,
             agent_interactive_ssh: false,
+            resource_monitoring: ResourceMonitoring::Auto,
             startup_commands: None,
             sftp_root: None,
         }

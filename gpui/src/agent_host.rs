@@ -320,6 +320,21 @@ impl Client {
                     }
                     match self.open_for_agent(&open, w, cx) {
                         Ok(id) => {
+                            if open.interactive
+                                && let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
+                                && !t.interactive_agent
+                            {
+                                t.interactive_agent = true;
+                                if t.server.as_ref().is_some_and(|s| {
+                                    s.resource_monitoring
+                                        == nexssh_core::model::ResourceMonitoring::Auto
+                                }) {
+                                    self.metrics.retain(|key| key != id);
+                                    if self.active == Some(id) {
+                                        self.monitor_active();
+                                    }
+                                }
+                            }
                             self.integration.opened.insert(open.id, id);
                             self.integration.controller.opened(open.id, id);
                         }

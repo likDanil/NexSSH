@@ -624,8 +624,8 @@ where
     agents.update(noted.id, |a| a.session_id = tab);
     let initial = tab.and_then(|id| app.core.sessions.ssh_scope(id));
     let regular = matches!(&ask, Some(Confirmation::ServerAccess(_)));
-    let requires = matches!(&ask, Some(Confirmation::InteractiveRequest))
-        || regular && server.agents == AgentAccess::Ask;
+    let interactive = matches!(&ask, Some(Confirmation::InteractiveRequest));
+    let requires = interactive || regular && server.agents == AgentAccess::Ask;
     let granted = |id| {
         let pair = agents.grants(id, &server.id, &caller.key);
         app.core.sessions.all_for(id, &caller.key) || if regular { pair.0 } else { pair.1 }
@@ -669,7 +669,7 @@ where
         noted.end(ActivityStatus::Denied, None, None);
         return Outcome::error(not_shared(&server.name));
     }
-    let session = match session_for(app, caller, &server, tab).await {
+    let session = match session_for(app, caller, &server, tab, interactive).await {
         Ok(session) => session,
         Err(message) => {
             noted.end(ActivityStatus::Failed, Some(message.clone()), None);
@@ -754,15 +754,18 @@ async fn session_for(
     caller: &Caller,
     server: &Server,
     tab: Option<SessionId>,
+    interactive: bool,
 ) -> Result<SessionId, String> {
     let sessions = &app.core.sessions;
     let agents = app.agents();
     let live = |id| sessions.is_ssh_connected(id) && agents.ssh_tab_is_open(id, &server.id);
-    if let Some(id) = tab.filter(|id| live(*id)) {
+    // Let the GUI suspend automatic probes before starting an explicitly
+    // requested PTY, including on an already connected user tab.
+    if !interactive && let Some(id) = tab.filter(|id| live(*id)) {
         return Ok(id);
     }
     let mut changes = sessions.live_changes();
-    let (_open, mut failed, selected) = agents.open_tab(caller, &server.id, tab);
+    let (_open, mut failed, selected) = agents.open_tab(caller, &server.id, tab, interactive);
     let deadline = tokio::time::Instant::now() + OPEN_TIMEOUT;
     // A restored placeholder may receive a new session ID. Only accept the GUI's exact choice.
     let id = tokio::select! {

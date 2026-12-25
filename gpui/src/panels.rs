@@ -2762,7 +2762,43 @@ impl Client {
                         input(i).w(px(90.)),
                     ))
                 }
-                body = body.child(self.link_settings(true, cx));
+                use nexssh_core::model::ResourceMonitoring as Mode;
+                let mut modes = row().bg(self.c("hover")).rounded(px(7.)).p(px(2.));
+                for (id, mode, label) in [
+                    (
+                        "monitor-auto",
+                        Mode::Auto,
+                        self.tr("Автоматически", "Automatic"),
+                    ),
+                    ("monitor-on", Mode::On, self.tr("Вкл.", "On")),
+                    ("monitor-off", Mode::Off, self.tr("Выкл.", "Off")),
+                ] {
+                    modes = modes.child(self.segment(
+                        id,
+                        label,
+                        s.resource_monitoring == mode,
+                        cx,
+                        move |v, _, cx| {
+                            if let Some(Kind::Edit(server)) = v.modal.as_mut().map(|m| &mut m.kind)
+                            {
+                                server.resource_monitoring = mode;
+                                cx.notify();
+                            }
+                        },
+                    ));
+                }
+                let hint = match s.resource_monitoring {
+                    Mode::Auto => self.tr("Пропускать опрос Linux для интерактивного SSH агента и при обнаружении CLI сетевого устройства.", "Skip Linux probes for interactive AI sessions and detected network CLIs."),
+                    Mode::On => self.tr("Запрашивать загрузку Linux в активной вкладке при видимой строке состояния.", "Query Linux metrics for the active tab when the status bar is visible."),
+                    Mode::Off => self.tr("Не отправлять команды сбора метрик. Состояние SSH останется видно.", "Skip resource probes. SSH status remains visible."),
+                };
+                body = body
+                    .child(self.setting(
+                        self.tr("Мониторинг ресурсов", "Resource monitoring"),
+                        hint,
+                        modes,
+                    ))
+                    .child(self.link_settings(true, cx));
             }
             3 => {
                 body = body.gap(px(12.)).child(note(editor("forwardingHint")));

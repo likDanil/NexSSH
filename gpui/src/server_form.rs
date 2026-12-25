@@ -132,6 +132,35 @@ mod tests {
     use super::{Core, ForwardRow, Secrets, Server, ServerForm, request, save};
 
     #[test]
+    fn resource_modes_roundtrip_by_server_and_legacy_profiles_use_auto() {
+        use nexssh_core::model::ResourceMonitoring as Mode;
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::with_secrets(dir.path(), Secrets::in_memory()).unwrap();
+        let mut profile: Server = serde_json::from_str(r#"{"host":"router.test"}"#).unwrap();
+        assert_eq!(profile.resource_monitoring, Mode::Auto);
+        let mut ids = Vec::new();
+        for (i, mode) in [Mode::Off, Mode::On, Mode::Auto].into_iter().enumerate() {
+            profile.resource_monitoring = mode;
+            let f = ServerForm {
+                host: format!("lab{i}.test"),
+                port: "22".into(),
+                auth: "auto".into(),
+                ..Default::default()
+            };
+            let saved = save(
+                &core,
+                request(&core, &profile, &f, std::iter::empty(), "en").unwrap(),
+            )
+            .unwrap()
+            .server;
+            ids.push((saved.id, mode));
+        }
+        let reloaded = Core::with_secrets(dir.path(), Secrets::in_memory()).unwrap();
+        for (id, mode) in ids {
+            assert_eq!(reloaded.store.get(&id).unwrap().resource_monitoring, mode);
+        }
+    }
+    #[test]
     fn typed_jump_and_secrets_survive_an_edit_without_entering_the_profile() {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::with_secrets(dir.path(), Secrets::in_memory()).unwrap();

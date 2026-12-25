@@ -695,6 +695,7 @@ mod tests {
                 had_session: true,
                 ..Default::default()
             },
+            interactive_agent: false,
             slot: getrandom::u64().expect("tab identifier"),
             pinned: false,
             panel: Default::default(),

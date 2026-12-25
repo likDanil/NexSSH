@@ -1031,6 +1031,24 @@ impl Client {
                             .forget_interactive_server(&saved.id);
                     }
                     self.servers = self.core.store.snapshot();
+                    // Apply just the monitoring policy to live tabs, without rebinding a
+                    // connection to any other edited address, credential or port.
+                    let mut refresh = false;
+                    for tab in &mut self.tabs {
+                        if let Some(profile) = tab.server.as_mut()
+                            && profile.id == saved.id
+                            && (profile.resource_monitoring != saved.resource_monitoring
+                                || profile.agent_interactive_ssh != saved.agent_interactive_ssh)
+                        {
+                            profile.resource_monitoring = saved.resource_monitoring;
+                            profile.agent_interactive_ssh = saved.agent_interactive_ssh;
+                            self.metrics.retain(|id| id != tab.id);
+                            refresh |= self.active == Some(tab.id);
+                        }
+                    }
+                    if refresh {
+                        self.monitor_active();
+                    }
                     if m.connect_after {
                         self.connect(Some(saved), None, w, cx)
                     }
