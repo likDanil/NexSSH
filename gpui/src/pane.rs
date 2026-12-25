@@ -189,6 +189,7 @@ impl Client {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                    v.clear_transcript();
                     w.focus(&v.focus);
                     let (row, col) = v.coords(e.position);
                     if let Some(t) = v.current() {
@@ -290,6 +291,7 @@ impl Client {
         if data.is_empty() {
             return;
         }
+        self.clear_transcript();
         self.user_input(id);
         if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
             t.term.lock().unwrap().follow_output();
@@ -302,6 +304,18 @@ impl Client {
     pub fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let m = k.modifiers;
+        if self.modal.is_none()
+            && self.focus.is_focused(w)
+            && m.control
+            && k.key == "c"
+            && !self.integration.hidden
+            && !self.commands_collapsed
+            && self.copy_transcript(cx)
+        {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.find_key(k, w, cx) {
             cx.stop_propagation();
             w.prevent_default();
@@ -426,9 +440,7 @@ impl Client {
         if m.control && m.shift {
             match k.key.as_str() {
                 "r" => {
-                    if let Err(e) = self.core.sessions.reconnect(tab.id) {
-                        self.notice = e.to_string()
-                    }
+                    self.retry(tab.id, false, w, cx);
                     cx.notify();
                     return;
                 }
@@ -466,9 +478,7 @@ impl Client {
             return self.paste(w, cx);
         }
         if k.key == "enter" && matches!(tab.status, SessionStatus::Disconnected) {
-            if let Err(e) = self.core.sessions.reconnect(tab.id) {
-                self.notice = e.to_string()
-            }
+            self.retry(tab.id, false, w, cx);
             cx.notify();
             return;
         }

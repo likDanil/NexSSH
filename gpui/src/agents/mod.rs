@@ -23,6 +23,10 @@ mod http;
 pub(crate) mod local;
 mod rpc;
 mod tools;
+#[cfg(nexssh_s3)]
+pub fn catalog() -> Vec<serde_json::Value> {
+    tools::list()
+}
 
 pub(crate) const INTERACTIVE_APPROVAL: &str = "interactive_ssh";
 
@@ -299,7 +303,7 @@ struct Inner {
     /// "Don't ask again": caller key and server id.
     owners: HashMap<u64, String>,
     stops: HashMap<u64, oneshot::Sender<()>>,
-    trusted: HashSet<(String, String)>,
+    trusted: HashSet<(String, String, SessionId)>,
     ssh_tabs: HashMap<SessionId, InteractiveTab>,
     next_id: u64,
 }
@@ -580,8 +584,7 @@ impl Agents {
 
     // ---- questions --------------------------------------------------------------------
 
-    /// Whether the user lets `caller` do this on `server`: asked unless the server allows
-    /// anything, or the user said not to ask this agent again. `Err` says why not.
+    #[cfg(test)]
     async fn ask(
         &self,
         caller: &Caller,
@@ -591,13 +594,13 @@ impl Agents {
         preview: Option<String>,
     ) -> Result<(), String> {
         match server.agents {
-            AgentAccess::Allow => return Ok(()),
-            AgentAccess::Off => return Err(tools::not_shared(&server.name)),
-            AgentAccess::Ask => {}
+            AgentAccess::Allow => Ok(()),
+            AgentAccess::Off => Err(tools::not_shared(&server.name)),
+            AgentAccess::Ask => self
+                .confirm(caller, &server.id, &server.name, tool, detail, preview)
+                .await
+                .map(|_| ()),
         }
-        self.confirm(caller, &server.id, &server.name, tool, detail, preview)
-            .await
-            .map(|_| ())
     }
 
     async fn confirm(
@@ -609,20 +612,11 @@ impl Agents {
         detail: &str,
         preview: Option<String>,
     ) -> Result<bool, String> {
-        let tab_scoped = matches!(tool, INTERACTIVE_APPROVAL | local::TOOL);
-        let once = tool.starts_with("s3_");
-        let remember_key =
-            (!once && !tab_scoped).then(|| (caller.key.clone(), target_id.to_string()));
-        let can_remember = !once && (!tab_scoped || caller.tab_approval_key().is_some());
+        let tab_scoped = !tool.starts_with("s3_");
+        let can_remember = tab_scoped && caller.tab_approval_key().is_some();
         let (tx, rx) = oneshot::channel();
         let _withdraw = {
             let mut inner = lock(&self.inner);
-            if remember_key
-                .as_ref()
-                .is_some_and(|key| inner.trusted.contains(key))
-            {
-                return Ok(false);
-            }
             let id = inner.next_id();
             let request = Request {
                 expires: std::time::Instant::now() + tools::ANSWER_TIMEOUT,
@@ -657,12 +651,6 @@ impl Agents {
             Ok(Err(_)) => return Err(tools::NOT_ANSWERED.to_string()),
             Err(_) => return Err(tools::NOT_ANSWERED_IN_TIME.to_string()),
         };
-        if answer.allow
-            && answer.remember
-            && let Some(key) = remember_key
-        {
-            lock(&self.inner).trusted.insert(key);
-        }
         if answer.allow {
             Ok(answer.remember && can_remember)
         } else {
@@ -699,7 +687,7 @@ impl Agents {
     /// The server's access changed (or it was deleted): "don't ask again" no longer applies.
     pub fn forget_server(&self, server_id: &str) {
         let mut inner = lock(&self.inner);
-        inner.trusted.retain(|(_, server)| server != server_id);
+        inner.trusted.retain(|(_, server, _)| server != server_id);
         Self::forget_interactive(&mut inner, server_id);
     }
 
@@ -731,7 +719,10 @@ impl Agents {
     }
 
     pub fn close_ssh_tab(&self, tab: SessionId) {
-        lock(&self.inner).ssh_tabs.remove(&tab);
+        let mut inner = lock(&self.inner);
+        inner.ssh_tabs.remove(&tab);
+        inner.trusted.retain(|(_, _, id)| *id != tab);
+        inner.requests.retain(|(req, _)| req.tab != Some(tab));
     }
 
     fn ssh_tab_is_open(&self, id: SessionId, server: &str) -> bool {
@@ -765,6 +756,14 @@ impl Agents {
         }
     }
 
+    fn trust_ssh(&self, caller: &Caller, server: &str, tab: SessionId) {
+        let mut inner = lock(&self.inner);
+        if let Some(key) = caller.tab_approval_key()
+            && inner.ssh_tabs.get(&tab).is_some_and(|t| t.server == server)
+        {
+            inner.trusted.insert((key.into(), server.into(), tab));
+        }
+    }
     fn remember_interactive(&self, caller: &Caller, server: &str, tab: SessionId) {
         if let Some(key) = caller.tab_approval_key()
             && let Some(target) = lock(&self.inner).ssh_tabs.get_mut(&tab)
@@ -938,7 +937,7 @@ impl Agents {
     pub(crate) fn grants(&self, tab: SessionId, server: &str, key: &str) -> (bool, bool) {
         let inner = lock(&self.inner);
         (
-            inner.trusted.contains(&(key.into(), server.into())),
+            inner.trusted.contains(&(key.into(), server.into(), tab)),
             inner
                 .ssh_tabs
                 .get(&tab)
@@ -953,7 +952,7 @@ impl Agents {
                 s.approved_agents.remove(key);
             }
         } else {
-            inner.trusted.remove(&(key.into(), server.into()));
+            inner.trusted.remove(&(key.into(), server.into(), tab));
         }
     }
 
@@ -1116,6 +1115,20 @@ mod tests {
             assert_eq!(confirm.await.unwrap(), name.is_some());
             assert!(lock(&agents.inner).trusted.is_empty());
         }
+    }
+
+    #[test]
+    fn regular_grants_expire_with_the_approved_tab() {
+        let a = Agents::default();
+        let c = a.stateless(Some("one"));
+        a.register_ssh_tab(1, "host");
+        a.register_ssh_tab(2, "host");
+        a.trust_ssh(&c, "host", 1);
+        assert_eq!(a.grants(1, "host", &c.key), (true, false));
+        assert!(!a.grants(2, "host", &c.key).0);
+        assert!(!a.grants(1, "host", "other").0);
+        a.close_ssh_tab(1);
+        assert!(!a.grants(1, "host", &c.key).0);
     }
 
     #[test]

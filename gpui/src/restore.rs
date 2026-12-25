@@ -15,11 +15,11 @@ impl Client {
                 let target=t.pending_target.clone().unwrap_or_else(||match &t.server{
                     Some(s) if !s.id.is_empty()=>json!({"serverId":s.id}),
                     Some(s)=>json!({"destination":s.destination()}),
-                    None=>json!({"local":{"profile":self.shells.iter().find(|p|p.name==t.title).map(|p|&p.id)}})
+                    None=>json!({"local":{"profile":self.shells.iter().find(|p|p.name==t.title).map(|p|p.id.as_str()).or(Some("custom"))}})
                 });
                 json!({"kind":if t.remote{"ssh"}else{"local"},"title":t.title,"target":target,"subtitle":""})
             }).collect::<Vec<_>>();
-            json!({"tabs":items,"reopenOnce":self.options.text("restoreTabs")=="never","active":self.tabs.iter().position(|t|Some(t.id)==self.active)})
+            json!({"tabs":items,"mode":self.links.exit,"reopenOnce":self.options.text("restoreTabs")=="never","active":self.tabs.iter().position(|t|Some(t.id)==self.active)})
         } else {
             Value::Null
         };
@@ -74,6 +74,12 @@ impl Client {
     pub(super) fn restore_tabs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let saved = self.options.value["lastTabs"].take();
         let mut active = None;
+        let mode = saved["mode"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.options.value["connectionRules"]["startup"].as_str())
+            .unwrap_or("quiet")
+            .to_owned();
         for (index, item) in saved["tabs"]
             .as_array()
             .into_iter()
@@ -117,6 +123,12 @@ impl Client {
                 active = Some(id)
             }
             self.tabs.push(Tab {
+                panel: Default::default(),
+                link: connections::Link {
+                    queued: !remote || mode != "manual",
+                    quiet: remote && mode == "quiet",
+                    ..Default::default()
+                },
                 bucket: None,
                 local_shell: None,
                 id,
@@ -139,24 +151,60 @@ impl Client {
     }
 
     pub(super) fn resume_tab(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active {
+            self.resume_id(id, false, w, cx);
+        }
+    }
+    pub fn resume_id(
+        &mut self,
+        id: SessionId,
+        background: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<SessionId> {
         let Some(index) = self
             .tabs
             .iter()
-            .position(|t| Some(t.id) == self.active && t.pending_target.is_some())
+            .position(|t| t.id == id && t.pending_target.is_some())
         else {
-            return;
+            return None;
         };
+        self.tabs[index].link.queued = false;
+        let quiet = background && self.tabs[index].link.quiet;
         let tab = &self.tabs[index];
         let target = tab.pending_target.as_ref().unwrap();
-        let shell = target["local"]["profile"]
-            .as_str()
-            .and_then(|name| self.shells.iter().position(|s| s.id == name));
+        let shell = target["local"]["profile"].as_str().and_then(|name| {
+            if name == "custom" {
+                Some(self.shells.len())
+            } else {
+                self.shells.iter().position(|s| s.id == name)
+            }
+        });
         let before = self.tabs.len();
-        self.connect(tab.server.clone(), shell, w, cx);
-        if self.tabs.len() > before {
-            let tab = self.tabs.pop().unwrap();
-            self.tabs[index] = tab;
-            self.tabs_scroll.scroll_to_item(index);
+        self.hub.background = true;
+        let mut target = tab.server.clone();
+        if background && let Some(server) = target.as_mut() {
+            server.startup_commands = None;
         }
+        self.connect(target, shell, w, cx);
+        self.hub.background = false;
+        if self.tabs.len() == before {
+            return None;
+        }
+        let mut tab = self.tabs.pop().unwrap();
+        let live = tab.id;
+        tab.server = self.tabs[index].server.clone();
+        tab.link.quiet = quiet;
+        self.tabs[index] = tab;
+        if self.active == Some(id) {
+            if background {
+                self.active = Some(live);
+                self.monitor_active();
+            } else {
+                self.select(Some(live), w, cx);
+            }
+        }
+        cx.notify();
+        Some(live)
     }
 }

@@ -69,50 +69,52 @@ impl Client {
                     group
                 };
                 list = list.child(
-                    row()
-                        .id(SharedString::from(format!("group-{side}-{group}")))
-                        .w_full()
-                        .h(px(32.))
-                        .px(px(4.))
-                        .gap(px(8.))
-                        .rounded(px(7.))
-                        .text_size(px(12.))
-                        .text_color(muted)
-                        .cursor_pointer()
-                        .hover(move |r| r.bg(hover))
-                        .child(
-                            icon(if collapsed {
-                                "chevronRight"
-                            } else {
-                                "chevronDown"
-                            })
-                            .size(px(12.))
-                            .text_color(muted),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(name.to_string()),
-                        )
-                        .child(
-                            div()
-                                .mr(px(4.))
-                                .child((entries.len() + profiles.len()).to_string()),
-                        )
-                        .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                            if !v.collapsed.remove(&key) {
-                                v.collapsed.insert(key.clone());
-                            }
-                            cx.notify()
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |v, _, w, cx| {
-                                v.dialog(Kind::Group(edit.clone()), w, cx)
-                            }),
-                        ),
+                    self.draggable(
+                        row().id(SharedString::from(format!("group-{side}-{group}"))),
+                        reorder::Item::Group(group.into()),
+                        name,
+                        cx,
+                    )
+                    .w_full()
+                    .h(px(32.))
+                    .px(px(4.))
+                    .gap(px(8.))
+                    .rounded(px(7.))
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .cursor_pointer()
+                    .hover(move |r| r.bg(hover))
+                    .child(
+                        icon(if collapsed {
+                            "chevronRight"
+                        } else {
+                            "chevronDown"
+                        })
+                        .size(px(12.))
+                        .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name.to_string()),
+                    )
+                    .child(
+                        div()
+                            .mr(px(4.))
+                            .child((entries.len() + profiles.len()).to_string()),
+                    )
+                    .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                        if !v.collapsed.remove(&key) {
+                            v.collapsed.insert(key.clone());
+                        }
+                        cx.notify()
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |v, _, w, cx| v.dialog(Kind::Group(edit.clone()), w, cx)),
+                    ),
                 );
                 if collapsed {
                     continue;
@@ -223,17 +225,14 @@ impl Client {
                     .tabs
                     .iter()
                     .filter(|t| t.server.as_ref().is_some_and(|r| r.id == id))
-                    .map(|t| t.status)
-                    .max_by_key(|s| match s {
-                        SessionStatus::Connected => 2,
-                        SessionStatus::Connecting => 1,
+                    .max_by_key(|t| match t.status {
+                        SessionStatus::Connected => 4,
+                        SessionStatus::Connecting => 3,
+                        _ if t.link.next.is_some() => 2,
+                        _ if t.link.lost => 1,
                         _ => 0,
                     });
-                let dot = self.c(match state {
-                    Some(SessionStatus::Connected) => "green",
-                    Some(SessionStatus::Connecting) => "amber",
-                    _ => "text-3",
-                });
+                let dot = state.map_or_else(|| self.c("text-3"), |t| self.dot_color(t, true));
                 let label = div()
                     .font_weight(FontWeight::NORMAL)
                     .truncate()
@@ -244,8 +243,13 @@ impl Client {
                     AuthKind::Auto => self.tr("Авто", "Auto"),
                     AuthKind::Agent => self.tr("Агент", "Agent"),
                 };
-                let mut item = row()
-                    .id(SharedString::from(format!("server-{side}-{id}")))
+                let mut item = self
+                    .draggable(
+                        row().id(SharedString::from(format!("server-{side}-{id}"))),
+                        reorder::Item::Server(id.clone(), group.into()),
+                        &s.name,
+                        cx,
+                    )
                     .relative()
                     .w_full()
                     .h(px(if side { 40. } else { 38. }))
@@ -604,8 +608,33 @@ impl Client {
                             .flex_1()
                             .text_size(px(11.))
                             .text_color(muted)
-                            .window_control_area(WindowControlArea::Drag)
-                            .child(env!("CARGO_PKG_VERSION")),
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("version")
+                                    .cursor_pointer()
+                                    .child(env!("CARGO_PKG_VERSION"))
+                                    .on_click(cx.listener(|v, e: &ClickEvent, w, cx| {
+                                        if e.click_count() == 2 {
+                                            v.dialog(Kind::Settings, w, cx);
+                                            if let Some(m) = v.modal.as_mut() {
+                                                m.page = dialogs::panels::ABOUT;
+                                            }
+                                            cx.notify()
+                                        }
+                                    })),
+                            )
+                            .when(self.updater.offer(), |r| {
+                                r.child(div().size(px(5.)).rounded_full().bg(self.c("amber")))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h_full()
+                                    .window_control_area(WindowControlArea::Drag),
+                            ),
                     )
                     .child(self.bell(cx))
                     .child(self.toggle(cx)),

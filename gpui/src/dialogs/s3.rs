@@ -186,6 +186,8 @@ impl Client {
         })
         .detach();
         self.tabs.push(Tab {
+            panel: Default::default(),
+            link: Default::default(),
             pending_target: None,
             local_shell: None,
             id,

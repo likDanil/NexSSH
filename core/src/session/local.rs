@@ -429,6 +429,7 @@ mod tests {
                     status: SessionStatus::Disconnected,
                     message,
                     failed,
+                    ..
                 }) => break (message.unwrap_or_default(), failed),
                 Ev::Event(_) => {}
             }

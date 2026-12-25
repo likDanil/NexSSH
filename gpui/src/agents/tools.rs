@@ -542,11 +542,23 @@ where
     };
     let mut tab = None;
     let mut remembered = false;
+    let regular = matches!(&ask, Some(Confirmation::ServerAccess(_)));
     let approval = match ask {
-        Some(Confirmation::ServerAccess(preview)) => agents
-            .ask(caller, &server, tool, detail, preview)
-            .await
-            .map(|_| false),
+        Some(Confirmation::ServerAccess(preview)) => match server.agents {
+            AgentAccess::Allow => Ok(false),
+            AgentAccess::Off => Err(not_shared(&server.name)),
+            AgentAccess::Ask => {
+                tab = app.core.sessions.connected(&server.id);
+                remembered = tab.is_some_and(|id| agents.grants(id, &server.id, &caller.key).0);
+                if remembered {
+                    Ok(false)
+                } else {
+                    agents
+                        .confirm(caller, &server.id, &server.name, tool, detail, preview)
+                        .await
+                }
+            }
+        },
         Some(Confirmation::InteractiveRequest) => {
             (tab, remembered) =
                 agents.interactive_tab(caller, &server.id, app.core.sessions.connected(&server.id));
@@ -599,11 +611,19 @@ where
         noted.end(ActivityStatus::Denied, None, None);
         return Outcome::error(not_shared(&server.name));
     }
-    if remembered && !agents.interactive_tab(caller, &server.id, Some(session)).1 {
+    if remembered
+        && !(if regular {
+            agents.grants(session, &server.id, &caller.key).0
+        } else {
+            agents.interactive_tab(caller, &server.id, Some(session)).1
+        })
+    {
         noted.end(ActivityStatus::Denied, None, None);
-        return Outcome::error("Interactive SSH permission for this tab was revoked.");
+        return Outcome::error("SSH permission for this tab was revoked.");
     }
-    if remember {
+    if remember && regular {
+        agents.trust_ssh(caller, &server.id, session);
+    } else if remember {
         agents.remember_interactive(caller, &server.id, session);
     }
     agents.update(noted.id, |a| {

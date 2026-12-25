@@ -68,6 +68,15 @@ pub(crate) async fn run(
                 Control::Stop => None,
             },
         };
+        // Never retry authentication errors, changed keys, cancellations or wrapped jump errors.
+        let retryable = matches!(&attempt, Some(Ok(_)))
+            || (server.jump_host.is_none()
+                && matches!(
+                    &attempt,
+                    Some(Err(Error::Disconnected(_)
+                        | Error::Timeout(_)
+                        | Error::Io(_)))
+                ));
         let outcome = match attempt {
             None => Outcome::Ended(i18n::disconnected()),
             Some(Ok(conn)) => {
@@ -95,7 +104,7 @@ pub(crate) async fn run(
             Outcome::Ended(reason) => (reason, false),
             Outcome::Failed(reason) => (reason, true),
         };
-        ctx.disconnected(reason, failed);
+        ctx.disconnected_with_retry(reason, failed, retryable && failed);
         match idle(&mut rx, &mut size, false).await {
             Control::Close => break,
             Control::Reconnect(updated) => {

@@ -198,7 +198,7 @@ impl Hub {
         }
         s
     }
-    fn notify(&mut self, w: &Window, sound: bool, attention: bool) {
+    pub(crate) fn notify(&mut self, w: &Window, sound: bool, attention: bool) {
         #[cfg(windows)]
         if attention && self.config.flash && !w.is_window_active() {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -671,6 +671,13 @@ impl Client {
                 s.input = true;
                 count += 1;
             }
+            if t.link.alert && !t.link.requires_login {
+                count += 1;
+            }
+            if t.link.requires_login {
+                count += 1;
+                s.input = true;
+            }
             s.key = self.core.sessions.sudo_active(t.id);
             if s.key {
                 s.level = s.level.max(1);
@@ -723,6 +730,13 @@ impl Client {
                     });
                 }
                 for t in &self.tabs {
+                    if t.remote && (t.link.alert || t.link.requires_login) {
+                        rows.push(EventRow {
+                            level: if t.link.recovered.is_some() { 2 } else { 4 },
+                            detail: t.link.text(!r).into(),
+                            ..row(&format!("term:{}", t.id), &t.title)
+                        });
+                    }
                     if let Some(hit) = h.watches.get(&t.id).and_then(|w| w.hit.as_ref()) {
                         rows.push(EventRow {
                             more: true,

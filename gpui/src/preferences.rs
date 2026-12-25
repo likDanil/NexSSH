@@ -28,7 +28,9 @@ impl Settings {
         for profile in [legacy, native, prefs["options"].clone()] {
             if let Some(fields) = profile.as_object() {
                 for (key, item) in fields {
-                    if key == "activityCenter" || value.get(key).is_some() {
+                    if matches!(key.as_str(), "activityCenter" | "connectionRules")
+                        || value.get(key).is_some()
+                    {
                         merge(&mut value, serde_json::json!({(key):item}));
                     }
                 }

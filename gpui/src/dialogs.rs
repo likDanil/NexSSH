@@ -10,7 +10,7 @@ mod server_form;
 mod session_tools;
 use super::*;
 use gpui::prelude::*;
-use layout::row;
+use layout::{icon, row};
 #[derive(Clone)]
 pub enum Kind {
     S3(s3::Page),
@@ -42,6 +42,7 @@ pub enum Kind {
     Load,
     Restore(Arc<nexssh_core::backup::Backup>),
     Group(String),
+    CloneGroup(String, bool),
     Ungroup(String),
     History,
     Tabs,
@@ -113,6 +114,7 @@ impl Modal {
             Kind::Load => "Открыть",
             Kind::Restore(_) => "Заменить серверы",
             Kind::Group(_) => "Сохранить",
+            Kind::CloneGroup(..) => "Создать копию",
             Kind::Ungroup(_) => "Убрать группу",
             Kind::FileMenu(_) | Kind::Tabs | Kind::TabOptions(_) | Kind::Session => "",
             Kind::Permission(_) => "Разрешить",
@@ -378,10 +380,11 @@ impl Client {
                     command,
                 } => {
                     body = format!(
-                        "{agent} · {server} ({user}@{host})\n\n{}\n\n{command}",
+                        "{agent} · {server} ({user}@{host})\n\n{}",
                         i18n::tr("agents.sudo.session", lang)
                     );
                     can_remember = true;
+                    field(&i18n::tr("agents.sudo.command", lang), command, false);
                     field(&i18n::tr("agents.sudo.password", lang), "", true);
                     self.tr("Подтверждение sudo", "Confirm sudo")
                 }
@@ -538,6 +541,15 @@ impl Client {
                 field("Введите ДА", "", false);
                 "Восстановить серверы?"
             }
+            Kind::CloneGroup(name, members) => {
+                field("Название новой группы", &format!("{name} — копия"), false);
+                if *members {
+                    body = "Будут скопированы профили SSH. Доступ ИИ в копиях выключен.".into();
+                    "Дублировать с серверами"
+                } else {
+                    "Дублировать группу"
+                }
+            }
             Kind::Group(name) => {
                 field("Группа", name, false);
                 if name.is_empty() {
@@ -655,6 +667,13 @@ impl Client {
             .detach();
         }
         let edit = matches!(kind, Kind::Edit(_));
+        if let Kind::Edit(s) = &kind {
+            self.links.editing = connections::specific(&self.options.value, &s.id);
+            self.links.expanded = false;
+        }
+        if matches!(kind, Kind::Quit) {
+            self.links.exit.clear();
+        }
         if edit {
             let lang = if self.english { "en" } else { "ru" };
             for (i, key) in [
@@ -755,7 +774,9 @@ impl Client {
             .detach();
         }
         if !matches!(kind, Kind::Settings)
-            && let Some((_, f)) = fields.get(usize::from(edit))
+            && let Some((_, f)) = fields.get(usize::from(
+                edit || matches!(kind, Kind::Auth(_, Prompt::Sudo { .. })),
+            ))
         {
             let f = if matches!(kind, Kind::Forward) {
                 &fields[2].1
@@ -938,6 +959,15 @@ impl Client {
                 cx,
             ) {
                 Ok((saved, warning, access_changed)) => {
+                    if self.links.editing.mode != 0 {
+                        self.options.value["connectionRules"]["servers"][&saved.id] =
+                            serde_json::json!(self.links.editing);
+                    } else if let Some(obj) =
+                        self.options.value["connectionRules"]["servers"].as_object_mut()
+                    {
+                        obj.remove(&saved.id);
+                    }
+                    self.save();
                     if access_changed {
                         self.integration.controller.forget_server(&saved.id);
                         self.core.sessions.revoke_server_sudo(Some(&saved.id));
@@ -1065,9 +1095,9 @@ impl Client {
                         check: HostKeyStatus::Revoked,
                         ..
                     } => PromptReply::Cancel,
-                    Prompt::Sudo { command, .. } => PromptReply::Sudo {
-                        command: command.clone(),
-                        password: nexssh_core::exec::SudoPassword::new(values[0].clone()),
+                    Prompt::Sudo { .. } => PromptReply::Sudo {
+                        command: val(0),
+                        password: nexssh_core::exec::SudoPassword::new(values[1].clone()),
                         until_disconnect: remember,
                     },
                     Prompt::HostKey { .. } => PromptReply::HostKey {
@@ -1119,6 +1149,10 @@ impl Client {
                         ));
                     });
                 }
+            }
+            Kind::CloneGroup(from, members) => {
+                self.core.store.duplicate_group(from, &val(0), *members)?;
+                self.servers = self.core.store.snapshot();
             }
             Kind::Group(from) => {
                 anyhow::ensure!(!val(0).is_empty(), "Укажите название");
@@ -1340,22 +1374,46 @@ impl Client {
             );
         }
         if m.can_remember {
-            content = content.child(self.btn(
-                "remember",
-                if m.remember { "check" } else { "lock" },
-                if matches!(m.kind, Kind::Auth(_, Prompt::Sudo { .. })) {
-                    self.tr("Разрешить до отключения SSH", "Allow until SSH disconnects")
-                } else if m.remember {
-                    "Запомнить ✓"
-                } else {
-                    "Запомнить"
-                },
-                cx,
-                |v, _, _| {
-                    let m = v.modal.as_mut().unwrap();
-                    m.remember = !m.remember
-                },
-            ))
+            let label = match &m.kind {
+                Kind::Auth(_, Prompt::Sudo { .. }) => self.tr(
+                    "Разрешать этому агенту до отключения SSH",
+                    "Allow this agent until SSH disconnects",
+                ),
+                Kind::Permission(_) => self.tr(
+                    "Разрешать этому агенту до закрытия вкладки",
+                    "Allow this agent until the tab closes",
+                ),
+                _ => self.tr("Запомнить", "Remember"),
+            };
+            content = content.child(
+                row()
+                    .id("remember")
+                    .py_1()
+                    .gap_2()
+                    .cursor_pointer()
+                    .child(
+                        row()
+                            .size(px(16.))
+                            .flex_shrink_0()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(self.c(if m.remember { "primary" } else { "text-2" }))
+                            .when(m.remember, |b| {
+                                b.bg(self.c("primary")).child(
+                                    icon("check")
+                                        .size(px(13.))
+                                        .text_color(self.c("primary-text")),
+                                )
+                            }),
+                    )
+                    .child(label)
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        let m = v.modal.as_mut().unwrap();
+                        m.remember = !m.remember;
+                        cx.notify()
+                    })),
+            );
         }
         if matches!(m.kind, Kind::Tabs) {
             for t in &self.tabs {
@@ -1397,6 +1455,38 @@ impl Client {
             && !name.is_empty()
         {
             let group = name.clone();
+            content = content.child(self.btn(
+                "group-add",
+                "plus",
+                self.tr("Добавить сервер", "Add server"),
+                cx,
+                move |v, w, cx| {
+                    v.dialog(
+                        Kind::Edit(Box::new(Server {
+                            group: group.clone(),
+                            ..Server::default()
+                        })),
+                        w,
+                        cx,
+                    );
+                },
+            ));
+            for members in [false, true] {
+                let from = name.clone();
+                let label = if members {
+                    self.tr("Дублировать с серверами", "Duplicate with servers")
+                } else {
+                    self.tr("Дублировать пустую группу", "Duplicate group only")
+                };
+                content = content.child(self.btn(
+                    format!("clone-{members}"),
+                    "duplicate",
+                    label,
+                    cx,
+                    move |v, w, cx| v.dialog(Kind::CloneGroup(from.clone(), members), w, cx),
+                ));
+            }
+            let group = name.clone();
             footer = footer
                 .child(self.btn("ungroup", "trash", "Убрать", cx, move |v, w, cx| {
                     v.dialog(Kind::Ungroup(group.clone()), w, cx)
@@ -1429,9 +1519,28 @@ impl Client {
         ));
         if !m.button().is_empty() {
             footer = footer.child(
-                self.btn("submit", "", m.button(), cx, |v, w, cx| v.submit(w, cx))
-                    .bg(self.c("primary"))
-                    .text_color(self.c("primary-text")),
+                self.btn(
+                    "submit",
+                    "",
+                    if matches!(
+                        m.kind,
+                        Kind::Permission(_) | Kind::Auth(_, Prompt::Sudo { .. })
+                    ) {
+                        if !m.remember {
+                            self.tr("Разрешить один раз", "Allow once")
+                        } else if matches!(m.kind, Kind::Permission(_)) {
+                            self.tr("До закрытия вкладки", "Until tab closes")
+                        } else {
+                            self.tr("До отключения SSH", "Until disconnect")
+                        }
+                    } else {
+                        m.button()
+                    },
+                    cx,
+                    |v, w, cx| v.submit(w, cx),
+                )
+                .bg(self.c("primary"))
+                .text_color(self.c("primary-text")),
             )
         }
         div()

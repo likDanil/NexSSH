@@ -32,6 +32,7 @@ mod secure_tunnel;
 use preferences as settings;
 mod agent_host;
 mod buckets;
+mod connections;
 mod detection;
 mod dialogs;
 #[cfg(windows)]
@@ -49,8 +50,10 @@ mod monitor;
 mod navigation;
 mod pane;
 mod preferences;
+mod reorder;
 mod restore;
 mod terminal;
+mod transcript;
 mod updates;
 mod window_frame;
 
@@ -88,12 +91,28 @@ enum Message {
     Shells(Vec<ShellProfile>),
 }
 struct Sink {
+    seen: std::sync::atomic::AtomicBool,
+    separator: Option<&'static str>,
     token: usize,
     term: Arc<Mutex<Terminal>>,
     tx: Sender<Message>,
 }
 impl EventSink for Sink {
     fn event(&self, event: SessionEvent) {
+        // Serialize the marker with terminal bytes so it always precedes the new prompt.
+        if let Some(msg) = self.separator
+            && matches!(
+                event,
+                SessionEvent::Status {
+                    status: SessionStatus::Connected,
+                    ..
+                }
+            )
+            && self.seen.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            let stamp = chrono::Local::now().format("%H:%M:%S");
+            self.output(format!("\r\n──── {msg} · {stamp} ────\r\n").into_bytes());
+        }
         let _ = self.tx.try_send(Message::Event(self.token, event));
     }
     fn output(&self, bytes: Vec<u8>) {
@@ -108,6 +127,8 @@ impl EventSink for Sink {
     }
 }
 struct Tab {
+    link: connections::Link,
+    panel: transcript::Panel,
     bucket: Option<Box<dialogs::s3::State>>,
     local_shell: Option<nexssh_core::LocalCommand>,
     pending_target: Option<serde_json::Value>,
@@ -130,6 +151,7 @@ struct Files {
     busy: bool,
 }
 struct Client {
+    links: connections::Controls,
     buckets: Vec<buckets::Profile>,
     s3: dialogs::s3::State,
     hub: dialogs::activity::Hub,
@@ -406,6 +428,7 @@ impl Client {
                 .clamp(1., 2.) as f32,
             monitor: None,
             epoch: 0,
+            links: Default::default(),
             metrics: Default::default(),
             metric_hover: None,
             show_status: prefs["status"]
@@ -470,9 +493,29 @@ impl Client {
         v.set_language(w, cx);
         cx.spawn_in(w, async move |view, cx| {
             loop {
+                Timer::after(Duration::from_millis(115)).await;
+                if view
+                    .update_in(cx, |v, _, cx| {
+                        if v.tabs.iter().any(|t| {
+                            t.status == SessionStatus::Connecting
+                                || t.link.lost && !t.link.exhausted
+                        }) {
+                            cx.notify()
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn_in(w, async move |view, cx| {
+            loop {
                 Timer::after(Duration::from_millis(530)).await;
                 if view
                     .update_in(cx, |v, w, cx| {
+                        v.tick_links(w, cx);
                         v.activity_tick(w, cx);
                         #[cfg(windows)]
                         v.poll_drag(cx);
@@ -729,6 +772,22 @@ impl Client {
         self.tabs.iter().find(|t| Some(t.id) == self.active)
     }
     fn select(&mut self, id: Option<SessionId>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.active != id {
+            if let Some(old) = self.tabs.iter_mut().find(|t| Some(t.id) == self.active) {
+                old.panel.hidden = self.integration.hidden;
+                old.panel.collapsed = self.commands_collapsed;
+                old.panel.fraction = self.commands_fraction;
+                old.panel.dragging = false;
+            }
+            let p = self
+                .tabs
+                .iter()
+                .find(|t| Some(t.id) == id)
+                .map(|t| &t.panel);
+            self.integration.hidden = p.is_some_and(|p| p.hidden);
+            self.commands_collapsed = p.is_some_and(|p| p.collapsed);
+            self.commands_fraction = p.map_or(1. / 3., |p| p.fraction);
+        }
         self.active = id;
         if self.auto_hide {
             self.sidebar = id.is_none()
@@ -851,6 +910,10 @@ impl Client {
         t.dirty = false;
         let term = Arc::new(Mutex::new(t));
         let sink = Arc::new(Sink {
+            seen: Default::default(),
+            separator: server
+                .as_ref()
+                .map(|_| self.tr("Новый сеанс SSH", "New SSH session")),
             token,
             term: term.clone(),
             tx: self.tx.clone(),
@@ -881,6 +944,8 @@ impl Client {
             }
         }
         self.tabs.push(Tab {
+            panel: Default::default(),
+            link: Default::default(),
             bucket: None,
             local_shell,
             pending_target: None,
@@ -1073,7 +1138,11 @@ impl Client {
                 if epoch != self.epoch {
                     return;
                 }
-                if let Some(id) = self.active {
+                if let Some(id) = self.active
+                    && self
+                        .current()
+                        .is_some_and(|t| t.status == SessionStatus::Connected)
+                {
                     self.metrics.update(id, *data);
                 }
             }
@@ -1149,7 +1218,10 @@ impl Client {
                 };
                 match e {
                     SessionEvent::Status {
-                        status, message, ..
+                        status,
+                        message,
+                        retryable,
+                        ..
                     } => {
                         if self.smoke && matches!(status, SessionStatus::Connected) {
                             w.on_next_frame(|w, cx| {
@@ -1161,7 +1233,18 @@ impl Client {
                                 }
                             });
                         }
+                        let policy = connections::policy(&self.options.value, t);
+                        if connections::transition(t, status, retryable, &policy) && policy.notify {
+                            self.hub.notify(w, policy.sound, true);
+                        }
+                        if status != SessionStatus::Connected {
+                            self.metrics.retain(|id| id != t.id);
+                        }
+                        self.hub.dirty = true;
                         t.status = status;
+                        if status == SessionStatus::Connected && self.active == Some(t.id) {
+                            self.notice.clear();
+                        }
                         if matches!(status, SessionStatus::Closed | SessionStatus::Disconnected) {
                             self.integration.failed(
                                 t.id,
@@ -1173,6 +1256,7 @@ impl Client {
                             }
                         }
                         if let Some(s) = message {
+                            t.link.reason = s.clone();
                             if self.active == Some(t.id) {
                                 self.notice = s.clone()
                             }
@@ -1200,7 +1284,12 @@ impl Client {
                     SessionEvent::Forwards { forwards } => t.forwards = forwards,
                     SessionEvent::Prompt { id, prompt } => {
                         self.hub.dirty = true;
-                        self.pending.push_back((t.id, id, prompt))
+                        if t.link.quiet && !matches!(prompt, Prompt::Sudo { .. }) {
+                            t.link.requires_login = true;
+                            let _ = self.core.sessions.answer(id, PromptReply::Cancel);
+                        } else {
+                            self.pending.push_back((t.id, id, prompt))
+                        }
                     }
                     SessionEvent::PromptClosed { id } => {
                         self.pending.retain(|p| p.1 != id);
@@ -1344,6 +1433,8 @@ mod tests {
         let (tx, rx) = async_channel::unbounded();
         let term = Arc::new(Mutex::new(Terminal::new(4, 20)));
         let sink = Sink {
+            seen: Default::default(),
+            separator: None,
             token: 1,
             term: term.clone(),
             tx,

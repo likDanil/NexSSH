@@ -161,6 +161,8 @@ pub enum SessionEvent {
         /// For `Disconnected`: the connection failed or was lost, as opposed to ending
         /// normally (the shell exited, the user disconnected or cancelled the login).
         failed: bool,
+        #[serde(skip)]
+        retryable: bool,
     },
     Log {
         level: LogLevel,
@@ -519,15 +521,20 @@ impl SessionCtx {
             status,
             message: None,
             failed: false,
+            retryable: false,
         });
     }
 
     /// Reports that the connection ended; the session stays reconnectable.
     pub fn disconnected(&self, message: String, failed: bool) {
+        self.disconnected_with_retry(message, failed, false)
+    }
+    fn disconnected_with_retry(&self, message: String, failed: bool, retryable: bool) {
         self.event(SessionEvent::Status {
             status: SessionStatus::Disconnected,
             message: Some(message),
             failed,
+            retryable,
         });
     }
 

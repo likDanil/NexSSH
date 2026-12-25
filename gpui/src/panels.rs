@@ -9,7 +9,9 @@ use layout::icon;
 use nexssh_core::AgentAccess;
 
 pub(crate) const NOTIFICATIONS: usize = 6;
-pub(crate) const SETTINGS_PAGES: usize = preferences::catalog::SECTIONS.len() + 1;
+pub(crate) const ABOUT: usize = 8;
+const CONNECTIONS: usize = 9;
+pub(crate) const SETTINGS_PAGES: usize = preferences::catalog::SECTIONS.len() + 2;
 impl Client {
     pub(super) fn backdrop(&self, cx: &mut Context<Self>) -> Div {
         div()
@@ -94,7 +96,7 @@ impl Client {
         }
         tabs
     }
-    pub(super) fn setting(&self, label: &str, detail: &str, control: impl IntoElement) -> Div {
+    pub(crate) fn setting(&self, label: &str, detail: &str, control: impl IntoElement) -> Div {
         let prefs = self
             .modal
             .as_ref()
@@ -150,7 +152,7 @@ impl Client {
             )
             .child(control)
     }
-    pub(super) fn switch(
+    pub(crate) fn switch(
         &self,
         id: impl Into<SharedString>,
         checked: bool,
@@ -318,6 +320,7 @@ impl Client {
                 "Notifications",
                 "Backup",
                 "About",
+                "Connections",
             ]
         } else {
             [
@@ -330,6 +333,7 @@ impl Client {
                 "Уведомления",
                 "Резервная копия",
                 "О программе",
+                "Подключения",
             ]
         };
         let summaries = [
@@ -368,6 +372,10 @@ impl Client {
             self.tr(
                 "Версия приложения и расположение данных",
                 "Application version and data location",
+            ),
+            self.tr(
+                "Восстановление вкладок и повторное подключение по SSH",
+                "Tab restoration and SSH reconnection",
             ),
         ];
         let narrow = self.viewport_width < 890.;
@@ -559,7 +567,9 @@ impl Client {
             update_status: &update_status,
             keychain_status: &keychain,
         };
-        let section = if m.page == NOTIFICATIONS {
+        let section = if m.page == CONNECTIONS {
+            "connections"
+        } else if m.page == NOTIFICATIONS {
             "notifications"
         } else {
             catalog::SECTIONS[m.page - usize::from(m.page > NOTIFICATIONS)]
@@ -588,7 +598,7 @@ impl Client {
                 body = body.child(self.notification_preferences(m, cx));
                 Vec::new()
             }
-            "agents" => Vec::new(),
+            "agents" | "connections" => Vec::new(),
             _ => catalog::rows(&self.options, section, &context),
         };
         let shortcut = &m.fields.last().unwrap().1;
@@ -925,7 +935,14 @@ impl Client {
             body = body.child(
                 self.setting(
                     &r.label,
-                    &r.hint,
+                    if r.key == "connectionClick" && !self.double {
+                        self.tr(
+                            "При открытии одним щелчком перетаскивание серверов отключено.",
+                            "Server drag and drop is disabled in single-click mode.",
+                        )
+                    } else {
+                        &r.hint
+                    },
                     div().when(!enabled, |el| el.opacity(0.5)).child(control),
                 )
                 .when(r.kind == 5, |r| r.min_h(px(40.)).h(px(40.)).pl(px(14.)))
@@ -933,6 +950,9 @@ impl Client {
                     r.min_h(px(48.)).py(px(9.))
                 }),
             );
+        }
+        if section == "connections" {
+            body = body.child(self.link_settings(false, cx));
         }
         if section == "files" {
             body = body
@@ -1067,10 +1087,11 @@ impl Client {
             "звук шаблоны исключения индикаторы пауза сигнал bel ввод подтверждения подсветка панель задач sound patterns exclusions taskbar prompts",
             "пароль импорт экспорт password import export",
             "папка обновления версия update version",
+            "ssh повтор таймер обрыв автоподключение reconnect restore",
         ];
         let symbols = [
             "settings", "sidebar", "terminal", "folder", "key", "sparkle", "bell", "download",
-            "info",
+            "info", "refresh",
         ];
         let mut nav = div()
             .id("preferences-nav")
@@ -1082,7 +1103,10 @@ impl Client {
             .gap(px(2.));
         let mut any = false;
         for (title, pages) in [
-            (self.tr("Приложение", "Application"), &[0usize, 1, 6, 4][..]),
+            (
+                self.tr("Приложение", "Application"),
+                &[0usize, 1, CONNECTIONS, 6, 4][..],
+            ),
             (self.tr("Инструменты", "Tools"), &[2, 3, 5][..]),
             (self.tr("Данные и версия", "Data and version"), &[7, 8][..]),
         ] {
@@ -1093,7 +1117,7 @@ impl Client {
                         .to_lowercase()
                         .contains(&query)
                 {
-                    if i == NOTIFICATIONS {
+                    if i == NOTIFICATIONS || i == CONNECTIONS {
                         continue;
                     }
                     let name = catalog::SECTIONS[i - usize::from(i > NOTIFICATIONS)];
@@ -1475,9 +1499,9 @@ impl Client {
         let x = m
             .anchor
             .map_or(8., |p| f32::from(p.x) - 12.)
-            .clamp(6., self.viewport_width - 226.);
+            .clamp(6., self.viewport_width - 298.);
         let menu = self
-            .panel(220.)
+            .panel(292.)
             .absolute()
             .left(px(x))
             .top(px(36.))
@@ -1485,6 +1509,80 @@ impl Client {
             .p(px(7.))
             .gap(px(2.))
             .bg(self.c("elevated"))
+            .when(
+                self.tabs
+                    .iter()
+                    .any(|t| t.remote && t.id == id && t.bucket.is_none()),
+                |r| {
+                    r.child(self.btn(
+                        "retry-one",
+                        "refresh",
+                        self.tr("Переподключиться", "Reconnect"),
+                        cx,
+                        move |v, w, cx| {
+                            v.dismiss(w, cx);
+                            v.retry(id, false, w, cx)
+                        },
+                    ))
+                },
+            )
+            .when(
+                self.tabs.iter().any(|t| {
+                    t.remote && t.bucket.is_none() && t.status == SessionStatus::Disconnected
+                }),
+                |r| {
+                    r.child(self.btn(
+                        "retry-all",
+                        "refresh",
+                        self.tr(
+                            "Подключить все отключённые SSH",
+                            "Reconnect disconnected SSH tabs",
+                        ),
+                        cx,
+                        |v, w, cx| {
+                            v.dismiss(w, cx);
+                            for t in &mut v.tabs {
+                                if t.remote
+                                    && t.bucket.is_none()
+                                    && t.status == SessionStatus::Disconnected
+                                {
+                                    t.link.queued = true;
+                                    t.link.quiet = false;
+                                }
+                            }
+                            v.tick_links(w, cx);
+                        },
+                    ))
+                },
+            )
+            .when(
+                self.tabs
+                    .iter()
+                    .any(|t| t.link.next.is_some() || t.link.auto || t.link.queued),
+                |r| {
+                    r.child(self.btn(
+                        "cancel-retries",
+                        "x",
+                        self.tr(
+                            "Отменить все автоподключения",
+                            "Cancel all automatic connections",
+                        ),
+                        cx,
+                        |v, w, cx| {
+                            v.dismiss(w, cx);
+                            let ids = v
+                                .tabs
+                                .iter()
+                                .filter(|t| t.link.next.is_some() || t.link.auto || t.link.queued)
+                                .map(|t| t.id)
+                                .collect::<Vec<_>>();
+                            for id in ids {
+                                v.cancel_retry(id);
+                            }
+                        },
+                    ))
+                },
+            )
             .child(self.btn(
                 "duplicate-tab",
                 "duplicate",
@@ -1576,9 +1674,7 @@ impl Client {
                             v.dismiss(w, cx);
                             return v.resume_tab(w, cx);
                         }
-                        if let Err(e) = v.core.sessions.reconnect(id) {
-                            v.notice = e.to_string();
-                        }
+                        v.retry(id, false, w, cx);
                         v.dismiss(w, cx)
                     },
                 ))
@@ -1779,6 +1875,13 @@ impl Client {
                         cx.notify()
                     })),
             )
+            .when(m.remember, |r| {
+                r.child(self.setting(
+                    self.tr("При запуске", "On startup"),
+                    "",
+                    self.startup(true, cx),
+                ))
+            })
             .child(
                 row()
                     .id("remember-close")
@@ -2588,6 +2691,7 @@ impl Client {
                         input(i).w(px(90.)),
                     ))
                 }
+                body = body.child(self.link_settings(true, cx));
             }
             3 => {
                 body = body.gap(px(12.)).child(note(editor("forwardingHint")));

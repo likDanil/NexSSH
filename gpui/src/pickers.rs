@@ -71,7 +71,7 @@ fn grad(angle: f32, a: Rgba, b: Rgba) -> Background {
     linear_gradient(angle, linear_color_stop(a, 0.), linear_color_stop(b, 1.))
 }
 impl Client {
-    pub(super) fn dropdown(
+    pub(crate) fn dropdown(
         &self,
         id: &str,
         value: &str,

@@ -197,11 +197,7 @@ impl Client {
         for tab in &self.tabs {
             let id = tab.id;
             let active = self.active == Some(id);
-            let color = self.c(match tab.status {
-                SessionStatus::Connected => "green",
-                SessionStatus::Connecting => "amber",
-                _ => "text-3",
-            });
+            let color = self.dot_color(tab, true);
             let hover = self.c("hover");
             let owner = cx.entity();
             let scroll = self.tabs_scroll.clone();
@@ -488,17 +484,7 @@ impl Client {
                 )
                 .child(self.command_header(cx).h(px(29.)).flex_shrink_0())
                 .when(!self.commands_collapsed, |r| {
-                    r.child(
-                        div()
-                            .id("commands-text")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .px_3()
-                            .pb_2()
-                            .font_family("Consolas")
-                            .child(text),
-                    )
+                    r.child(self.transcript(text, cx))
                 }),
         )
     }
@@ -521,11 +507,14 @@ impl Client {
         let Some(t) = self.current() else {
             return div();
         };
-        let color = self.c(match t.status {
-            SessionStatus::Connected => "green",
-            SessionStatus::Connecting => "amber",
-            _ => "text-3",
-        });
+        let color = self.dot_color(t, false);
+        let id = t.id;
+        let info =
+            if t.remote && (t.status != SessionStatus::Connected || t.link.recovered.is_some()) {
+                t.link.text(self.english)
+            } else {
+                String::new()
+            };
         let host = t
             .server
             .as_ref()
@@ -548,11 +537,38 @@ impl Client {
                     .cursor_pointer()
                     .child(div().size(px(6.)).rounded_full().bg(color))
                     .child(div().truncate().child(host))
-                    .when(!self.notice.is_empty(), |r| {
+                    .when(!info.is_empty(), |r| {
+                        r.child(div().text_color(color).truncate().child(info.clone()))
+                    })
+                    .when(info.is_empty() && !self.notice.is_empty(), |r| {
                         r.child(div().truncate().child(self.notice.clone()))
                     })
                     .on_click(cx.listener(|v, _, w, cx| v.dialog(Kind::Log, w, cx))),
             );
+        if t.link.next.is_some() || t.link.auto {
+            if t.link.next.is_some() {
+                bar = bar.child(self.btn(
+                    "now",
+                    "refresh",
+                    self.tr("Сейчас", "Retry now"),
+                    cx,
+                    move |v, w, cx| v.retry(id, false, w, cx),
+                ));
+            }
+            return bar.child(self.btn(
+                "stop-retry",
+                "x",
+                self.tr("Отмена", "Cancel"),
+                cx,
+                move |v, _, cx| {
+                    v.cancel_retry(id);
+                    cx.notify()
+                },
+            ));
+        }
+        if t.status != SessionStatus::Connected {
+            return bar;
+        }
         let Some(data) = self.metrics.get(t.id, self.english) else {
             return bar;
         };
@@ -778,11 +794,12 @@ impl Render for Client {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|v, _, _, _| {
+                cx.listener(|v, _, _, cx| {
                     #[cfg(windows)]
                     {
                         v.drag.origin = None;
                     }
+                    v.end_transcript(cx);
                     v.resize_commands = None;
                     if v.resize_from.take().is_some() || v.resize_files.take().is_some() {
                         v.save()

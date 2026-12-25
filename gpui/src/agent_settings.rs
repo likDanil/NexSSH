@@ -273,30 +273,193 @@ impl Client {
             .bg(self.c("elevated"))
             .mt_2(),
         );
-        let mut source = tr(match state.source {
-            1 => "tunnel.managed",
-            2 => "tunnel.external",
-            _ => "tunnel.missing",
-        });
-        if !state.version.is_empty() {
-            source.push_str(" · ");
-            source.push_str(&state.version)
+        let fold = |bit: u8, label: &str, cx: &mut Context<Self>| {
+            let expanded = (self.links.folds & bit != 0) ^ (bit == 1);
+            self.btn(
+                format!("mcp-group-{bit}"),
+                if expanded {
+                    "chevronDown"
+                } else {
+                    "chevronRight"
+                },
+                label,
+                cx,
+                move |v, _, cx| {
+                    v.links.folds ^= bit;
+                    cx.notify()
+                },
+            )
+            .mt_2()
+            .bg(self.c("elevated"))
+        };
+        body = body.child(fold(
+            1,
+            self.tr("MCP · локальный сервер", "MCP · local server"),
+            cx,
+        ));
+        if self.links.folds & 1 == 0 {
+            if enabled {
+                let show = self.options.boolean("showAgentCommands");
+                body = body.child(self.setting(
+                    &tr("agents.showCommands"),
+                    "",
+                    self.switch("agent-commands", show, cx, move |v| {
+                        v.patch("showAgentCommands", if show { "false" } else { "true" })
+                    }),
+                ));
+                let mut clients = row().p(px(2.)).rounded(px(7.)).bg(self.c("hover"));
+                for (i, label) in ["Claude Code", "Codex", "JSON", "HTTP"].iter().enumerate() {
+                    clients = clients.child(self.segment(
+                        &format!("client-{i}"),
+                        label,
+                        m.agent_client == i,
+                        cx,
+                        move |v, _, _| {
+                            let m = v.modal.as_mut().unwrap();
+                            m.agent_client = i;
+                            m.agent_token = None;
+                        },
+                    ))
+                }
+                let client = m.agent_client;
+                let snippet =
+                    self.agent_snippet(client, m.agent_token.as_ref().map(|t| t.as_str()));
+                body = body
+                    .child(self.setting(&tr("agents.connect"), "", clients))
+                    .child(
+                        row()
+                            .gap_2()
+                            .bg(self.c("surface"))
+                            .p_3()
+                            .rounded(px(7.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(11.5))
+                                    .child(snippet),
+                            )
+                            .child(self.btn(
+                                "copy-agent",
+                                "copy",
+                                &tr("agents.copy"),
+                                cx,
+                                move |v, _, cx| {
+                                    // Copy a template even while the credential is visible.
+                                    let mut text = v.agent_snippet(client, None);
+                                    if client == 0 {
+                                        text = text.replace("\n  ", " ")
+                                    }
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text))
+                                },
+                            )),
+                    )
+                    .child(
+                        note(tr([
+                            "agents.hintClaude",
+                            "agents.hintCodex",
+                            "agents.hintJson",
+                            "agents.hintHttp",
+                        ][client]))
+                        .py_2(),
+                    );
+                if client == 3 {
+                    body = body.child(
+                        row()
+                            .gap_2()
+                            .child(self.btn(
+                                "token",
+                                "",
+                                &tr(if m.agent_token.is_none() {
+                                    "agents.showToken"
+                                } else {
+                                    "agents.hideToken"
+                                }),
+                                cx,
+                                |v, w, cx| {
+                                    if v.modal.as_mut().unwrap().agent_token.take().is_none() {
+                                        v.agent_token(false, w, cx)
+                                    }
+                                },
+                            ))
+                            .child(self.btn(
+                                "renew",
+                                "",
+                                &tr("agents.newToken"),
+                                cx,
+                                |v, w, cx| v.dialog(Kind::RenewToken, w, cx),
+                            )),
+                    );
+                    if !status.token_kept {
+                        body =
+                            body.child(note(tr("agents.tokenNotKept")).text_color(self.c("amber")))
+                    }
+                }
+                body = body.child(self.setting(
+                    &tr("agents.port"),
+                    &tr("agents.portHint"),
+                    div().w(px(90.)).child(Input::new(&m.fields[2].1).small()),
+                ));
+            } else {
+                body = body.child(note(
+                    self.tr(
+                        "Включите ИИ-агентов для запуска сервера MCP",
+                        "Enable AI agents to start MCP",
+                    )
+                    .to_string(),
+                ));
+            }
         }
-        let mut actions = row().gap_2();
-        if state.source != 2 {
+        body = body.child(fold(2, "OpenAI · Secure MCP Tunnel", cx));
+        if self.links.folds & 2 != 0 {
+            let mut source = tr(match state.source {
+                1 => "tunnel.managed",
+                2 => "tunnel.external",
+                _ => "tunnel.missing",
+            });
+            if !state.version.is_empty() {
+                source.push_str(" · ");
+                source.push_str(&state.version)
+            }
+            let mut actions = row().gap_2();
+            if state.source != 2 {
+                actions = actions.child(
+                    self.btn(
+                        "tunnel-install",
+                        "",
+                        &tr(if state.source == 0 {
+                            "tunnel.install"
+                        } else {
+                            "tunnel.update"
+                        }),
+                        cx,
+                        move |v, _, _| {
+                            if !busy && !active {
+                                v.integration.tunnel.send(Action::Install)
+                            }
+                        },
+                    )
+                    .bg(self.c("elevated"))
+                    .border_1()
+                    .border_color(self.c("control-border"))
+                    .px(px(12.))
+                    .when(busy || active, |b| b.opacity(0.5)),
+                )
+            }
             actions = actions.child(
                 self.btn(
-                    "tunnel-install",
+                    "tunnel-browse",
                     "",
-                    &tr(if state.source == 0 {
-                        "tunnel.install"
+                    &tr(if state.source == 2 {
+                        "tunnel.changePath"
                     } else {
-                        "tunnel.update"
+                        "tunnel.browse"
                     }),
                     cx,
                     move |v, _, _| {
                         if !busy && !active {
-                            v.integration.tunnel.send(Action::Install)
+                            v.integration.tunnel.send(Action::Browse)
                         }
                     },
                 )
@@ -305,366 +468,298 @@ impl Client {
                 .border_color(self.c("control-border"))
                 .px(px(12.))
                 .when(busy || active, |b| b.opacity(0.5)),
-            )
-        }
-        actions = actions.child(
-            self.btn(
-                "tunnel-browse",
-                "",
-                &tr(if state.source == 2 {
-                    "tunnel.changePath"
-                } else {
-                    "tunnel.browse"
-                }),
-                cx,
-                move |v, _, _| {
-                    if !busy && !active {
-                        v.integration.tunnel.send(Action::Browse)
-                    }
-                },
-            )
-            .bg(self.c("elevated"))
-            .border_1()
-            .border_color(self.c("control-border"))
-            .px(px(12.))
-            .when(busy || active, |b| b.opacity(0.5)),
-        );
-        if state.source != 0 {
-            actions = actions.child(
-                self.btn(
-                    "tunnel-remove",
-                    "",
-                    &tr(if state.source == 1 {
-                        "tunnel.remove"
-                    } else {
-                        "tunnel.unlink"
-                    }),
-                    cx,
-                    move |v, w, cx| {
-                        if !busy {
-                            v.dialog(Kind::RemoveTunnel, w, cx)
-                        }
-                    },
-                )
-                .bg(self.c("elevated"))
-                .border_1()
-                .border_color(self.c("control-border"))
-                .px(px(12.)),
-            )
-        }
-        let mut tunnel = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .pt(px(14.))
-            .pb(px(18.))
-            .child(
-                div()
-                    .line_height(px(20.))
-                    .text_size(px(15.))
-                    .child("OpenAI Secure MCP Tunnel"),
-            )
-            .child(note(source))
-            .child(actions);
-        if !state.version.is_empty() {
-            let auto = self.options.boolean("tunnelAutoStart");
-            tunnel = tunnel.child(self.setting(
-                &tr("tunnel.autoStart"),
-                "",
-                self.switch("tunnel-auto", auto, cx, move |v| {
-                    v.patch("tunnelAutoStart", if auto { "false" } else { "true" })
-                }),
-            ));
-            let mut fields = row().w_full().gap(px(14.)).flex_shrink_0();
-            for (i, label) in ["Tunnel ID", "API Key"].into_iter().enumerate() {
-                let visible = m.tunnel_visible[i];
-                let input = &m.fields[13 + i].1;
-                fields = fields.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(self.c("text-2"))
-                                .child(label),
-                        )
-                        .child(
-                            row()
-                                .w_full()
-                                .h(px(34.))
-                                .rounded(px(7.))
-                                .bg(self.c("input"))
-                                .border_1()
-                                .border_color(self.c(if m.focused == Some(13 + i) {
-                                    "text-2"
-                                } else {
-                                    "control-border"
-                                }))
-                                .pl(px(8.))
-                                .pr(px(3.))
-                                .child(
-                                    div().flex().flex_1().min_w_0().overflow_hidden().child(
-                                        Input::new(input)
-                                            .small()
-                                            .appearance(false)
-                                            .bordered(false)
-                                            .disabled(active || busy),
-                                    ),
-                                )
-                                .child(
-                                    self.btn(
-                                        format!("reveal-tunnel-{i}"),
-                                        if visible { "eyeOff" } else { "eye" },
-                                        "",
-                                        cx,
-                                        move |v, w, cx| v.reveal_tunnel(i, w, cx),
-                                    )
-                                    .when(visible, |b| b.bg(self.c("active"))),
-                                ),
-                        ),
-                );
-            }
-            let valid = active
-                || enabled
-                    && !busy
-                    && !m.fields[13].1.read(cx).value().is_empty()
-                    && (!m.fields[14].1.read(cx).value().is_empty()
-                        || m.fields[13].1.read(cx).value().as_str() == state.id);
-            let mut buttons = row().gap_2().child(
-                self.btn(
-                    "tunnel-link",
-                    "",
-                    &tr(if active {
-                        "tunnel.disconnect"
-                    } else {
-                        "tunnel.connect"
-                    }),
-                    cx,
-                    move |v, w, cx| {
-                        if !valid {
-                            return;
-                        }
-                        if active {
-                            v.integration.tunnel.send(Action::Stop);
-                            return;
-                        }
-                        let m = v.modal.as_mut().unwrap();
-                        let id = m.fields[13].1.read(cx).value().to_string();
-                        let secret = Zeroizing::new(m.fields[14].1.read(cx).value().to_string());
-                        m.fields[14].1.update(cx, |f, cx| f.set_value("", w, cx));
-                        v.integration.tunnel.send(Action::Link(id, secret));
-                    },
-                )
-                .bg(self.c("elevated"))
-                .border_1()
-                .border_color(self.c("control-border"))
-                .px(px(12.))
-                .when(!valid, |b| b.opacity(0.5)),
             );
-            if !state.id.is_empty() {
-                buttons = buttons.child(self.btn(
-                    "forget-tunnel",
+            if state.source != 0 {
+                actions = actions.child(
+                    self.btn(
+                        "tunnel-remove",
+                        "",
+                        &tr(if state.source == 1 {
+                            "tunnel.remove"
+                        } else {
+                            "tunnel.unlink"
+                        }),
+                        cx,
+                        move |v, w, cx| {
+                            if !busy {
+                                v.dialog(Kind::RemoveTunnel, w, cx)
+                            }
+                        },
+                    )
+                    .bg(self.c("elevated"))
+                    .border_1()
+                    .border_color(self.c("control-border"))
+                    .px(px(12.)),
+                )
+            }
+            let mut tunnel = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .pt(px(14.))
+                .pb(px(18.))
+                .child(
+                    div()
+                        .line_height(px(20.))
+                        .text_size(px(15.))
+                        .child("OpenAI Secure MCP Tunnel"),
+                )
+                .child(note(source))
+                .child(actions);
+            if !state.version.is_empty() {
+                let auto = self.options.boolean("tunnelAutoStart");
+                tunnel = tunnel.child(self.setting(
+                    &tr("tunnel.autoStart"),
                     "",
-                    &tr("tunnel.forget"),
-                    cx,
-                    |v, w, cx| v.dialog(Kind::ForgetTunnel, w, cx),
-                ))
-            }
-            buttons = buttons.child(self.btn(
-                "platform",
-                "",
-                &tr("tunnel.openPlatform"),
-                cx,
-                |_, _, cx| cx.open_url("https://platform.openai.com/settings/organization/tunnels"),
-            ));
-            tunnel = tunnel.child(fields).child(buttons);
-            if !enabled {
-                tunnel = tunnel.child(note(tr("tunnel.enableAgents")))
-            }
-            if active {
-                tunnel = tunnel.child(note(tr("tunnel.chatgpt")))
-            }
-        }
-        if !state.error.is_empty() || !state.phase.is_empty() {
-            tunnel = tunnel.child(
-                note(tr(if state.error.is_empty() {
-                    state.phase
-                } else {
-                    &state.error
-                }))
-                .text_color(self.c(if state.phase == "tunnel.ready" {
-                    "green"
-                } else {
-                    "amber"
-                })),
-            )
-        }
-        body = body.child(tunnel);
-        if !enabled {
-            return body;
-        }
-        let show = self.options.boolean("showAgentCommands");
-        body = body.child(self.setting(
-            &tr("agents.showCommands"),
-            "",
-            self.switch("agent-commands", show, cx, move |v| {
-                v.patch("showAgentCommands", if show { "false" } else { "true" })
-            }),
-        ));
-        let mut clients = row().p(px(2.)).rounded(px(7.)).bg(self.c("hover"));
-        for (i, label) in ["Claude Code", "Codex", "JSON", "HTTP"].iter().enumerate() {
-            clients = clients.child(self.segment(
-                &format!("client-{i}"),
-                label,
-                m.agent_client == i,
-                cx,
-                move |v, _, _| {
-                    let m = v.modal.as_mut().unwrap();
-                    m.agent_client = i;
-                    m.agent_token = None;
-                },
-            ))
-        }
-        let client = m.agent_client;
-        let snippet = self.agent_snippet(client, m.agent_token.as_ref().map(|t| t.as_str()));
-        body = body
-            .child(self.setting(&tr("agents.connect"), "", clients))
-            .child(
-                row()
-                    .gap_2()
-                    .bg(self.c("surface"))
-                    .p_3()
-                    .rounded(px(7.))
-                    .child(
+                    self.switch("tunnel-auto", auto, cx, move |v| {
+                        v.patch("tunnelAutoStart", if auto { "false" } else { "true" })
+                    }),
+                ));
+                let mut fields = row().w_full().gap(px(14.)).flex_shrink_0();
+                for (i, label) in ["Tunnel ID", "API Key"].into_iter().enumerate() {
+                    let visible = m.tunnel_visible[i];
+                    let input = &m.fields[13 + i].1;
+                    fields = fields.child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .font_family("JetBrains Mono")
-                            .text_size(px(11.5))
-                            .child(snippet),
-                    )
-                    .child(self.btn(
-                        "copy-agent",
-                        "copy",
-                        &tr("agents.copy"),
-                        cx,
-                        move |v, _, cx| {
-                            // Copy a template even while the credential is visible.
-                            let mut text = v.agent_snippet(client, None);
-                            if client == 0 {
-                                text = text.replace("\n  ", " ")
-                            }
-                            cx.write_to_clipboard(ClipboardItem::new_string(text))
-                        },
-                    )),
-            )
-            .child(
-                note(tr([
-                    "agents.hintClaude",
-                    "agents.hintCodex",
-                    "agents.hintJson",
-                    "agents.hintHttp",
-                ][client]))
-                .py_2(),
-            );
-        if client == 3 {
-            body = body.child(
-                row()
-                    .gap_2()
-                    .child(self.btn(
-                        "token",
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(self.c("text-2"))
+                                    .child(label),
+                            )
+                            .child(
+                                row()
+                                    .w_full()
+                                    .h(px(34.))
+                                    .rounded(px(7.))
+                                    .bg(self.c("input"))
+                                    .border_1()
+                                    .border_color(self.c(if m.focused == Some(13 + i) {
+                                        "text-2"
+                                    } else {
+                                        "control-border"
+                                    }))
+                                    .pl(px(8.))
+                                    .pr(px(3.))
+                                    .child(
+                                        div().flex().flex_1().min_w_0().overflow_hidden().child(
+                                            Input::new(input)
+                                                .small()
+                                                .appearance(false)
+                                                .bordered(false)
+                                                .disabled(active || busy),
+                                        ),
+                                    )
+                                    .child(
+                                        self.btn(
+                                            format!("reveal-tunnel-{i}"),
+                                            if visible { "eyeOff" } else { "eye" },
+                                            "",
+                                            cx,
+                                            move |v, w, cx| v.reveal_tunnel(i, w, cx),
+                                        )
+                                        .when(visible, |b| b.bg(self.c("active"))),
+                                    ),
+                            ),
+                    );
+                }
+                let valid = active
+                    || enabled
+                        && !busy
+                        && !m.fields[13].1.read(cx).value().is_empty()
+                        && (!m.fields[14].1.read(cx).value().is_empty()
+                            || m.fields[13].1.read(cx).value().as_str() == state.id);
+                let mut buttons = row().gap_2().child(
+                    self.btn(
+                        "tunnel-link",
                         "",
-                        &tr(if m.agent_token.is_none() {
-                            "agents.showToken"
+                        &tr(if active {
+                            "tunnel.disconnect"
                         } else {
-                            "agents.hideToken"
+                            "tunnel.connect"
                         }),
                         cx,
-                        |v, w, cx| {
-                            if v.modal.as_mut().unwrap().agent_token.take().is_none() {
-                                v.agent_token(false, w, cx)
+                        move |v, w, cx| {
+                            if !valid {
+                                return;
                             }
+                            if active {
+                                v.integration.tunnel.send(Action::Stop);
+                                return;
+                            }
+                            let m = v.modal.as_mut().unwrap();
+                            let id = m.fields[13].1.read(cx).value().to_string();
+                            let secret =
+                                Zeroizing::new(m.fields[14].1.read(cx).value().to_string());
+                            m.fields[14].1.update(cx, |f, cx| f.set_value("", w, cx));
+                            v.integration.tunnel.send(Action::Link(id, secret));
                         },
+                    )
+                    .bg(self.c("elevated"))
+                    .border_1()
+                    .border_color(self.c("control-border"))
+                    .px(px(12.))
+                    .when(!valid, |b| b.opacity(0.5)),
+                );
+                if !state.id.is_empty() {
+                    buttons = buttons.child(self.btn(
+                        "forget-tunnel",
+                        "",
+                        &tr("tunnel.forget"),
+                        cx,
+                        |v, w, cx| v.dialog(Kind::ForgetTunnel, w, cx),
                     ))
-                    .child(
-                        self.btn("renew", "", &tr("agents.newToken"), cx, |v, w, cx| {
-                            v.dialog(Kind::RenewToken, w, cx)
-                        }),
-                    ),
-            );
-            if !status.token_kept {
-                body = body.child(note(tr("agents.tokenNotKept")).text_color(self.c("amber")))
+                }
+                buttons = buttons.child(self.btn(
+                    "platform",
+                    "",
+                    &tr("tunnel.openPlatform"),
+                    cx,
+                    |_, _, cx| {
+                        cx.open_url("https://platform.openai.com/settings/organization/tunnels")
+                    },
+                ));
+                tunnel = tunnel.child(fields).child(buttons);
+                if !enabled {
+                    tunnel = tunnel.child(note(tr("tunnel.enableAgents")))
+                }
+                if active {
+                    tunnel = tunnel.child(note(tr("tunnel.chatgpt")))
+                }
             }
+            if !state.error.is_empty() || !state.phase.is_empty() {
+                tunnel = tunnel.child(
+                    note(tr(if state.error.is_empty() {
+                        state.phase
+                    } else {
+                        &state.error
+                    }))
+                    .text_color(self.c(if state.phase == "tunnel.ready" {
+                        "green"
+                    } else {
+                        "amber"
+                    })),
+                )
+            }
+
+            body = body.child(tunnel);
         }
-        body = body.child(self.setting(
-            &tr("agents.port"),
-            &tr("agents.portHint"),
-            div().w(px(90.)).child(Input::new(&m.fields[2].1).small()),
-        ));
-        let mut chips = row()
-            .id("agents-shared")
-            .gap_1()
-            .w(px(348.))
-            .overflow_x_scroll();
-        let mut options = vec![];
-        for server in &self.servers.servers {
-            let id = server.id.clone();
-            if server.agents.is_off() {
-                options.push((id, server.name.clone()));
-                continue;
-            }
-            let label = format!(
-                "{} · {}",
-                server.name,
-                tr(if server.agents == AgentAccess::Allow {
-                    "agents.accessAllow"
+        body = body.child(fold(4, self.tr("Инструменты MCP", "MCP tools"), cx));
+        if self.links.folds & 4 != 0 {
+            let tools = agents::catalog();
+            let label = if enabled && status.running {
+                self.tr("Каталог сервера", "Server catalog")
+            } else {
+                self.tr(
+                    "Сервер неактивен · поддерживается",
+                    "Server inactive · supported",
+                )
+            };
+            body = body.child(note(format!("{label} · {}", tools.len())));
+            for tool in tools {
+                let name = tool["name"].as_str().unwrap_or_default();
+                let scope = if name.starts_with("s3_") {
+                    self.tr("Права профиля S3", "S3 profile access")
+                } else if name == "run_local_command" {
+                    self.tr(
+                        "Доступ к локальной вкладке Windows",
+                        "Windows local tab permissions",
+                    )
                 } else {
-                    "agents.accessAsk"
-                })
-            );
-            chips = chips.child(self.dropdown(
-                &format!("share-{id}"),
-                &label,
-                200.,
-                choices(),
-                cx,
-                move |v, value, _, _| v.share_server(&id, value),
-            ))
+                    self.tr(
+                        "Права SSH и доступные агенту серверы",
+                        "SSH permissions and shared servers",
+                    )
+                };
+                let purpose = tool["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .split(". ")
+                    .next()
+                    .unwrap_or_default();
+                body = body.child(
+                    note(format!(
+                        "{name} · {scope}
+{purpose}"
+                    ))
+                    .py_1(),
+                );
+            }
         }
-        body = body.child(self.setting(
-            &tr("agents.shared"),
-            "",
-            row().gap_1().child(chips).child(self.dropdown(
-                "share-more",
-                "",
-                260.,
-                options,
-                cx,
-                |v, id, _, _| v.share_server(id, "ask"),
-            )),
-        ));
-        body = body.child(self.setting(
-            &tr("agents.activity"),
-            "",
-            self.btn("agents-clear", "", &tr("agents.clear"), cx, |v, _, _| {
-                v.integration.controller.clear_activity()
-            }),
-        ));
-        if status.activity.is_empty() {
-            body = body.child(note(tr("agents.activityEmpty")))
+        if !enabled {
+            return body;
         }
-        for a in &status.activity {
-            body = body.child(
-                note(format!(
-                    "{} · {} · {} · {:?}\n{}",
-                    a.agent, a.server_name, a.tool, a.status, a.detail
+        body = body.child(fold(8, &tr("agents.shared"), cx));
+        if self.links.folds & 8 != 0 {
+            let mut chips = row()
+                .id("agents-shared")
+                .gap_1()
+                .w(px(348.))
+                .overflow_x_scroll();
+            let mut options = vec![];
+            for server in &self.servers.servers {
+                let id = server.id.clone();
+                if server.agents.is_off() {
+                    options.push((id, server.name.clone()));
+                    continue;
+                }
+                let label = format!(
+                    "{} · {}",
+                    server.name,
+                    tr(if server.agents == AgentAccess::Allow {
+                        "agents.accessAllow"
+                    } else {
+                        "agents.accessAsk"
+                    })
+                );
+                chips = chips.child(self.dropdown(
+                    &format!("share-{id}"),
+                    &label,
+                    200.,
+                    choices(),
+                    cx,
+                    move |v, value, _, _| v.share_server(&id, value),
                 ))
-                .py_1(),
-            )
+            }
+            body = body.child(self.setting(
+                &tr("agents.shared"),
+                "",
+                row().gap_1().child(chips).child(self.dropdown(
+                    "share-more",
+                    "",
+                    260.,
+                    options,
+                    cx,
+                    |v, id, _, _| v.share_server(id, "ask"),
+                )),
+            ));
+        }
+        body = body.child(fold(16, &tr("agents.activity"), cx));
+        if self.links.folds & 16 != 0 {
+            body = body.child(self.setting(
+                &tr("agents.activity"),
+                "",
+                self.btn("agents-clear", "", &tr("agents.clear"), cx, |v, _, _| {
+                    v.integration.controller.clear_activity()
+                }),
+            ));
+            if status.activity.is_empty() {
+                body = body.child(note(tr("agents.activityEmpty")))
+            }
+            for a in &status.activity {
+                body = body.child(
+                    note(format!(
+                        "{} · {} · {} · {:?}\n{}",
+                        a.agent, a.server_name, a.tool, a.status, a.detail
+                    ))
+                    .py_1(),
+                )
+            }
         }
         body
     }

@@ -158,6 +158,7 @@ impl Session {
                     status,
                     message,
                     failed,
+                    ..
                 } if status == want => return (message, failed),
                 SessionEvent::Status {
                     status: SessionStatus::Connecting,

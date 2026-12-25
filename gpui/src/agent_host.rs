@@ -164,6 +164,11 @@ impl Client {
             ) {
                 return Ok(t.id);
             }
+            if t.pending_target.is_some() && open.tab.is_none() {
+                return self
+                    .resume_id(t.id, false, w, cx)
+                    .ok_or_else(|| "Could not restore SSH tab".into());
+            }
             if t.pending_target.is_none() && t.status == SessionStatus::Disconnected {
                 self.core
                     .sessions
