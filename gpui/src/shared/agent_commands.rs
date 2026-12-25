@@ -22,6 +22,7 @@ impl AgentUi {
         &self,
         session_id: u64,
         language: &str,
+        search: bool,
         waiting: impl Fn(u64) -> bool,
     ) -> String {
         let lang = i18n::resolve(language);
@@ -29,10 +30,11 @@ impl AgentUi {
         // Activity is stored newest first, but the transcript grows toward the bottom.
         for entry in self.status.activity.iter().rev().filter(|entry| {
             entry.session_id == Some(session_id)
-                && (entry.tool.starts_with("s3_") || matches!(
-                    entry.tool.as_str(),
-                    "run_command" | crate::agents::local::TOOL
-                ))
+                && (entry.tool.starts_with("s3_")
+                    || matches!(
+                        entry.tool.as_str(),
+                        "run_command" | crate::agents::local::TOOL
+                    ))
         }) {
             if !text.is_empty() {
                 text.push_str("\n\n");
@@ -70,27 +72,43 @@ impl AgentUi {
                     i18n::tr("agents.elapsed", lang).replace("{seconds}", &seconds)
                 );
             }
+            let summary = self.controller.output_summary(entry.id);
+            if let Some((bytes, lines, _)) = summary {
+                if lang == "en" {
+                    let _ = write!(text, " · {:.1} KiB · {lines} lines", bytes as f64 / 1024.);
+                } else {
+                    let _ = write!(text, " · {:.1} КиБ · строк {lines}", bytes as f64 / 1024.);
+                }
+            }
             if entry.tool.starts_with("s3_") {
                 let _ = write!(text, "\n{}  {}", entry.tool, entry.detail);
             } else {
                 let _ = write!(text, "\n$ {}", entry.detail);
             }
             if let Some(output) = self.transcripts.get(&entry.id) {
-                if !output.stdout.is_empty() {
-                    let _ = write!(
-                        text,
-                        "\n{}",
-                        String::from_utf8_lossy(&output.stdout).trim_end()
-                    );
+                let saved = if output.truncated {
+                    self.controller.output_for_panel(entry.id, search)
+                } else {
+                    None
+                };
+                let (stdout, stderr) = match &saved {
+                    Some([a, b]) => (a, b),
+                    None => (&output.stdout, &output.stderr),
+                };
+                if saved.is_some() && !search && summary.is_some_and(|s| s.0 > 96 * 1024) {
+                    text.push_str(if lang == "en" { "\n… Showing the end of the saved output · Ctrl+F searches all saved text" } else { "\n… Показан конец сохранённого вывода · Ctrl+F для поиска по всему сохранённому тексту" });
                 }
-                if !output.stderr.is_empty() {
+                if !stdout.is_empty() {
+                    let _ = write!(text, "\n{}", String::from_utf8_lossy(stdout).trim_end());
+                }
+                if !stderr.is_empty() {
                     let _ = write!(
                         text,
                         "\nstderr:\n{}",
-                        String::from_utf8_lossy(&output.stderr).trim_end()
+                        String::from_utf8_lossy(stderr).trim_end()
                     );
                 }
-                if output.truncated {
+                if output.truncated && (saved.is_none() || summary.is_some_and(|s| s.2)) {
                     let _ = write!(text, "\n{}", i18n::tr("agents.outputTruncated", lang));
                 }
             }

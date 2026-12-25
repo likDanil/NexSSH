@@ -170,6 +170,9 @@ impl Client {
                     .text_color(self.c("red")),
                 )
             })
+            .child(self.btn("find-command", "search", "", cx, |v, w, cx| {
+                v.start_find_ai(w, cx)
+            }))
             .child(
                 self.btn("hide-commands", "x", "", cx, |v, w, _| {
                     v.integration.hidden = true;

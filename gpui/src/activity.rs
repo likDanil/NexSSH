@@ -113,6 +113,7 @@ impl Pending {
     }
 }
 enum Close {
+    Many(Vec<u64>),
     Tab(u64),
     Quit,
 }
@@ -199,6 +200,8 @@ impl Hub {
         s
     }
     pub(crate) fn notify(&mut self, w: &Window, sound: bool, attention: bool) {
+        #[cfg(not(windows))]
+        let _ = (w, attention);
         #[cfg(windows)]
         if attention && self.config.flash && !w.is_window_active() {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -592,6 +595,23 @@ impl Client {
                 && let Some(a) = current.or(latest)
             {
                 header = caption(a, r);
+                if let Some((bytes, lines, clipped)) = ctl.output_summary(a.id)
+                    && bytes > 32 * 1024
+                {
+                    let unit = if r { "КиБ" } else { "KiB" };
+                    let label = if r { "строк" } else { "lines" };
+                    header.push_str(&format!(
+                        " · {:.1} {unit} · {label} {lines}",
+                        bytes as f64 / 1024.
+                    ));
+                    if clipped {
+                        header.push_str(if r {
+                            " · достигнут лимит хранения"
+                        } else {
+                            " · storage limit reached"
+                        });
+                    }
+                }
                 if running > 0 && !a.tool.starts_with("s3_") {
                     stop = if running == 1 {
                         format!("job:{}", a.id)
@@ -934,7 +954,19 @@ impl Client {
                     let can_sudo = self.core.sessions.has_sudo_for(id, key);
                     sudo |= can_sudo;
                     for (allowed, op, label) in [
-                        (can_sudo, "sudo-off", tr(r, "Отозвать sudo", "Revoke sudo")),
+                        (
+                            can_sudo,
+                            "sudo-off",
+                            if self.core.sessions.all_for(id, key) {
+                                tr(
+                                    r,
+                                    "Отозвать полный доступ с sudo",
+                                    "Revoke full access including sudo",
+                                )
+                            } else {
+                                tr(r, "Отозвать sudo", "Revoke sudo")
+                            },
+                        ),
                         (
                             interactive,
                             "pty-off",
@@ -992,6 +1024,7 @@ impl Client {
                     if let Some(t) = self.tabs.iter().find(|t| {
                         Some(t.id) == a.session_id
                             && !matches!(h.closing,Some(Close::Tab(token)) if t.id!=token)
+                            && !matches!(&h.closing,Some(Close::Many(slots)) if !slots.contains(&t.slot))
                     }) {
                         rows.push(EventRow {
                             section: true,
@@ -1000,7 +1033,13 @@ impl Client {
                         });
                     }
                 }
-                if matches!(h.closing, Some(Close::Tab(_))) {
+                if matches!(h.closing, Some(Close::Many(_))) {
+                    tr(
+                        r,
+                        "Закрыть вкладки с активными командами ИИ?",
+                        "Close tabs with running AI commands?",
+                    )
+                } else if matches!(h.closing, Some(Close::Tab(_))) {
                     tr(
                         r,
                         "Закрыть вкладку с активной командой ИИ?",
@@ -1081,6 +1120,55 @@ impl Client {
 mod view;
 
 impl Client {
+    pub(crate) fn close_set(
+        &mut self,
+        slots: Vec<u64>,
+        accepted: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = self
+            .tabs
+            .iter()
+            .filter(|t| !t.pinned && slots.contains(&t.slot))
+            .map(|t| t.id)
+            .collect::<Vec<_>>();
+        if !accepted
+            && self.integration.status.activity.iter().any(|a| {
+                command(a)
+                    && a.status == Status::Running
+                    && a.session_id.is_some_and(|id| ids.contains(&id))
+            })
+        {
+            self.hub.closing = Some(Close::Many(slots));
+            self.activity_page("close", w, cx);
+            self.hub.message = if self.english {
+                format!(
+                    "Closing {} tabs will stop collecting output. Remote processes may continue.",
+                    ids.len()
+                )
+            } else {
+                format!(
+                    "Вкладок к закрытию — {}. Вывод прервётся, удалённые процессы могут продолжить работу.",
+                    ids.len()
+                )
+            };
+            return;
+        }
+        if self.active.is_some_and(|id| ids.contains(&id)) {
+            let other = self
+                .tabs
+                .iter()
+                .rev()
+                .find(|t| !ids.contains(&t.id))
+                .map(|t| t.id);
+            self.select(other, w, cx)
+        }
+        for id in ids {
+            self.finish_close(id, w, cx)
+        }
+        self.next_prompt(w, cx)
+    }
     pub(crate) fn guard_activity(
         &mut self,
         tab: Option<u64>,
@@ -1327,6 +1415,7 @@ impl Client {
                 let closing = h.closing.take();
                 self.close_activity(win, cx);
                 match closing {
+                    Some(Close::Many(slots)) => self.close_set(slots, true, win, cx),
                     Some(Close::Tab(tab)) => self.finish_close(tab, win, cx),
                     Some(Close::Quit) => {
                         self.snapshot_tabs(false);
@@ -1659,6 +1748,7 @@ impl Client {
                 tab,
                 id,
                 Prompt::Sudo {
+                    can_remember: true,
                     agent: format!("test-{id}"),
                     server: "fixture".into(),
                     host: "localhost".into(),

@@ -160,6 +160,39 @@ async fn sudo_requires_approval_redacts_the_password_and_expires_on_reconnect() 
     session.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn combined_approval_is_bound_to_agent_server_and_live_connection() {
+    let server = LocalServer::start(Options::default()).await;
+    let core = Arc::new(common::core());
+    let mut target = server.server();
+    target.agents = AgentAccess::Ask;
+    let target = core.store.save_server(target).unwrap();
+    let host = target.id.clone();
+    let mut session = Session::open(core.clone(), target);
+    session.accept_host_key().await;
+    session.expect_status(SessionStatus::Connected).await;
+    let manager = &core.sessions;
+    let id = session.id;
+    let scope = manager.ssh_scope(id).unwrap();
+    assert!(!manager.grant_all_for(id, &host, "", Some(&scope)));
+    assert!(!manager.grant_all_for(id, "other", "agent", Some(&scope)));
+    assert!(manager.grant_all_for(id, &host, "agent", Some(&scope)));
+    assert!(manager.all_for(id, "agent") && manager.has_sudo_for(id, "agent"));
+    assert!(!manager.all_for(id, "other"));
+    manager.revoke_sudo_for(id, "agent");
+    assert!(!manager.all_for(id, "agent"));
+    assert!(!manager.grant_all_for(id, &host, "agent", Some(&scope)));
+    let renewal = manager.ssh_scope(id).unwrap();
+    assert!(manager.grant_all_for(id, &host, "agent", Some(&renewal)));
+    manager.disconnect(id).unwrap();
+    session.expect_status(SessionStatus::Disconnected).await;
+    manager.reconnect(id).unwrap();
+    session.expect_status(SessionStatus::Connected).await;
+    assert!(!manager.all_for(id, "agent"));
+    assert!(!manager.grant_all_for(id, &host, "agent", Some(&renewal)));
+    session.close().await;
+}
+
 fn start_sudo(
     session: &Session,
     caller: &'static str,
@@ -207,6 +240,7 @@ async fn approve_sudo(
             command: edited.into(),
             password: SudoPassword::new(password.into()),
             until_disconnect,
+            all: false,
         },
     );
 }

@@ -106,6 +106,7 @@ pub enum Prompt {
     },
     #[serde(rename_all = "camelCase")]
     Sudo {
+        can_remember: bool,
         agent: String,
         server: String,
         host: String,
@@ -140,6 +141,7 @@ pub enum PromptReply {
         command: String,
         password: SudoPassword,
         until_disconnect: bool,
+        all: bool,
     },
     Answers {
         values: Vec<String>,
@@ -443,7 +445,8 @@ pub(crate) struct Live {
     handle: Arc<Handle<ClientHandler>>,
     sftp: Arc<tokio::sync::OnceCell<Arc<Sftp>>>,
     ctx: Weak<SessionCtx>,
-    sudo_grants: HashMap<String, Option<SudoPassword>>,
+    // Password, if actually used, and whether the same consent includes SSH/SFTP.
+    sudo_grants: HashMap<String, (Option<SudoPassword>, bool)>,
     sudo_revision: u64,
     sudo_gate: Arc<tokio::sync::Mutex<()>>,
 }

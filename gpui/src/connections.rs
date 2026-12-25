@@ -6,6 +6,8 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct Controls {
     pub exit: String,
+    pub allow_ai_start: bool,
+    pub color: String,
     pub editing: Policy,
     pub expanded: bool,
     pub folds: u8,
@@ -15,6 +17,8 @@ pub struct Controls {
 pub struct Policy {
     pub mode: u8,
     pub enabled: bool,
+    pub retry_start: bool,
+    pub startup_minutes: u64,
     pub first: u64,
     pub interval: u64,
     pub limit: u64,
@@ -28,6 +32,8 @@ impl Default for Policy {
             mode: 0,
             enabled: true,
             first: 5,
+            retry_start: true,
+            startup_minutes: 5,
             interval: 10,
             limit: 30,
             backoff: false,
@@ -85,13 +91,29 @@ pub struct Link {
     pub auto: bool,
     pub cancelled: bool,
     pub had_session: bool,
+    pub startup: Option<Instant>,
+    pub offline_since: Option<Instant>,
     pub reason: String,
     pub alert: bool,
 }
 impl Link {
     fn schedule(&mut self, p: &Policy) {
         self.exhausted = self.attempts >= p.limit.clamp(1, 999);
-        self.next = (!self.exhausted).then(|| Instant::now() + p.delay(self.attempts));
+        let at = Instant::now() + p.delay(self.attempts);
+        self.exhausted |= self.start_expired(at, p);
+        self.next = (!self.exhausted).then_some(at);
+    }
+    fn start_expired(&self, at: Instant, p: &Policy) -> bool {
+        self.startup.is_some_and(|start| {
+            !p.retry_start
+                || at.saturating_duration_since(start)
+                    >= Duration::from_secs(60 * p.startup_minutes.clamp(1, 180))
+        })
+    }
+    fn accelerate(&mut self) {
+        if let Some(at) = self.next.as_mut() {
+            *at = Instant::now();
+        }
     }
     pub fn text(&self, en: bool) -> String {
         if self.queued {
@@ -157,7 +179,7 @@ pub fn transition(t: &mut Tab, status: SessionStatus, retryable: bool, p: &Polic
     let l = &mut t.link;
     match status {
         SessionStatus::Connected => {
-            let restored = l.had_session;
+            let restored = l.had_session || l.startup.is_some() && l.attempts > 0;
             *l = Link {
                 had_session: true,
                 ..Default::default()
@@ -178,12 +200,19 @@ pub fn transition(t: &mut Tab, status: SessionStatus, retryable: bool, p: &Polic
             l.requires_login = false;
         }
         SessionStatus::Disconnected | SessionStatus::Closed => {
-            let eligible = t.status == SessionStatus::Connected || l.auto;
+            let eligible = t.status == SessionStatus::Connected
+                || l.auto
+                || (l.startup.is_some() && p.retry_start);
+            if eligible && retryable && !l.cancelled {
+                l.offline_since.get_or_insert_with(Instant::now);
+            }
             l.lost = retryable && eligible && !l.cancelled && status == SessionStatus::Disconnected;
             l.auto = false;
             l.next = None;
             l.recovered = None;
-            l.quiet = false;
+            if !l.lost || l.startup.is_none() {
+                l.quiet = false;
+            }
             if l.lost && p.enabled {
                 l.schedule(p);
             }
@@ -193,7 +222,60 @@ pub fn transition(t: &mut Tab, status: SessionStatus, retryable: bool, p: &Polic
     }
     false
 }
+pub fn record(t: &mut Tab, msg: impl AsRef<str>) {
+    let now = chrono::Local::now();
+    t.log
+        .push_back(format!("{}  {}", now.format("%H:%M:%S"), msg.as_ref()));
+    while t.log.len() > 500 {
+        t.log.pop_front();
+    }
+}
+pub fn log_state(t: &mut Tab, status: SessionStatus, en: bool) {
+    let label = match status {
+        SessionStatus::Connected if t.link.offline_since.is_some() => {
+            let n = t.link.offline_since.unwrap().elapsed().as_secs();
+            if en {
+                format!("Reconnected · downtime {n}s")
+            } else {
+                format!("Связь восстановлена · простой {n} с")
+            }
+        }
+        SessionStatus::Connected => if en {
+            "Connected"
+        } else {
+            "Подключено"
+        }
+        .into(),
+        SessionStatus::Disconnected if t.status == SessionStatus::Connected => if en {
+            "Connection lost"
+        } else {
+            "Соединение потеряно"
+        }
+        .into(),
+        SessionStatus::Disconnected => if en {
+            "Connection failed"
+        } else {
+            "Нет подключения"
+        }
+        .into(),
+        SessionStatus::Closed => if en {
+            "Disconnected"
+        } else {
+            "Отключено"
+        }
+        .into(),
+        _ => return,
+    };
+    record(t, label)
+}
 impl Client {
+    pub fn retry_now(&mut self, id: SessionId, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            t.link.accelerate();
+        }
+        self.tick_links(w, cx);
+        cx.notify()
+    }
     pub fn dot_color(&self, t: &Tab, pulse: bool) -> Rgba {
         let l = &t.link;
         let (mut color, anim) = match t.status {
@@ -255,6 +337,15 @@ impl Client {
                 t.link.auto = auto;
                 if auto {
                     t.link.attempts += 1;
+                    let n = t.link.attempts;
+                    record(
+                        t,
+                        if self.english {
+                            format!("Retry #{n}")
+                        } else {
+                            format!("Попытка №{n}")
+                        },
+                    );
                 }
             }
             Err(e) => {
@@ -266,6 +357,7 @@ impl Client {
     }
     pub fn tick_links(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
+        self.integration.controller.expire_output();
         let limit = self.options.value["connectionRules"]["parallel"]
             .as_u64()
             .unwrap_or(3)
@@ -290,7 +382,9 @@ impl Client {
                 cx.notify();
             }
             if t.link.queued || t.link.next.is_some_and(|at| now >= at) {
-                if t.link.next.is_some() && !policy(&self.options.value, t).enabled {
+                let rule = policy(&self.options.value, t);
+                if t.link.next.is_some() && (!rule.enabled || t.link.start_expired(now, &rule)) {
+                    t.link.exhausted = rule.enabled;
                     t.link.next = None;
                     continue;
                 }
@@ -414,6 +508,21 @@ impl Client {
                 return b;
             }
         } else {
+            let keep = self.options.value["connectionRules"]["restorePinned"] != false;
+            b = b.child(self.setting(
+                self.tr(
+                    "Восстанавливать закреплённые вкладки",
+                    "Restore pinned tabs",
+                ),
+                self.tr(
+                    "Даже если остальные вкладки не восстанавливаются",
+                    "Even when other tabs are not restored",
+                ),
+                self.switch("restore-pins", keep, cx, move |v| {
+                    v.options.value["connectionRules"]["restorePinned"] = json!(!keep);
+                    v.save()
+                }),
+            ));
             let n = self.options.value["connectionRules"]["parallel"]
                 .as_u64()
                 .unwrap_or(3);
@@ -462,7 +571,28 @@ impl Client {
             ("first", "Первая попытка, с", "First delay, s", p.first),
             ("interval", "Интервал, с", "Interval, s", p.interval),
             ("limit", "Число попыток", "Attempts", p.limit),
+            (
+                "startup_minutes",
+                "Ожидание сети при запуске, мин",
+                "Startup retry window, min",
+                p.startup_minutes,
+            ),
         ] {
+            if key == "startup_minutes" {
+                b = b.child(self.setting(
+                    self.tr("Повторять подключение при запуске", "Retry on startup"),
+                    self.tr(
+                        "Для восстановленных SSH-вкладок при недоступности сети или VPN",
+                        "Restored SSH tabs while the network or VPN is unavailable",
+                    ),
+                    self.switch("startup-retry", p.retry_start, cx, move |v| {
+                        v.change_link_rule(edit, "retry_start", json!(!p.retry_start))
+                    }),
+                ));
+                if !p.retry_start {
+                    continue;
+                }
+            }
             b = b.child(
                 self.setting(
                     self.tr(ru, en),
@@ -473,6 +603,7 @@ impl Client {
                         105.,
                         [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300]
                             .into_iter()
+                            .filter(|&x| key != "startup_minutes" || x <= 180)
                             .map(|x| (x.to_string(), x.to_string()))
                             .collect(),
                         cx,
@@ -528,12 +659,44 @@ mod tests {
         assert_eq!(p.delay(2).as_secs(), 20);
         assert!(p.delay(999).as_secs() <= 600);
     }
+    #[::core::prelude::v1::test]
+    fn restore_waits_for_network_but_stops_on_auth_or_deadline() {
+        let p = Policy::default();
+        let mut t = tab();
+        t.status = SessionStatus::Connecting;
+        t.link = Link {
+            startup: Some(Instant::now()),
+            quiet: true,
+            ..Default::default()
+        };
+        assert!(transition(&mut t, SessionStatus::Disconnected, true, &p));
+        assert!(t.link.next.is_some() && t.link.quiet);
+        t.link.attempts = 1;
+        t.link.accelerate();
+        assert!(t.link.next.unwrap() <= Instant::now());
+        assert_eq!(t.link.attempts, 1);
+        t.link.auto = true;
+        transition(&mut t, SessionStatus::Disconnected, false, &p);
+        assert!(t.link.next.is_none());
+        t.link.startup = Some(Instant::now() - Duration::from_secs(301));
+        transition(&mut t, SessionStatus::Disconnected, true, &p);
+        assert!(t.link.exhausted && t.link.next.is_none());
+        let p = Policy {
+            retry_start: false,
+            ..p
+        };
+        t.link.startup = Some(Instant::now());
+        transition(&mut t, SessionStatus::Disconnected, true, &p);
+        assert!(t.link.next.is_none());
+    }
     fn tab() -> Tab {
         Tab {
             link: Link {
                 had_session: true,
                 ..Default::default()
             },
+            slot: getrandom::u64().expect("tab identifier"),
+            pinned: false,
             panel: Default::default(),
             bucket: None,
             local_shell: None,
@@ -601,7 +764,8 @@ mod tests {
                 .count(),
             10
         );
-        assert_eq!(tools.len(), 19);
+        assert_eq!(tools.len(), 20);
+        assert!(tools.iter().any(|t| t["name"] == "read_command_output"));
         assert!(tools.iter().any(|t| t["name"] == "run_local_command"));
     }
 }

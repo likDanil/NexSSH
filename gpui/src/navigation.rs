@@ -3,7 +3,75 @@ use dialogs::Kind;
 use gpui::prelude::*;
 use gpui_component::Sizable;
 use layout::{icon, row};
+const PALETTE: [&str; 9] = [
+    "", "6298ed", "53bdba", "78b971", "e6bc54", "ed9050", "e26870", "b487ed", "91a0b0",
+];
 impl Client {
+    pub fn marker(&self, kind: &str, key: &str) -> Option<Rgba> {
+        let c = self.options.value["markers"][kind][key].as_str()?;
+        if key.is_empty() || !PALETTE.contains(&c) {
+            return None;
+        }
+        u32::from_str_radix(c, 16).ok().map(rgb)
+    }
+    pub fn server_color(&self, s: &Server) -> Option<Rgba> {
+        let group = self
+            .servers
+            .servers
+            .iter()
+            .find(|p| p.id == s.id)
+            .unwrap_or(s)
+            .group
+            .as_str();
+        self.marker("server", &s.id)
+            .or_else(|| self.marker("group", group))
+    }
+    pub fn marker_palette(&self, server: bool, cx: &mut Context<Self>) -> Div {
+        let mut line = row().w_full().gap(px(5.)).flex_shrink_0().py_1();
+        let label = self.tr("Цвет", "Color");
+        let reset = if server {
+            self.tr("Как у группы", "Inherit")
+        } else {
+            self.tr("Без цвета", "None")
+        };
+        line = line.child(div().flex_1().child(label));
+        for (i, color) in PALETTE.into_iter().enumerate() {
+            let active = self.links.color == color;
+            let v = u32::from_str_radix(color, 16).ok().map(rgb);
+            line = line.child(
+                row()
+                    .id(("marker", i))
+                    .justify_center()
+                    .rounded(px(7.))
+                    .h(px(24.))
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if active { self.c("text") } else { rgba(0) })
+                    .when_some(v, |r, c| {
+                        r.w(px(24.)).child(div().size(px(14.)).rounded_full().bg(c))
+                    })
+                    .when(v.is_none(), |r| r.px_2().text_xs().child(reset))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.links.color = color.into();
+                        cx.notify()
+                    })),
+            );
+        }
+        line
+    }
+    pub fn set_marker(&mut self, kind: &str, key: &str) {
+        if key.is_empty() {
+            return;
+        }
+        if self.links.color.is_empty() {
+            if let Some(obj) = self.options.value["markers"][kind].as_object_mut() {
+                obj.remove(key);
+            }
+        } else {
+            self.options.value["markers"][kind][key] = self.links.color.clone().into();
+        }
+    }
+
     pub fn tr(&self, ru: &'static str, en: &'static str) -> &'static str {
         if self.english { en } else { ru }
     }
@@ -84,6 +152,9 @@ impl Client {
                     .text_color(muted)
                     .cursor_pointer()
                     .hover(move |r| r.bg(hover))
+                    .when_some(self.marker("group", group), |r, c| {
+                        r.child(div().w(px(3.)).h(px(17.)).rounded_full().bg(c))
+                    })
                     .child(
                         icon(if collapsed {
                             "chevronRight"
@@ -256,6 +327,18 @@ impl Client {
                     .cursor_pointer()
                     .rounded(px(7.))
                     .hover(move |r| r.bg(hover))
+                    .when_some(self.marker("server", &s.id), |r, c| {
+                        r.child(
+                            div()
+                                .absolute()
+                                .left(px(5.))
+                                .top(px(10.))
+                                .w(px(3.))
+                                .h(px(20.))
+                                .rounded_full()
+                                .bg(c),
+                        )
+                    })
                     .when(active, |r| {
                         r.bg(self.c("active")).child(
                             div()

@@ -66,6 +66,44 @@ impl Integration {
     }
 }
 impl Client {
+    pub fn sync_tab_view(&self) {
+        self.integration.controller.set_view(
+            self.tabs
+                .iter()
+                .filter_map(|t| {
+                    Some(agents::TabView {
+                        id: t.id,
+                        slot: t.slot,
+                        server: t.server.as_ref()?.id.clone(),
+                        active: self.active == Some(t.id),
+                    })
+                })
+                .collect(),
+        );
+    }
+    pub fn tab_label(&self, id: Option<u64>) -> String {
+        let Some(t) = self.tabs.iter().find(|t| Some(t.id) == id) else {
+            return String::new();
+        };
+        let Some(s) = t.server.as_ref() else {
+            return String::new();
+        };
+        let tabs = self
+            .tabs
+            .iter()
+            .filter(|x| x.server.as_ref().is_some_and(|p| p.id == s.id))
+            .collect::<Vec<_>>();
+        let count = tabs.len();
+        if count <= 1 {
+            return String::new();
+        }
+        let pos = tabs.iter().position(|x| x.id == t.id).unwrap_or_default() + 1;
+        if self.english {
+            format!(" · Tab {pos} of {count}")
+        } else {
+            format!(" · Вкладка {pos} из {count}")
+        }
+    }
     pub fn agent_tab_closed(&mut self, id: SessionId) {
         self.integration.controller.close_ssh_tab(id);
         self.integration.controller.local.close(id);
@@ -139,12 +177,16 @@ impl Client {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<SessionId, String> {
-        let server = self
+        let mut server = self
             .core
             .store
             .get(&open.server_id)
             .filter(|s| !s.agents.is_off())
             .ok_or("Sharing disabled")?;
+        let start = self.options.value["connectionRules"]["agentStartup"][&server.id] == true;
+        if !start {
+            server.startup_commands = None;
+        }
         let existing = self
             .tabs
             .iter()
@@ -164,15 +206,15 @@ impl Client {
             ) {
                 return Ok(t.id);
             }
-            if t.pending_target.is_some() && open.tab.is_none() {
+            if t.pending_target.is_some() {
                 return self
-                    .resume_id(t.id, false, w, cx)
+                    .resume_target(t.id, false, !start, w, cx)
                     .ok_or_else(|| "Could not restore SSH tab".into());
             }
             if t.pending_target.is_none() && t.status == SessionStatus::Disconnected {
                 self.core
                     .sessions
-                    .reconnect(t.id)
+                    .reconnect_ssh(t.id, server)
                     .map_err(|e| e.to_string())?;
                 return Ok(t.id);
             }
@@ -279,6 +321,7 @@ impl Client {
                     match self.open_for_agent(&open, w, cx) {
                         Ok(id) => {
                             self.integration.opened.insert(open.id, id);
+                            self.integration.controller.opened(open.id, id);
                         }
                         Err(e) => self.integration.controller.open_failed(open.id, e),
                     }
@@ -305,7 +348,9 @@ impl Client {
                     .filter(|t| t.server.as_ref().map(|s| s.id.as_str()) == Some(server))
                     .collect::<Vec<_>>();
                 let requested = request["tab"].as_u64();
-                let selected = if let Some(index) = requested {
+                let selected = if let Some(slot) = request["slot"].as_u64() {
+                    tabs.iter().find(|t| t.slot == slot).copied()
+                } else if let Some(index) = requested {
                     tabs.get(index.saturating_sub(1) as usize).copied()
                 } else {
                     self.current()

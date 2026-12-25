@@ -127,6 +127,8 @@ impl EventSink for Sink {
     }
 }
 struct Tab {
+    slot: u64,
+    pinned: bool,
     link: connections::Link,
     panel: transcript::Panel,
     bucket: Option<Box<dialogs::s3::State>>,
@@ -789,6 +791,7 @@ impl Client {
             self.commands_fraction = p.map_or(1. / 3., |p| p.fraction);
         }
         self.active = id;
+        self.sync_tab_view();
         if self.auto_hide {
             self.sidebar = id.is_none()
         }
@@ -822,6 +825,13 @@ impl Client {
         cx.notify();
     }
     fn close(&mut self, id: SessionId, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.iter().any(|t| t.id == id && t.pinned) {
+            self.notice = self
+                .tr("Сначала открепите вкладку", "Unpin this tab before closing")
+                .into();
+            cx.notify();
+            return;
+        }
         if self.guard_activity(Some(id), w, cx) {
             return;
         }
@@ -840,6 +850,7 @@ impl Client {
             self.core.sessions.close(id);
         }
         self.tabs.retain(|t| t.id != id);
+        self.sync_tab_view();
         self.metrics.retain(|other| other != id);
         if self.active == Some(id) {
             self.select(self.tabs.last().map(|t| t.id), w, cx)
@@ -944,6 +955,8 @@ impl Client {
             }
         }
         self.tabs.push(Tab {
+            slot: getrandom::u64().expect("tab identifier"),
+            pinned: false,
             panel: Default::default(),
             link: Default::default(),
             bucket: None,
@@ -959,6 +972,7 @@ impl Client {
             log: VecDeque::new(),
             forwards: vec![],
         });
+        self.sync_tab_view();
         if !self.hub.background {
             self.select(Some(id), w, cx);
         }
@@ -1234,6 +1248,7 @@ impl Client {
                             });
                         }
                         let policy = connections::policy(&self.options.value, t);
+                        connections::log_state(t, status, self.english);
                         if connections::transition(t, status, retryable, &policy) && policy.notify {
                             self.hub.notify(w, policy.sound, true);
                         }
@@ -1260,7 +1275,7 @@ impl Client {
                             if self.active == Some(t.id) {
                                 self.notice = s.clone()
                             }
-                            t.log.push_back(s);
+                            connections::record(t, s);
                         }
                         if self.active == Some(t.id) {
                             let auto =
@@ -1275,10 +1290,7 @@ impl Client {
                         }
                     }
                     SessionEvent::Log { message, .. } => {
-                        t.log.push_back(message);
-                        if t.log.len() > 500 {
-                            t.log.pop_front();
-                        }
+                        connections::record(t, message);
                         return;
                     }
                     SessionEvent::Forwards { forwards } => t.forwards = forwards,

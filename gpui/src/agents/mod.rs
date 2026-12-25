@@ -21,6 +21,7 @@
 mod bridge;
 mod http;
 pub(crate) mod local;
+mod output;
 mod rpc;
 mod tools;
 #[cfg(nexssh_s3)]
@@ -283,6 +284,7 @@ struct Client {
 
 #[derive(Default)]
 struct Inner {
+    output: output::Cache,
     config: Option<Config>,
     /// The listening task.
     server: Option<JoinHandle<()>>,
@@ -297,6 +299,8 @@ struct Inner {
     seen: HashMap<String, u64>,
     requests: Vec<(Request, oneshot::Sender<Answer>)>,
     opens: Vec<(Open, oneshot::Sender<String>)>,
+    opened: HashMap<u64, oneshot::Sender<SessionId>>,
+    view: Vec<TabView>,
     /// Terminals the page is asked to read; it answers with the text, or why not.
     reads: HashMap<u64, oneshot::Sender<Result<Screen, String>>>,
     activity: VecDeque<Activity>,
@@ -308,6 +312,31 @@ struct Inner {
     next_id: u64,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct TabView {
+    pub server: String,
+    pub slot: u64,
+    pub id: SessionId,
+    pub active: bool,
+}
+impl Agents {
+    pub fn set_view(&self, view: Vec<TabView>) {
+        lock(&self.inner).view = view;
+    }
+    fn views(&self, server: &str) -> Vec<TabView> {
+        lock(&self.inner)
+            .view
+            .iter()
+            .filter(|v| v.server == server)
+            .cloned()
+            .collect()
+    }
+    pub fn opened(&self, request: u64, tab: SessionId) {
+        if let Some(tx) = lock(&self.inner).opened.remove(&request) {
+            let _ = tx.send(tab);
+        }
+    }
+}
 struct InteractiveTab {
     server: String,
     approved_agents: HashSet<String>,
@@ -326,6 +355,7 @@ struct Answer {
     allow: bool,
     /// Apply the permission scope offered in the dialog.
     remember: bool,
+    all: bool,
 }
 
 #[derive(Default)]
@@ -402,9 +432,11 @@ impl Agents {
         inner.listening = None;
         inner.error = None;
         // Nobody can answer those any more: requests are denied, tabs no longer awaited.
+        inner.output.clear();
         inner.trusted.clear();
         inner.requests.clear();
         inner.opens.clear();
+        inner.opened.clear();
         inner.reads.clear();
         for tab in inner.ssh_tabs.values_mut() {
             tab.approved_agents.clear();
@@ -484,6 +516,8 @@ impl Agents {
         inner.token = Some(token.clone());
         inner.token_kept = kept;
         inner.clients.clear();
+        inner.output.clear();
+        inner.trusted.clear();
         for tab in inner.ssh_tabs.values_mut() {
             tab.approved_agents.clear();
         }
@@ -612,6 +646,21 @@ impl Agents {
         detail: &str,
         preview: Option<String>,
     ) -> Result<bool, String> {
+        self.confirm_at(caller, target_id, target_name, tool, detail, preview, None)
+            .await
+            .map(|a| a.remember)
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn confirm_at(
+        &self,
+        caller: &Caller,
+        target_id: &str,
+        target_name: &str,
+        tool: &str,
+        detail: &str,
+        preview: Option<String>,
+        tab: Option<SessionId>,
+    ) -> Result<Answer, String> {
         let tab_scoped = !tool.starts_with("s3_");
         let can_remember = tab_scoped && caller.tab_approval_key().is_some();
         let (tx, rx) = oneshot::channel();
@@ -623,9 +672,7 @@ impl Agents {
                 tab: if tool == local::TOOL {
                     self.local.scope().tab
                 } else {
-                    self.app
-                        .get()
-                        .and_then(|host| host.core.sessions.connected(target_id))
+                    tab
                 },
                 id,
                 agent: caller.name.clone(),
@@ -652,7 +699,11 @@ impl Agents {
             Err(_) => return Err(tools::NOT_ANSWERED_IN_TIME.to_string()),
         };
         if answer.allow {
-            Ok(answer.remember && can_remember)
+            Ok(Answer {
+                allow: true,
+                remember: answer.remember && can_remember,
+                all: answer.all && can_remember && tool != local::TOOL,
+            })
         } else {
             Err(tools::DECLINED.to_string())
         }
@@ -675,10 +726,17 @@ impl Agents {
 
     /// The page's answer to a request.
     pub fn answer(&self, id: u64, allow: bool, remember: bool) {
+        self.answer_scoped(id, allow, remember, false)
+    }
+    pub fn answer_scoped(&self, id: u64, allow: bool, remember: bool, all: bool) {
         let mut inner = lock(&self.inner);
         if let Some(i) = inner.requests.iter().position(|(r, _)| r.id == id) {
             let (_, tx) = inner.requests.remove(i);
-            let _ = tx.send(Answer { allow, remember });
+            let _ = tx.send(Answer {
+                allow,
+                remember,
+                all,
+            });
         }
         drop(inner);
         self.changed();
@@ -687,6 +745,7 @@ impl Agents {
     /// The server's access changed (or it was deleted): "don't ask again" no longer applies.
     pub fn forget_server(&self, server_id: &str) {
         let mut inner = lock(&self.inner);
+        inner.output.forget(server_id);
         inner.trusted.retain(|(_, server, _)| server != server_id);
         Self::forget_interactive(&mut inner, server_id);
     }
@@ -720,6 +779,7 @@ impl Agents {
 
     pub fn close_ssh_tab(&self, tab: SessionId) {
         let mut inner = lock(&self.inner);
+        inner.output.close(tab);
         inner.ssh_tabs.remove(&tab);
         inner.trusted.retain(|(_, _, id)| *id != tab);
         inner.requests.retain(|(req, _)| req.tab != Some(tab));
@@ -730,30 +790,6 @@ impl Agents {
             .ssh_tabs
             .get(&id)
             .is_some_and(|tab| tab.server == server)
-    }
-
-    /// Prefer the live tab. A remembered tab can also be reconnected in place.
-    fn interactive_tab(
-        &self,
-        caller: &Caller,
-        server: &str,
-        live: Option<SessionId>,
-    ) -> (Option<SessionId>, bool) {
-        let Some(key) = caller.tab_approval_key() else {
-            return (live, false);
-        };
-        let inner = lock(&self.inner);
-        let mut trusted = inner
-            .ssh_tabs
-            .iter()
-            .filter(|(_, tab)| tab.server == server && tab.approved_agents.contains(key))
-            .map(|(id, _)| *id);
-        if let Some(tab) = live {
-            (live, trusted.any(|allowed| allowed == tab))
-        } else {
-            let tab = trusted.min();
-            (tab, tab.is_some())
-        }
     }
 
     fn trust_ssh(&self, caller: &Caller, server: &str, tab: SessionId) {
@@ -790,10 +826,16 @@ impl Agents {
         caller: &Caller,
         server_id: &str,
         tab: Option<SessionId>,
-    ) -> (Withdraw<'_>, oneshot::Receiver<String>) {
+    ) -> (
+        Withdraw<'_>,
+        oneshot::Receiver<String>,
+        oneshot::Receiver<SessionId>,
+    ) {
         let (tx, rx) = oneshot::channel();
         let mut inner = lock(&self.inner);
         let id = inner.next_id();
+        let (opened, selected) = oneshot::channel();
+        inner.opened.insert(id, opened);
         inner.opens.push((
             Open {
                 id,
@@ -810,7 +852,7 @@ impl Agents {
             id,
             kind: Waiting::Open,
         };
-        (guard, rx)
+        (guard, rx, selected)
     }
 
     /// The page could not connect the tab it opened for an agent.
@@ -833,6 +875,7 @@ impl Agents {
         &self,
         server_id: &str,
         tab: Option<u64>,
+        slot: Option<u64>,
         lines: Option<u64>,
     ) -> Result<Screen, String> {
         let Some(app) = self.app.get() else {
@@ -845,7 +888,8 @@ impl Agents {
             inner.reads.insert(id, tx);
             id
         };
-        let request = json!({ "id": id, "serverId": server_id, "tab": tab, "lines": lines });
+        let request =
+            json!({ "id": id, "serverId": server_id, "tab": tab,"slot":slot, "lines": lines });
         let _ = app.events.send(Event::Read(request));
         let answer = tokio::time::timeout(READ_TIMEOUT, rx).await;
         lock(&self.inner).reads.remove(&id);
@@ -941,7 +985,7 @@ impl Agents {
             inner
                 .ssh_tabs
                 .get(&tab)
-                .is_some_and(|s| s.approved_agents.contains(key)),
+                .is_some_and(|s| s.server == server && s.approved_agents.contains(key)),
         )
     }
 
@@ -966,9 +1010,19 @@ impl Agents {
             let _ = tx.send(());
         }
     }
+    pub fn output_summary(&self, id: u64) -> Option<(usize, usize, bool)> {
+        lock(&self.inner).output.summary(id)
+    }
+    pub fn output_for_panel(&self, id: u64, search: bool) -> Option<[Vec<u8>; 2]> {
+        lock(&self.inner).output.for_panel(id, search)
+    }
+    pub fn expire_output(&self) {
+        lock(&self.inner).output.expire();
+    }
     /// Empties the activity list (requests in progress stay).
     pub fn clear_activity(&self) {
         let mut inner = lock(&self.inner);
+        inner.output.clear();
         inner
             .activity
             .retain(|a| matches!(a.status, ActivityStatus::Waiting | ActivityStatus::Running));
@@ -1001,7 +1055,10 @@ impl Drop for Withdraw<'_> {
         let before = inner.requests.len() + inner.opens.len();
         match self.kind {
             Waiting::Request => inner.requests.retain(|(r, _)| r.id != self.id),
-            Waiting::Open => inner.opens.retain(|(o, _)| o.id != self.id),
+            Waiting::Open => {
+                inner.opened.remove(&self.id);
+                inner.opens.retain(|(o, _)| o.id != self.id)
+            }
         }
         let gone = before != inner.requests.len() + inner.opens.len();
         drop(inner);
@@ -1142,41 +1199,19 @@ mod tests {
 
         agents.remember_interactive(&caller, "server", 1);
         agents.remember_interactive(&unnamed, "server", 1);
-        assert_eq!(
-            agents.interactive_tab(&caller, "server", Some(1)),
-            (Some(1), true)
-        );
-        assert_eq!(
-            agents.interactive_tab(&caller, "server", None),
-            (Some(1), true)
-        );
-        assert_eq!(
-            agents.interactive_tab(&caller, "server", Some(2)),
-            (Some(2), false)
-        );
-        assert_eq!(
-            agents.interactive_tab(&other, "server", Some(1)),
-            (Some(1), false)
-        );
-        assert_eq!(
-            agents.interactive_tab(&unnamed, "server", Some(1)),
-            (Some(1), false)
-        );
+        assert_eq!(agents.grants(1, "server", &caller.key), (false, true));
+        assert!(!agents.grants(2, "server", &caller.key).1);
+        assert!(!agents.grants(1, "server", &other.key).1);
+        assert!(!agents.grants(1, "server", &unnamed.key).1);
 
         agents.close_ssh_tab(1);
         agents.remember_interactive(&caller, "server", 1);
-        assert_eq!(
-            agents.interactive_tab(&caller, "server", None),
-            (None, false)
-        );
+        assert!(!agents.grants(1, "server", &caller.key).1);
         assert!(!agents.ssh_tab_is_open(1, "server"));
 
         agents.remember_interactive(&caller, "server", 2);
         agents.forget_interactive_server("server");
-        assert_eq!(
-            agents.interactive_tab(&caller, "server", Some(2)),
-            (Some(2), false)
-        );
+        assert!(!agents.grants(2, "server", &caller.key).1);
         assert!(agents.ssh_tab_is_open(2, "server"));
     }
 

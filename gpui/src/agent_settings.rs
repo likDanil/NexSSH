@@ -665,6 +665,11 @@ impl Client {
                 let name = tool["name"].as_str().unwrap_or_default();
                 let scope = if name.starts_with("s3_") {
                     self.tr("Права профиля S3", "S3 profile access")
+                } else if name == "read_command_output" {
+                    self.tr(
+                        "Вывод этого агента · до 15 мин · 4 МиБ на команду, 16 МиБ суммарно",
+                        "This agent’s output · up to 15 min · 4 MiB per command, 16 MiB total",
+                    )
                 } else if name == "run_local_command" {
                     self.tr(
                         "Доступ к локальной вкладке Windows",

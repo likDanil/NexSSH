@@ -189,6 +189,7 @@ impl Client {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                    v.blur_ai();
                     v.clear_transcript();
                     w.focus(&v.focus);
                     let (row, col) = v.coords(e.position);
@@ -291,6 +292,7 @@ impl Client {
         if data.is_empty() {
             return;
         }
+        self.blur_ai();
         self.clear_transcript();
         self.user_input(id);
         if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
@@ -314,6 +316,20 @@ impl Client {
         {
             cx.stop_propagation();
             w.prevent_default();
+            return;
+        }
+        if self.modal.is_none()
+            && self.focus.is_focused(w)
+            && m.control
+            && !m.shift
+            && k.key == "f"
+            && !self.integration.hidden
+            && !self.commands_collapsed
+            && self.current().is_some_and(|t| t.panel.focused)
+        {
+            cx.stop_propagation();
+            w.prevent_default();
+            self.start_find_ai(w, cx);
             return;
         }
         if self.find_key(k, w, cx) {

@@ -209,6 +209,36 @@ pub(super) fn list() -> Vec<Value> {
             "annotations": { "destructiveHint": true, "openWorldHint": true }
         }));
     }
+    tools.push(json!({
+        "name":"read_command_output","title":"Read saved command output",
+        "description":"Read another chunk of a large SSH or Windows command result from memory without rerunning the command. Use output_id from the result. Follow next_offset in bytes until null, separately for stdout and stderr. Results are private to the calling agent and expire within 15 minutes or at tab close.",
+        "inputSchema":{"type":"object","properties":{
+            "output_id":{"type":"string","minLength":1},
+            "stream":{"type":"string","enum":["stdout","stderr"],"default":"stdout"},
+            "offset":{"type":"integer","minimum":0,"default":0},
+            "limit":{"type":"integer","minimum":4,"maximum":32768,"default":32768},
+            "encoding":{"type":"string","enum":["utf8","base64"],"default":"utf8"}
+        },"required":["output_id"],"additionalProperties":false},
+        "annotations":{"title":"Read saved command output","readOnlyHint":true,"openWorldHint":false}
+    }));
+    for tool in &mut tools {
+        if matches!(
+            tool["name"].as_str(),
+            Some(
+                "run_command"
+                    | "read_file"
+                    | "write_file"
+                    | "list_directory"
+                    | "terminal_read"
+                    | "upload"
+                    | "download"
+            )
+        ) {
+            let props = &mut tool["inputSchema"]["properties"];
+            props["tab"] = json!({"type":"integer","minimum":1,"description":"1-based tab number for this profile, in tab bar order. Defaults to active, then last. Use tab_id when possible."});
+            props["tab_id"] = json!({"type":"string","description":"Stable ID from list_servers for this tab, including after reordering. Use instead of tab."});
+        }
+    }
     #[cfg(nexssh_s3)]
     tools.extend(s3_tools::list());
     tools
@@ -287,6 +317,7 @@ pub(super) async fn call(app: &Host, caller: &Caller, params: &Value) -> Result<
         #[cfg(nexssh_s3)]
         _ if s3_tools::known(name) => s3_tools::call(app, caller, name, args).await,
         "list_servers" => list_servers(app),
+        "read_command_output" => read_output(app, caller, args),
         "run_command" => run_command(app, caller, args).await,
         local::TOOL if cfg!(windows) => run_local_command(app, caller, args).await,
         "read_file" => read_file(app, caller, args).await,
@@ -368,6 +399,20 @@ fn list_servers(app: &Host) -> Outcome {
             s.name,
             s.destination()
         );
+        for (i, v) in app.agents().views(&s.id).iter().enumerate() {
+            let _ = writeln!(
+                text,
+                "  tab {} · tab_id={} · {}{}",
+                i + 1,
+                v.slot,
+                if sessions.is_ssh_connected(v.id) {
+                    "connected"
+                } else {
+                    "offline"
+                },
+                if v.active { " · active" } else { "" }
+            );
+        }
     }
     text.push_str("\nFor an interactive SSH command, use the `nexssh:pty ` command prefix. NexSSH asks for approval unless this agent has permission for the current tab.\n");
     if local_shared {
@@ -494,6 +539,33 @@ impl Drop for Noted<'_> {
     }
 }
 
+fn select_tab(tabs: &[super::TabView], args: &Value) -> Result<Option<super::TabView>, String> {
+    let tab = args.get("tab").filter(|v| !v.is_null());
+    let slot = args.get("tab_id").filter(|v| !v.is_null());
+    let found = match (tab, slot) {
+        (Some(_), Some(_)) => return Err("Use either tab_id or tab.".into()),
+        (Some(n), None) => n
+            .as_u64()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| tabs.get(i)),
+        (None, Some(id)) => id
+            .as_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .and_then(|id| tabs.iter().find(|t| t.slot == id)),
+        _ => {
+            return Ok(tabs
+                .iter()
+                .find(|t| t.active)
+                .or_else(|| tabs.last())
+                .cloned());
+        }
+    };
+    found
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| "No such tab for this server. Refresh list_servers.".into())
+}
 enum Confirmation {
     ServerAccess(Option<String>),
     InteractiveRequest,
@@ -518,13 +590,15 @@ where
         Ok(server) => server,
         Err(message) => return Outcome::error(message),
     };
-    on_resolved_server(app, caller, server, tool, detail, ask, work).await
+    on_resolved_server(app, caller, server, args, tool, detail, ask, work).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn on_resolved_server<W, F>(
     app: &Host,
     caller: &Caller,
     server: Server,
+    args: &Value,
     tool: &str,
     detail: &str,
     ask: Option<Confirmation>,
@@ -540,52 +614,52 @@ where
         id: agents.begin(caller, &server, tool, detail),
         finished: false,
     };
-    let mut tab = None;
-    let mut remembered = false;
-    let regular = matches!(&ask, Some(Confirmation::ServerAccess(_)));
-    let approval = match ask {
-        Some(Confirmation::ServerAccess(preview)) => match server.agents {
-            AgentAccess::Allow => Ok(false),
-            AgentAccess::Off => Err(not_shared(&server.name)),
-            AgentAccess::Ask => {
-                tab = app.core.sessions.connected(&server.id);
-                remembered = tab.is_some_and(|id| agents.grants(id, &server.id, &caller.key).0);
-                if remembered {
-                    Ok(false)
-                } else {
-                    agents
-                        .confirm(caller, &server.id, &server.name, tool, detail, preview)
-                        .await
-                }
-            }
-        },
-        Some(Confirmation::InteractiveRequest) => {
-            (tab, remembered) =
-                agents.interactive_tab(caller, &server.id, app.core.sessions.connected(&server.id));
-            if remembered {
-                Ok(false)
-            } else {
-                agents
-                    .confirm(
-                        caller,
-                        &server.id,
-                        &server.name,
-                        INTERACTIVE_APPROVAL,
-                        detail,
-                        None,
-                    )
-                    .await
-            }
-        }
-        None => Ok(false),
-    };
-    let remember = match approval {
-        Ok(remember) => remember,
-        Err(why) => {
+    let tab = match select_tab(&agents.views(&server.id), args) {
+        Ok(v) => v.map(|v| v.id),
+        Err(e) => {
             noted.end(ActivityStatus::Denied, None, None);
-            return Outcome::error(why);
+            return Outcome::error(e);
         }
     };
+    agents.update(noted.id, |a| a.session_id = tab);
+    let initial = tab.and_then(|id| app.core.sessions.ssh_scope(id));
+    let regular = matches!(&ask, Some(Confirmation::ServerAccess(_)));
+    let requires = matches!(&ask, Some(Confirmation::InteractiveRequest))
+        || regular && server.agents == AgentAccess::Ask;
+    let granted = |id| {
+        let pair = agents.grants(id, &server.id, &caller.key);
+        app.core.sessions.all_for(id, &caller.key) || if regular { pair.0 } else { pair.1 }
+    };
+    let remembered = requires && tab.is_some_and(granted);
+    let mut remember = false;
+    let mut all = false;
+    if requires && !remembered {
+        let (tool_name, preview) = match ask {
+            Some(Confirmation::ServerAccess(p)) => (tool, p),
+            _ => (INTERACTIVE_APPROVAL, None),
+        };
+        match agents
+            .confirm_at(
+                caller,
+                &server.id,
+                &server.name,
+                tool_name,
+                detail,
+                preview,
+                tab,
+            )
+            .await
+        {
+            Ok(a) => {
+                remember = a.remember;
+                all = a.all;
+            }
+            Err(why) => {
+                noted.end(ActivityStatus::Denied, None, None);
+                return Outcome::error(why);
+            }
+        }
+    }
     if app
         .core
         .store
@@ -611,17 +685,20 @@ where
         noted.end(ActivityStatus::Denied, None, None);
         return Outcome::error(not_shared(&server.name));
     }
-    if remembered
-        && !(if regular {
-            agents.grants(session, &server.id, &caller.key).0
-        } else {
-            agents.interactive_tab(caller, &server.id, Some(session)).1
-        })
-    {
+    if remembered && !granted(session) {
         noted.end(ActivityStatus::Denied, None, None);
         return Outcome::error("SSH permission for this tab was revoked.");
     }
-    if remember && regular {
+    if all {
+        if !app
+            .core
+            .sessions
+            .grant_all_for(session, &server.id, &caller.key, initial.as_ref())
+        {
+            noted.end(ActivityStatus::Denied, None, None);
+            return Outcome::error("The SSH connection changed. Ask again for the new connection.");
+        }
+    } else if remember && regular {
         agents.trust_ssh(caller, &server.id, session);
     } else if remember {
         agents.remember_interactive(caller, &server.id, session);
@@ -634,6 +711,18 @@ where
         }
     });
     let finished = if tool == "run_command" {
+        {
+            let mut inner = super::lock(&agents.inner);
+            if inner
+                .ssh_tabs
+                .get(&session)
+                .is_some_and(|t| t.server == server.id)
+            {
+                inner
+                    .output
+                    .open(noted.id, &caller.key, session, &server.id, None);
+            }
+        }
         let cancel = agents.cancellation(noted.id);
         tokio::select! {
             biased;
@@ -668,20 +757,20 @@ async fn session_for(
 ) -> Result<SessionId, String> {
     let sessions = &app.core.sessions;
     let agents = app.agents();
-    let connected = || {
-        match tab {
-            Some(id) => sessions.is_ssh_connected(id).then_some(id),
-            None => sessions.connected(&server.id),
-        }
-        .filter(|id| agents.ssh_tab_is_open(*id, &server.id))
-    };
-    if let Some(id) = connected() {
+    let live = |id| sessions.is_ssh_connected(id) && agents.ssh_tab_is_open(id, &server.id);
+    if let Some(id) = tab.filter(|id| live(*id)) {
         return Ok(id);
     }
     let mut changes = sessions.live_changes();
-    // The page's list shows the tab as awaited until this returns.
-    let (_open, mut failed) = agents.open_tab(caller, &server.id, tab);
+    let (_open, mut failed, selected) = agents.open_tab(caller, &server.id, tab);
     let deadline = tokio::time::Instant::now() + OPEN_TIMEOUT;
+    // A restored placeholder may receive a new session ID. Only accept the GUI's exact choice.
+    let id = tokio::select! {
+        result=selected=>result.map_err(|_| NOT_ANSWERED.to_string())?,
+        reason=&mut failed=>return Err(reason.unwrap_or_else(|_|NOT_ANSWERED.into())),
+        ()=tokio::time::sleep_until(deadline)=>return Err(PAGE_SILENT.into()),
+    };
+    let connected = || live(id).then_some(id);
     loop {
         if let Some(id) = connected() {
             break Ok(id);
@@ -807,6 +896,7 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         app,
         caller,
         server,
+        args,
         "run_command",
         detail,
         confirmation,
@@ -825,7 +915,7 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
                         .sessions
                         .exec_sudo_with_output(
                             session,
-                            &caller.key,
+                            caller.tab_approval_key().unwrap_or(""),
                             &caller.name,
                             sudo,
                             options,
@@ -858,6 +948,9 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
                 Ok(output) => {
                     let mut finished =
                         command_result(&output, started.elapsed(), timeout, interactive.is_some());
+                    super::lock(&app.agents().inner)
+                        .output
+                        .finish(id, &mut finished.text);
                     if let Some(command) = actual
                         && command != detail
                     {
@@ -876,9 +969,44 @@ async fn run_command(app: &Host, caller: &Caller, args: &Value) -> Outcome {
     .await
 }
 
+fn read_output(app: &Host, caller: &Caller, args: &Value) -> Outcome {
+    let denied =
+        || Outcome::error("Output unavailable, expired or no longer shared with this agent.");
+    let Some(key) = args["output_id"].as_str() else {
+        return denied();
+    };
+    let agents = app.agents();
+    let inner = super::lock(&agents.inner);
+    let Some(item) = inner.output.get(&caller.key, key) else {
+        return denied();
+    };
+    if let Some(rev) = item.local {
+        let scope = agents.local.scope();
+        if scope.revision != rev || scope.mode.is_off() || scope.tab != Some(item.tab) {
+            return denied();
+        }
+    } else if !inner
+        .ssh_tabs
+        .get(&item.tab)
+        .is_some_and(|t| t.server == item.server)
+        || app
+            .core
+            .store
+            .get(&item.server)
+            .is_none_or(|s| s.agents.is_off())
+    {
+        return denied();
+    }
+    match item.page(args) {
+        Ok(page) => Outcome::ok(page),
+        Err(e) => Outcome::error(e),
+    }
+}
 fn command_output(app: &Host, id: u64) -> impl FnMut(ExecStream, &[u8]) + '_ {
     let (mut stdout, mut stderr) = (Some(MAX_OUTPUT), Some(MAX_OUTPUT));
+    let agents = app.agents();
     move |stream, bytes| {
+        super::lock(&agents.inner).output.push(id, stream, bytes);
         let remaining = match stream {
             ExecStream::Stdout => &mut stdout,
             ExecStream::Stderr => &mut stderr,
@@ -974,6 +1102,13 @@ async fn run_local_command(app: &Host, caller: &Caller, args: &Value) -> Outcome
         let child = agents
             .local
             .launch(scope.revision, target.id, &mut process)?;
+        super::lock(&agents.inner).output.open(
+            noted.id,
+            &caller.key,
+            target.id,
+            "",
+            Some(scope.revision),
+        );
         let output = child
             .capture(
                 Duration::from_secs(timeout),
@@ -981,7 +1116,11 @@ async fn run_local_command(app: &Host, caller: &Caller, args: &Value) -> Outcome
                 command_output(app, noted.id),
             )
             .await?;
-        Ok::<_, String>(command_result(&output, started.elapsed(), timeout, false))
+        let mut result = command_result(&output, started.elapsed(), timeout, false);
+        super::lock(&agents.inner)
+            .output
+            .finish(noted.id, &mut result.text);
+        Ok::<_, String>(result)
     };
     let result = tokio::select! {
         biased;
@@ -1250,10 +1389,22 @@ async fn terminal_read(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         finished: false,
     };
     agents.update(noted.id, |a| a.status = ActivityStatus::Running);
-    match agents.read_screen(&server.id, tab, lines).await {
+    let selected = match select_tab(&agents.views(&server.id), args) {
+        Ok(x) => x,
+        Err(e) => return Outcome::error(e),
+    };
+    let slot = selected.as_ref().map(|t| t.slot);
+    if let Some(t) = selected {
+        agents.update(noted.id, |a| a.session_id = Some(t.id));
+    }
+    match agents.read_screen(&server.id, tab, slot, lines).await {
         Ok(screen) => {
             noted.end(ActivityStatus::Done, None, None);
-            Outcome::ok(screen_text(&screen, lines.is_some()))
+            let mut text = screen_text(&screen, lines.is_some());
+            if let Some(slot) = slot {
+                let _ = write!(text, "\n[tab_id={slot}]");
+            }
+            Outcome::ok(text)
         }
         Err(reason) => {
             let message = screen_error(&server.name, &reason, tab);
@@ -1510,7 +1661,7 @@ mod tests {
     #[test]
     fn tools_are_described_completely() {
         let tools = list();
-        let expected = if cfg!(windows) { 9 } else { 8 };
+        let expected = if cfg!(windows) { 10 } else { 9 };
         #[cfg(nexssh_s3)]
         let expected = expected + s3_tools::list().len();
         assert_eq!(tools.len(), expected);
@@ -1535,6 +1686,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn tab_selection_follows_focus_and_refuses_a_stale_selector() {
+        let mut tabs = vec![
+            super::super::TabView {
+                server: "s".into(),
+                slot: 77,
+                id: 1,
+                active: false,
+            },
+            super::super::TabView {
+                server: "s".into(),
+                slot: 56,
+                id: 2,
+                active: true,
+            },
+        ];
+        let pick = |tabs: &[_], args: Value| select_tab(tabs, &args).unwrap().unwrap().id;
+        assert_eq!(pick(&tabs, json!({})), 2);
+        assert_eq!(pick(&tabs, json!({"tab":1})), 1);
+        tabs.swap(0, 1);
+        assert_eq!(pick(&tabs, json!({"tab_id":"77"})), 1);
+        tabs.pop();
+        assert!(select_tab(&tabs, &json!({"tab_id":"77"})).is_err());
+        assert!(select_tab(&tabs, &json!({"tab":0})).is_err());
+        assert!(select_tab(&tabs, &json!({"tab":1,"tab_id":"56"})).is_err());
+    }
     #[test]
     fn finds_servers_by_what_agents_call_them() {
         let server = |id: &str, name: &str, host: &str| Server {

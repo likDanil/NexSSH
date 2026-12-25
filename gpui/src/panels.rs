@@ -1500,7 +1500,8 @@ impl Client {
             .anchor
             .map_or(8., |p| f32::from(p.x) - 12.)
             .clamp(6., self.viewport_width - 298.);
-        let menu = self
+        let pinned = self.tabs.iter().any(|t| t.id == id && t.pinned);
+        let mut menu = self
             .panel(292.)
             .absolute()
             .left(px(x))
@@ -1509,6 +1510,29 @@ impl Client {
             .p(px(7.))
             .gap(px(2.))
             .bg(self.c("elevated"))
+            .child(self.btn(
+                "pin-tab",
+                "pin",
+                if pinned {
+                    self.tr("Открепить вкладку", "Unpin tab")
+                } else {
+                    self.tr("Закрепить вкладку", "Pin tab")
+                },
+                cx,
+                move |v, w, cx| {
+                    v.dismiss(w, cx);
+                    if let Some(from) = v.tabs.iter().position(|t| t.id == id) {
+                        let mut tab = v.tabs.remove(from);
+                        tab.pinned = !tab.pinned;
+                        let boundary = v.tabs.partition_point(|t| t.pinned);
+                        v.tabs.insert(boundary, tab);
+                        v.sync_tab_view();
+                        if let Some(i) = v.tabs.iter().position(|t| Some(t.id) == v.active) {
+                            v.tabs_scroll.scroll_to_item(i)
+                        }
+                    }
+                },
+            ))
             .when(
                 self.tabs
                     .iter()
@@ -1590,20 +1614,66 @@ impl Client {
                 cx,
                 move |v, w, cx| v.duplicate_tab(id, w, cx),
             ))
-            .child(self.btn(
-                "close-tab",
-                "x",
-                self.tr("Закрыть вкладку", "Close tab"),
-                cx,
-                move |v, w, cx| {
-                    v.modal = None;
-                    w.focus(&v.focus);
-                    v.close(id, w, cx);
-                    if v.modal.is_none() {
-                        v.next_prompt(w, cx)
-                    }
-                },
-            ));
+            .when(!pinned, |r| {
+                r.child(self.btn(
+                    "close-tab",
+                    "x",
+                    self.tr("Закрыть вкладку", "Close tab"),
+                    cx,
+                    move |v, w, cx| {
+                        v.modal = None;
+                        w.focus(&v.focus);
+                        v.close(id, w, cx);
+                        if v.modal.is_none() {
+                            v.next_prompt(w, cx)
+                        }
+                    },
+                ))
+            });
+        if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+            for (action, ru, en) in [
+                ("others", "Закрыть остальные", "Close others"),
+                ("right", "Закрыть справа", "Close to the right"),
+                ("disconnected", "Закрыть отключённые", "Close disconnected"),
+            ] {
+                let targets = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, t)| {
+                        !t.pinned
+                            && match action {
+                                "others" => t.id != id,
+                                "right" => *i > index,
+                                _ => {
+                                    t.bucket.is_none()
+                                        && matches!(
+                                            t.status,
+                                            SessionStatus::Closed | SessionStatus::Disconnected
+                                        )
+                                        && t.link.next.is_none()
+                                        && !t.link.queued
+                                }
+                            }
+                    })
+                    .map(|(_, t)| t.slot)
+                    .collect::<Vec<_>>();
+                if !targets.is_empty() {
+                    let caption = format!("{} · {}", self.tr(ru, en), targets.len());
+                    menu = menu.child(self.btn(
+                        format!("close-{action}"),
+                        "x",
+                        &caption,
+                        cx,
+                        move |v, w, cx| {
+                            v.modal = None;
+                            w.focus(&v.focus);
+                            v.close_set(targets.clone(), false, w, cx)
+                        },
+                    ));
+                }
+            }
+        }
         self.backdrop(cx).pt_0().bg(rgba(0)).child(menu)
     }
     pub(super) fn session_menu(&self, m: &Modal, cx: &mut Context<Self>) -> Div {
@@ -2557,6 +2627,7 @@ impl Client {
                         field,
                     ))
                 }
+                body = body.child(self.marker_palette(true, cx))
             }
             1 => {
                 let mut choices = row().bg(self.c("hover")).rounded(px(7.)).p(px(2.));
@@ -2835,6 +2906,19 @@ impl Client {
                                 if let Kind::Edit(s) = &mut v.modal.as_mut().unwrap().kind {
                                     s.agent_interactive_ssh = !s.agent_interactive_ssh
                                 }
+                            }),
+                        ))
+                        .child(self.setting(
+                            self.tr(
+                                "Стартовые команды при подключении ИИ",
+                                "Startup commands for AI connections",
+                            ),
+                            self.tr(
+                                "Выполнять команды профиля при входе по запросу агента",
+                                "Run profile commands when an agent initiates SSH",
+                            ),
+                            self.switch("agent-startup", self.links.allow_ai_start, cx, |v| {
+                                v.links.allow_ai_start = !v.links.allow_ai_start
                             }),
                         ))
                         .when(!self.options.boolean("agentsEnabled"), |el| {

@@ -55,9 +55,11 @@ pub struct Modal {
     pub kind: Kind,
     title: String,
     body: String,
-    fields: Vec<(String, Entity<InputState>)>,
+    pub(super) fields: Vec<(String, Entity<InputState>)>,
     pub(crate) error: String,
     remember: bool,
+    grant_all: bool,
+    pub(super) ai_find: bool,
     remember_close: bool,
     pub(crate) anchor: Option<Point<Pixels>>,
     can_remember: bool,
@@ -147,6 +149,9 @@ impl Client {
                 cx.notify();
                 return;
             }
+            if matches!(m.kind, Kind::RestoreTabs) {
+                self.restore_pinned(w, cx)
+            }
             if let Kind::Permission(req) = &m.kind {
                 self.integration.controller.answer(req.id, false, false)
             }
@@ -154,7 +159,11 @@ impl Client {
                 self.pending.retain(|p| p.1 != id);
                 let _ = self.core.sessions.answer(id, PromptReply::Cancel);
             }
+            if m.ai_find {
+                self.stop_find_ai();
+            }
             if matches!(m.kind, Kind::Search)
+                && !m.ai_find
                 && let Some(tab) = self.current()
             {
                 tab.term.lock().unwrap().end_find()
@@ -170,7 +179,9 @@ impl Client {
         let mut field = |name: &str, value: &str, secret: bool| {
             let entity = cx.new(|cx| {
                 let state = InputState::new(w, cx);
-                let state = if matches!(kind, Kind::Edit(_)) && fields.len() == 11 {
+                let state = if matches!(kind, Kind::Log) {
+                    state.multi_line(true)
+                } else if matches!(kind, Kind::Edit(_)) && fields.len() == 11 {
                     state.auto_grow(2, 5)
                 } else {
                     state.masked(secret)
@@ -215,7 +226,7 @@ impl Client {
                 body = format!(
                     "{} · {}\n{}\n{}\n{}",
                     req.agent,
-                    req.server_name,
+                    format!("{}{}", req.server_name, self.tab_label(req.tab)),
                     tool,
                     req.detail,
                     req.preview.as_deref().unwrap_or_default()
@@ -373,6 +384,7 @@ impl Client {
                     "Вход"
                 }
                 Prompt::Sudo {
+                    can_remember: eligible,
                     agent,
                     server,
                     host,
@@ -383,7 +395,12 @@ impl Client {
                         "{agent} · {server} ({user}@{host})\n\n{}",
                         i18n::tr("agents.sudo.session", lang)
                     );
-                    can_remember = true;
+                    if let Kind::Auth(pid, _) = &kind {
+                        body.push_str(
+                            &self.tab_label(self.pending.iter().find(|p| p.1 == *pid).map(|p| p.0)),
+                        );
+                    }
+                    can_remember = *eligible;
                     field(&i18n::tr("agents.sudo.command", lang), command, false);
                     field(&i18n::tr("agents.sudo.password", lang), "", true);
                     self.tr("Подтверждение sudo", "Confirm sudo")
@@ -454,9 +471,13 @@ impl Client {
             Kind::Activity | Kind::Shell | Kind::NewTab => "",
             Kind::Log => {
                 if let Some(t) = self.current() {
-                    body = t.log.iter().cloned().collect::<Vec<_>>().join("\n")
+                    field(
+                        "",
+                        &t.log.iter().cloned().collect::<Vec<_>>().join("\n"),
+                        false,
+                    )
                 }
-                "Журнал соединения"
+                self.tr("История подключения", "Connection history")
             }
             Kind::Forward => {
                 field("Тип (L, R, D)", "L", false);
@@ -521,7 +542,12 @@ impl Client {
             Kind::Session => "Действия с сессией",
             Kind::Tabs => "Открытые вкладки",
             Kind::RestoreTabs => {
-                body=self.tr("Вернуть вкладки из прошлого запуска? Для подключения нажмите Enter в нужной вкладке.","Restore tabs from your previous session? Press Enter in a tab to connect.").into();
+                body = self
+                    .tr(
+                        "Восстановить вкладки из прошлого запуска с выбранным режимом подключения?",
+                        "Restore the previous tabs with your chosen connection mode?",
+                    )
+                    .into();
                 self.tr("Восстановить вкладки", "Restore tabs")
             }
             Kind::Quit => self.tr("Закрыть NexSSH?", "Close NexSSH?"),
@@ -667,7 +693,24 @@ impl Client {
             .detach();
         }
         let edit = matches!(kind, Kind::Edit(_));
+        match &kind {
+            Kind::Edit(s) => {
+                self.links.color = self.options.value["markers"]["server"][&s.id]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into()
+            }
+            Kind::Group(group) => {
+                self.links.color = self.options.value["markers"]["group"][group]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into()
+            }
+            _ => {}
+        }
         if let Kind::Edit(s) = &kind {
+            self.links.allow_ai_start =
+                self.options.value["connectionRules"]["agentStartup"][&s.id] == true;
             self.links.editing = connections::specific(&self.options.value, &s.id);
             self.links.expanded = false;
         }
@@ -800,6 +843,8 @@ impl Client {
             fields,
             error: String::new(),
             remember,
+            grant_all: false,
+            ai_find: false,
             remember_close: false,
             anchor: None,
             can_remember,
@@ -921,6 +966,12 @@ impl Client {
     }
     fn search(&mut self, direction: i32, cx: &mut Context<Self>) {
         let Some(m) = self.modal.as_mut() else { return };
+        if m.ai_find {
+            let query = m.fields[0].1.read(cx).value().to_string();
+            let flags = m.search_flags;
+            self.find_ai(&query, flags, direction, cx);
+            return;
+        }
         let Some(tab) = self.tabs.iter().find(|t| Some(t.id) == self.active) else {
             return;
         };
@@ -959,6 +1010,9 @@ impl Client {
                 cx,
             ) {
                 Ok((saved, warning, access_changed)) => {
+                    self.set_marker("server", &saved.id);
+                    self.options.value["connectionRules"]["agentStartup"][&saved.id] =
+                        self.links.allow_ai_start.into();
                     if self.links.editing.mode != 0 {
                         self.options.value["connectionRules"]["servers"][&saved.id] =
                             serde_json::json!(self.links.editing);
@@ -1070,7 +1124,12 @@ impl Client {
                 };
                 self.connect(Some(s), None, w, cx)
             }
-            Kind::Permission(req) => self.integration.controller.answer(req.id, true, remember),
+            Kind::Permission(req) => self.integration.controller.answer_scoped(
+                req.id,
+                true,
+                remember,
+                m.grant_all && m.can_remember,
+            ),
             Kind::RenewToken | Kind::RemoveTunnel | Kind::ForgetTunnel => {
                 match m.kind {
                     Kind::RenewToken => self.agent_token(true, w, cx),
@@ -1098,7 +1157,8 @@ impl Client {
                     Prompt::Sudo { .. } => PromptReply::Sudo {
                         command: val(0),
                         password: nexssh_core::exec::SudoPassword::new(values[1].clone()),
-                        until_disconnect: remember,
+                        until_disconnect: remember || m.grant_all,
+                        all: m.grant_all && m.can_remember,
                     },
                     Prompt::HostKey { .. } => PromptReply::HostKey {
                         accept: true,
@@ -1152,6 +1212,9 @@ impl Client {
             }
             Kind::CloneGroup(from, members) => {
                 self.core.store.duplicate_group(from, &val(0), *members)?;
+                self.options.value["markers"]["group"][val(0)] =
+                    self.options.value["markers"]["group"][from].clone();
+                self.save();
                 self.servers = self.core.store.snapshot();
             }
             Kind::Group(from) => {
@@ -1161,14 +1224,26 @@ impl Client {
                     names.push(val(0));
                     self.core.store.set_groups(names)?
                 } else {
-                    self.core.store.rename_group(from, &val(0))?;
-                    self.move_buckets(from, &val(0))?
+                    if from != &val(0) {
+                        self.core.store.rename_group(from, &val(0))?;
+                        self.move_buckets(from, &val(0))?;
+                        if let Some(groups) = self.options.value["markers"]["group"].as_object_mut()
+                        {
+                            groups.remove(from);
+                        }
+                    }
                 }
+                self.set_marker("group", &val(0));
+                self.save();
                 self.servers = self.core.store.snapshot();
             }
             Kind::Ungroup(group) => {
                 self.core.store.remove_group(group)?;
                 self.move_buckets(group, "")?;
+                if let Some(groups) = self.options.value["markers"]["group"].as_object_mut() {
+                    groups.remove(group);
+                }
+                self.save();
                 self.servers = self.core.store.snapshot();
             }
             Kind::History => {
@@ -1360,6 +1435,16 @@ impl Client {
             )
         }
         for (label, f) in &m.fields {
+            if matches!(m.kind, Kind::Log) {
+                content = content.child(
+                    div()
+                        .w_full()
+                        .h(px(255.))
+                        .flex_shrink_0()
+                        .child(Input::new(f).disabled(true).h_full()),
+                );
+                continue;
+            }
             content = content.child(
                 row()
                     .flex_shrink_0()
@@ -1411,9 +1496,46 @@ impl Client {
                     .on_click(cx.listener(|v, _, _, cx| {
                         let m = v.modal.as_mut().unwrap();
                         m.remember = !m.remember;
+                        m.grant_all = false;
                         cx.notify()
                     })),
             );
+        }
+        let ordinary = matches!(&m.kind,Kind::Permission(req) if matches!(req.tool.as_str(),"run_command"|"upload"|"write_file"));
+        let pty = matches!(&m.kind,Kind::Permission(req) if req.tool==agents::INTERACTIVE_APPROVAL);
+        if m.can_remember
+            && (ordinary || pty || matches!(&m.kind, Kind::Auth(_, Prompt::Sudo { .. })))
+        {
+            if ordinary || pty {
+                let info = if ordinary {
+                    self.tr(
+                        "Команды и запись файлов по SFTP. Для sudo требуется отдельное разрешение.",
+                        "Commands and SFTP writes. Sudo requires separate approval.",
+                    )
+                } else {
+                    self.tr(
+                        "Только интерактивные команды SSH.",
+                        "Interactive SSH commands only.",
+                    )
+                };
+                content = content.child(
+                    div()
+                        .pl(px(24.))
+                        .text_xs()
+                        .text_color(self.c("text-2"))
+                        .child(info),
+                );
+            }
+            content=content.child(row().id("grant-all").gap_2().py_1().cursor_pointer()
+                .child(row().size(px(16.)).flex_shrink_0().justify_center().rounded(px(4.)).border_1().border_color(self.c("amber"))
+                    .when(m.grant_all,|b|b.bg(self.c("amber")).child(icon("check").size(px(13.)).text_color(self.c("primary-text")))))
+                .child(self.tr("Разрешить всё до отключения SSH","Allow all until SSH disconnects"))
+                .on_click(cx.listener(|v,_,_,cx|{
+                    if let Some(m)=v.modal.as_mut(){m.grant_all=!m.grant_all;m.remember=false;}
+                    cx.notify()
+                })))
+                .child(div().pl(px(24.)).text_xs().text_color(self.c(if m.grant_all{"amber"}else{"text-2"})).child(
+                self.tr("Для этого агента в этой вкладке — команды, файлы, интерактивный SSH и sudo. Пароль при необходимости запросит NexSSH.","Commands, files, interactive SSH and sudo for this agent and tab. NexSSH may still ask for a password.")));
         }
         if matches!(m.kind, Kind::Tabs) {
             for t in &self.tabs {
@@ -1451,6 +1573,9 @@ impl Client {
             ))
         }
         let mut footer = row().justify_end().gap_2();
+        if matches!(&m.kind, Kind::Group(_)) {
+            content = content.child(self.marker_palette(false, cx));
+        }
         if let Kind::Group(name) = &m.kind
             && !name.is_empty()
         {
@@ -1526,7 +1651,9 @@ impl Client {
                         m.kind,
                         Kind::Permission(_) | Kind::Auth(_, Prompt::Sudo { .. })
                     ) {
-                        if !m.remember {
+                        if m.grant_all {
+                            self.tr("Разрешить всё", "Allow all")
+                        } else if !m.remember {
                             self.tr("Разрешить один раз", "Allow once")
                         } else if matches!(m.kind, Kind::Permission(_)) {
                             self.tr("До закрытия вкладки", "Until tab closes")

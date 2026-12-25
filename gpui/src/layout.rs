@@ -104,8 +104,17 @@ impl Client {
             return;
         }
         let tab = self.tabs.remove(from);
-        self.tabs
-            .insert(if slot > from { slot - 1 } else { slot }, tab);
+        let at = if slot > from { slot - 1 } else { slot };
+        let boundary = self.tabs.partition_point(|t| t.pinned);
+        self.tabs.insert(
+            if tab.pinned {
+                at.min(boundary)
+            } else {
+                at.max(boundary)
+            },
+            tab,
+        );
+        self.sync_tab_view();
         cx.notify();
     }
 
@@ -289,17 +298,42 @@ impl Client {
                                     .bg(self.c("primary")),
                             )
                     })
+                    .when_some(
+                        tab.server.as_ref().and_then(|s| self.server_color(s)),
+                        |t, color| {
+                            t.child(
+                                div()
+                                    .absolute()
+                                    .left(px(2.))
+                                    .top(px(6.))
+                                    .h(px(16.))
+                                    .w(px(3.))
+                                    .rounded_full()
+                                    .bg(color),
+                            )
+                        },
+                    )
                     .child(label)
                     .when_some(self.tab_badge(id, cx), |r, b| r.child(b))
-                    .child(
-                        self.btn(format!("close{id}"), "x", "", cx, move |v, w, cx| {
-                            v.close(id, w, cx)
-                        })
-                        .w(px(18.))
-                        .h(px(18.))
-                        .ml(px(7.))
-                        .mr(px(5.)),
-                    )
+                    .when(tab.pinned, |r| {
+                        r.child(
+                            icon("pin")
+                                .size(px(14.))
+                                .mx(px(7.))
+                                .text_color(self.c("text-2")),
+                        )
+                    })
+                    .when(!tab.pinned, |r| {
+                        r.child(
+                            self.btn(format!("close{id}"), "x", "", cx, move |v, w, cx| {
+                                v.close(id, w, cx)
+                            })
+                            .w(px(18.))
+                            .h(px(18.))
+                            .ml(px(7.))
+                            .mr(px(5.)),
+                        )
+                    })
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |v, e: &MouseDownEvent, w, cx| {
@@ -415,12 +449,16 @@ impl Client {
         buttons
     }
     pub(crate) fn command_text(&self) -> Option<String> {
+        self.command_text_for(false)
+    }
+    pub(crate) fn command_text_for(&self, search: bool) -> Option<String> {
         if !self.options.boolean("agentsEnabled") || !self.options.boolean("showAgentCommands") {
             return None;
         }
         let text = self.integration.commands_with_waiting(
             self.current()?.id,
             self.options.text("language"),
+            search,
             |id| self.hub.waiting(id),
         );
         (!text.is_empty()).then_some(text)
@@ -428,7 +466,7 @@ impl Client {
     fn commands_space(&self) -> f32 {
         (self.viewport_height - 46. - if self.show_status { 32. } else { 0. }).max(160.)
     }
-    fn commands_height(&self) -> f32 {
+    pub(crate) fn commands_height(&self) -> f32 {
         if self.commands_collapsed {
             36.
         } else {
@@ -440,7 +478,11 @@ impl Client {
         if self.integration.hidden {
             return None;
         }
-        let text = self.command_text()?;
+        let text = if let Some(snapshot) = self.current().and_then(|t| t.panel.finding.as_ref()) {
+            snapshot.clone()
+        } else {
+            self.command_text()?.into()
+        };
         let hover = self.c("text-2");
         Some(
             div()
@@ -552,7 +594,7 @@ impl Client {
                     "refresh",
                     self.tr("Сейчас", "Retry now"),
                     cx,
-                    move |v, w, cx| v.retry(id, false, w, cx),
+                    move |v, w, cx| v.retry_now(id, w, cx),
                 ));
             }
             return bar.child(self.btn(

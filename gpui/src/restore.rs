@@ -9,17 +9,23 @@ impl Client {
     }
 
     pub(super) fn save_session_list(&mut self, enabled: bool) {
-        self.options.value["lastTabs"] = if enabled && !self.tabs.is_empty() {
-            let items=self.tabs.iter().map(|t|{
-                if let Some(b)=&t.bucket{return json!({"kind":"s3","title":t.title,"target":{"bucketId":b.profile.id}})}
+        let keep_pins = self.options.value["connectionRules"]["restorePinned"] != false;
+        let saved = self
+            .tabs
+            .iter()
+            .filter(|t| enabled || (keep_pins && t.pinned))
+            .collect::<Vec<_>>();
+        self.options.value["lastTabs"] = if !saved.is_empty() {
+            let items=saved.iter().map(|t|{
+                if let Some(b)=&t.bucket{return json!({"kind":"s3","pinned":t.pinned,"title":t.title,"target":{"bucketId":b.profile.id}})}
                 let target=t.pending_target.clone().unwrap_or_else(||match &t.server{
                     Some(s) if !s.id.is_empty()=>json!({"serverId":s.id}),
                     Some(s)=>json!({"destination":s.destination()}),
                     None=>json!({"local":{"profile":self.shells.iter().find(|p|p.name==t.title).map(|p|p.id.as_str()).or(Some("custom"))}})
                 });
-                json!({"kind":if t.remote{"ssh"}else{"local"},"title":t.title,"target":target,"subtitle":""})
+                json!({"pinned":t.pinned,"kind":if t.remote{"ssh"}else{"local"},"title":t.title,"target":target,"subtitle":""})
             }).collect::<Vec<_>>();
-            json!({"tabs":items,"mode":self.links.exit,"reopenOnce":self.options.text("restoreTabs")=="never","active":self.tabs.iter().position(|t|Some(t.id)==self.active)})
+            json!({"tabs":items,"mode":self.links.exit,"reopenOnce":self.options.text("restoreTabs")=="never","active":saved.iter().position(|t|Some(t.id)==self.active)})
         } else {
             Value::Null
         };
@@ -61,16 +67,34 @@ impl Client {
         {
             return;
         }
+        let only_pins = self.options.value["lastTabs"]["tabs"]
+            .as_array()
+            .is_some_and(|items| items.iter().all(|i| i["pinned"] == true));
+        if only_pins && self.options.value["connectionRules"]["restorePinned"] != false {
+            self.restore_tabs(w, cx);
+            return;
+        }
         match self.options.text("restoreTabs") {
             "always" => self.restore_tabs(w, cx),
             "never" if self.options.value["lastTabs"]["reopenOnce"] == true => {
                 self.restore_tabs(w, cx)
             }
-            "never" => {}
+            "never" => self.restore_pinned(w, cx),
             _ => self.dialog(Kind::RestoreTabs, w, cx),
         }
     }
 
+    pub(super) fn restore_pinned(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.options.value["connectionRules"]["restorePinned"] == false {
+            return;
+        }
+        if let Some(items) = self.options.value["lastTabs"]["tabs"].as_array_mut() {
+            items.retain(|i| i["pinned"] == true);
+            if !items.is_empty() {
+                self.restore_tabs(w, cx)
+            }
+        }
+    }
     pub(super) fn restore_tabs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let saved = self.options.value["lastTabs"].take();
         let mut active = None;
@@ -91,6 +115,9 @@ impl Client {
             if let Some(id) = target["bucketId"].as_str() {
                 if let Some(p) = self.buckets.iter().find(|p| p.id == id).cloned() {
                     let id = self.bucket_tab(p, w, cx);
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        t.pinned = item["pinned"] == true;
+                    }
                     if saved["active"].as_u64() == Some(index as u64) {
                         active = Some(id)
                     }
@@ -123,6 +150,8 @@ impl Client {
                 active = Some(id)
             }
             self.tabs.push(Tab {
+                slot: getrandom::u64().expect("tab identifier"),
+                pinned: item["pinned"] == true,
                 panel: Default::default(),
                 link: connections::Link {
                     queued: !remote || mode != "manual",
@@ -147,6 +176,7 @@ impl Client {
                 forwards: vec![],
             });
         }
+        self.tabs.sort_by_key(|t| !t.pinned);
         self.select(active.or_else(|| self.tabs.first().map(|t| t.id)), w, cx);
     }
 
@@ -159,6 +189,16 @@ impl Client {
         &mut self,
         id: SessionId,
         background: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<SessionId> {
+        self.resume_target(id, background, background, w, cx)
+    }
+    pub fn resume_target(
+        &mut self,
+        id: SessionId,
+        background: bool,
+        skip_commands: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<SessionId> {
@@ -183,7 +223,7 @@ impl Client {
         let before = self.tabs.len();
         self.hub.background = true;
         let mut target = tab.server.clone();
-        if background && let Some(server) = target.as_mut() {
+        if skip_commands && let Some(server) = target.as_mut() {
             server.startup_commands = None;
         }
         self.connect(target, shell, w, cx);
@@ -195,6 +235,11 @@ impl Client {
         let live = tab.id;
         tab.server = self.tabs[index].server.clone();
         tab.link.quiet = quiet;
+        if background && tab.remote {
+            tab.link.startup = Some(std::time::Instant::now());
+        }
+        tab.slot = self.tabs[index].slot;
+        tab.pinned = self.tabs[index].pinned;
         self.tabs[index] = tab;
         if self.active == Some(id) {
             if background {
@@ -204,6 +249,7 @@ impl Client {
                 self.select(Some(live), w, cx);
             }
         }
+        self.sync_tab_view();
         cx.notify();
         Some(live)
     }

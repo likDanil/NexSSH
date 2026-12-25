@@ -58,7 +58,13 @@ impl Client {
         let left = (self.viewport_width - files - width - 18.).max(side + 12.);
         let status = self
             .current()
-            .map(|t| t.term.lock().unwrap().find_status())
+            .map(|t| {
+                if m.ai_find {
+                    t.panel.status.clone()
+                } else {
+                    t.term.lock().unwrap().find_status()
+                }
+            })
             .unwrap_or_default();
         let text = if m.fields[0].1.read(cx).value().is_empty() {
             String::new()
@@ -72,7 +78,11 @@ impl Client {
         let mut bar = row()
             .absolute()
             .left(px(left))
-            .top(px(48.))
+            .top(if m.ai_find {
+                px((self.viewport_height - self.commands_height() - 64.).max(46.))
+            } else {
+                px(48.)
+            })
             .w(px(width))
             .h(px(42.))
             .p(px(5.))

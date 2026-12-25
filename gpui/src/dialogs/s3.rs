@@ -186,6 +186,8 @@ impl Client {
         })
         .detach();
         self.tabs.push(Tab {
+            slot: getrandom::u64().expect("tab identifier"),
+            pinned: false,
             panel: Default::default(),
             link: Default::default(),
             pending_target: None,

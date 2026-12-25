@@ -68,10 +68,11 @@ impl SessionManager {
                         .filter(|entry| Arc::ptr_eq(&entry.handle, &handle))
                         .ok_or_else(disconnected)?;
                     (
-                        entry.sudo_grants.get(caller_key).cloned(),
+                        entry.sudo_grants.get(caller_key).map(|g| g.0.clone()),
                         entry.sudo_revision,
                         Prompt::Sudo {
                             agent: agent.into(),
+                            can_remember: !caller_key.is_empty(),
                             server: entry.server_name.clone(),
                             host: entry.server_address.clone(),
                             user: entry.user.clone(),
@@ -80,8 +81,8 @@ impl SessionManager {
                     )
                 };
                 let automatic = grant.is_some();
-                let (selected, password, remember) = if let Some(password) = grant {
-                    (command.clone(), password, false)
+                let (selected, password, remember, all) = if let Some(password) = grant {
+                    (command.clone(), password, false, false)
                 } else {
                     let answer = tokio::time::timeout(Duration::from_secs(300), ctx.ask(request))
                         .await
@@ -90,6 +91,7 @@ impl SessionManager {
                         command,
                         password,
                         until_disconnect,
+                        all,
                     }) = answer
                     else {
                         return Err(Error::Cancelled);
@@ -103,7 +105,8 @@ impl SessionManager {
                     (
                         selected,
                         (!typed.is_empty()).then_some(password),
-                        until_disconnect,
+                        until_disconnect && !caller_key.is_empty(),
+                        all,
                     )
                 };
                 check_shared()?;
@@ -156,7 +159,7 @@ impl SessionManager {
                     {
                         entry.sudo_grants.insert(
                             caller_key.into(),
-                            if sent_password { password } else { None },
+                            (if sent_password { password } else { None }, all),
                         );
                     }
                 }
@@ -172,6 +175,48 @@ impl SessionManager {
         }
     }
 
+    /// Identify the current transport without keeping its password or connection alive.
+    pub fn ssh_scope(
+        &self,
+        id: SessionId,
+    ) -> Option<(std::sync::Weak<tokio::sync::Mutex<()>>, u64)> {
+        lock(&self.shared.live)
+            .get(&id)
+            .map(|l| (Arc::downgrade(&l.sudo_gate), l.sudo_revision))
+    }
+    /// Explicit UI consent for SSH, files and sudo. A password, if needed, is still requested locally.
+    pub fn grant_all_for(
+        &self,
+        id: SessionId,
+        server: &str,
+        caller: &str,
+        scope: Option<&(std::sync::Weak<tokio::sync::Mutex<()>>, u64)>,
+    ) -> bool {
+        let mut live = lock(&self.shared.live);
+        let Some(entry) = live.get_mut(&id) else {
+            return false;
+        };
+        if caller.is_empty()
+            || entry.server_id != server
+            || scope.is_some_and(|(gate, rev)| {
+                *rev != entry.sudo_revision || !gate.ptr_eq(&Arc::downgrade(&entry.sudo_gate))
+            })
+        {
+            return false;
+        }
+        entry
+            .sudo_grants
+            .entry(caller.into())
+            .or_insert((None, false))
+            .1 = true;
+        true
+    }
+    pub fn all_for(&self, id: SessionId, caller: &str) -> bool {
+        lock(&self.shared.live)
+            .get(&id)
+            .and_then(|l| l.sudo_grants.get(caller))
+            .is_some_and(|g| g.1)
+    }
     pub fn sudo_active(&self, id: SessionId) -> bool {
         lock(&self.shared.live)
             .get(&id)
