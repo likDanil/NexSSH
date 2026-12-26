@@ -1,5 +1,6 @@
 use super::*;
 use dialogs::Kind;
+use gpui::prelude::*;
 use terminal::{PALETTES, TerminalCell};
 
 struct GridStyle {
@@ -95,7 +96,7 @@ impl Client {
             (f32::from(d.x) / cw).floor() as i32,
         )
     }
-    pub fn pane(&self, tab: &Tab, cx: &mut Context<Self>) -> Div {
+    pub fn pane(&self, tab: &Tab, focused: bool, cx: &mut Context<Self>) -> Div {
         let (cw, ch) = self.metrics();
         let font_size = self.font;
         let family: SharedString = self.terminal_font.clone().into();
@@ -177,6 +178,7 @@ impl Client {
         )
         .size_full();
         div()
+            .relative()
             .size_full()
             .min_w_0()
             .flex_1()
@@ -271,6 +273,9 @@ impl Client {
                 }
             }))
             .child(element)
+            .when(focused, |d| {
+                d.when_some(self.password_hint(tab, cw, ch), |d, h| d.child(h))
+            })
     }
     pub fn paste(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {

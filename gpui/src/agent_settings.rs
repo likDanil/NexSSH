@@ -25,6 +25,14 @@ impl Client {
         cx: &mut Context<Self>,
     ) {
         let changed = state.id != self.integration.state.id;
+        if (changed || state.phase == "tunnel.working")
+            && self
+                .modal
+                .as_ref()
+                .is_some_and(|m| matches!(m.kind, Kind::Settings))
+        {
+            self.hide_secret(w, cx);
+        }
         self.integration.state = state;
         if let Some(m) = self
             .modal
@@ -38,14 +46,6 @@ impl Client {
                 m.fields[14]
                     .1
                     .update(cx, |field, cx| field.set_value("", w, cx));
-            }
-            if changed || self.integration.state.phase == "tunnel.working" {
-                m.tunnel_visible = [false; 2];
-                for i in [13, 14] {
-                    m.fields[i]
-                        .1
-                        .update(cx, |field, cx| field.set_masked(true, w, cx))
-                }
             }
             cx.notify()
         }
@@ -128,42 +128,6 @@ impl Client {
         {
             let _ = access.claim(access.scope().revision, tab.id);
         }
-    }
-    fn reveal_tunnel(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let m = self.modal.as_mut().unwrap();
-        m.tunnel_visible[i] = !m.tunnel_visible[i];
-        let field = m.fields[13 + i].1.clone();
-        field.update(cx, |f, cx| f.set_masked(!m.tunnel_visible[i], w, cx));
-        let id = self.integration.state.id.clone();
-        if i != 1
-            || !m.tunnel_visible[1]
-            || !field.read(cx).value().is_empty()
-            || id.is_empty()
-            || m.fields[13].1.read(cx).value().as_str() != id
-        {
-            return;
-        }
-        let core = self.core.clone();
-        let job = self
-            .runtime
-            .spawn_blocking(move || secure_tunnel::saved_key(&core, &id).map(|key| (id, key)));
-        cx.spawn_in(w, async move |view, cx| {
-            if let Ok(Ok((id, Some(secret)))) = job.await {
-                let _ = view.update_in(cx, |v, w, cx| {
-                    if let Some(m) = v
-                        .modal
-                        .as_ref()
-                        .filter(|m| m.tunnel_visible[1] && m.fields[14].1 == field)
-                        && id == v.integration.state.id
-                        && m.fields[13].1.read(cx).value().as_str() == id
-                        && field.read(cx).value().is_empty()
-                    {
-                        field.update(cx, |f, cx| f.set_value(secret.to_string(), w, cx))
-                    }
-                });
-            }
-        })
-        .detach()
     }
     fn agent_snippet(&self, client: usize, token: Option<&str>) -> String {
         let exe = &self.integration.status.exe;
@@ -517,55 +481,10 @@ impl Client {
                 ));
                 let mut fields = row().w_full().gap(px(14.)).flex_shrink_0();
                 for (i, label) in ["Tunnel ID", "API Key"].into_iter().enumerate() {
-                    let visible = m.tunnel_visible[i];
-                    let input = &m.fields[13 + i].1;
                     fields = fields.child(
-                        div()
+                        self.secret_field(m, 13 + i, label, active || busy, cx)
                             .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(self.c("text-2"))
-                                    .child(label),
-                            )
-                            .child(
-                                row()
-                                    .w_full()
-                                    .h(px(34.))
-                                    .rounded(px(7.))
-                                    .bg(self.c("input"))
-                                    .border_1()
-                                    .border_color(self.c(if m.focused == Some(13 + i) {
-                                        "text-2"
-                                    } else {
-                                        "control-border"
-                                    }))
-                                    .pl(px(8.))
-                                    .pr(px(3.))
-                                    .child(
-                                        div().flex().flex_1().min_w_0().overflow_hidden().child(
-                                            Input::new(input)
-                                                .small()
-                                                .appearance(false)
-                                                .bordered(false)
-                                                .disabled(active || busy),
-                                        ),
-                                    )
-                                    .child(
-                                        self.btn(
-                                            format!("reveal-tunnel-{i}"),
-                                            if visible { "eyeOff" } else { "eye" },
-                                            "",
-                                            cx,
-                                            move |v, w, cx| v.reveal_tunnel(i, w, cx),
-                                        )
-                                        .when(visible, |b| b.bg(self.c("active"))),
-                                    ),
-                            ),
+                            .min_w_0(),
                     );
                 }
                 let valid = active

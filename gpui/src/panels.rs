@@ -783,17 +783,21 @@ impl Client {
                 ));
                 if m.remember {
                     for i in [9, 10] {
-                        let (key, field) = &m.fields[i];
+                        let (key, _) = &m.fields[i];
                         let hint = if i == 10 && mismatch {
                             tr("backup.passwordMismatch")
                         } else {
                             String::new()
                         };
-                        body = body.child(self.setting(
-                            &tr(key),
-                            &hint,
-                            div().w(px(220.)).child(Input::new(field).small()),
-                        ));
+                        body = body.child(
+                            self.setting(
+                                &tr(key),
+                                &hint,
+                                div()
+                                    .w(px(286.))
+                                    .child(self.secret_control(m, i, false, cx)),
+                            ),
+                        );
                     }
                 }
             }
@@ -951,6 +955,9 @@ impl Client {
                 }),
             );
         }
+        if section == "interface" {
+            body = body.child(self.keyboard_settings(cx));
+        }
         if section == "connections" {
             body = body.child(self.link_settings(false, cx));
         }
@@ -1079,7 +1086,7 @@ impl Client {
         let query = search.read(cx).value().trim().to_lowercase();
         let keywords = [
             "тема светлая темная тёмная цвет язык theme language",
-            "уведомления notifications",
+            "уведомления notifications клавиатура раскладка пароль индикаторы caps lock password keyboard layout",
             "shell powershell cmd оболочка цвет подсветка шрифт font",
             "sftp программы расширения ассоциации editor extensions",
             "клавиатура горячие shortcuts hotkeys",
@@ -2389,73 +2396,13 @@ impl Client {
             .pt(px(self.viewport_height * 0.12))
             .child(panel)
     }
-    fn toggle_reveal(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(m) = self.modal.as_mut() else { return };
-        let Kind::Edit(s) = &m.kind else { return };
-        if m.forget[i] {
-            return;
-        }
-        let input = m.fields[12 + i].1.clone();
-        m.reveal[i] = !m.reveal[i];
-        input.update(cx, |field, cx| field.set_masked(!m.reveal[i], w, cx));
-        if !m.reveal[i] || !m.has_secret[i] || !input.read(cx).value().is_empty() {
-            return;
-        }
-        use nexssh_core::secrets::Secrets;
-        let account = if i == 0 {
-            Secrets::password_account(&s.id)
-        } else {
-            Secrets::jump_password_account(&s.id)
-        };
-        let core = self.core.clone();
-        let task = self
-            .runtime
-            .spawn_blocking(move || core.secrets.get(&account));
-        cx.spawn_in(w, async move |view, cx| {
-            if let Ok(result) = task.await {
-                let _ = view.update_in(cx, |v, w, cx| {
-                    let Some(m) = v
-                        .modal
-                        .as_mut()
-                        .filter(|m| m.fields.get(12 + i).is_some_and(|f| f.1 == input))
-                    else {
-                        return;
-                    };
-                    if !m.reveal[i] || m.forget[i] || !input.read(cx).value().is_empty() {
-                        return;
-                    }
-                    match result {
-                        Ok(Some(secret)) => {
-                            input.update(cx, |f, cx| f.set_value(secret.to_string(), w, cx))
-                        }
-                        Err(e) => m.error = e.to_string(),
-                        _ => {}
-                    }
-                    cx.notify()
-                });
-            }
-        })
-        .detach()
-    }
     fn password_row(&self, m: &Modal, i: usize, lang: &str, cx: &mut Context<Self>) -> Div {
-        let mut field = div().flex().flex_col().gap_1().w(px(300.)).child(
-            row()
-                .gap_1()
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(&m.fields[12 + i].1)
-                            .small()
-                            .disabled(m.forget[i]),
-                    ),
-                )
-                .child(self.btn(
-                    "reveal",
-                    if m.reveal[i] { "eyeOff" } else { "eye" },
-                    "",
-                    cx,
-                    move |v, w, cx| v.toggle_reveal(i, w, cx),
-                )),
-        );
+        let mut field = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w(px(315.))
+            .child(self.secret_control(m, 12 + i, m.forget[i], cx));
         if m.has_secret[i] {
             field = field.child(
                 self.btn(
@@ -2464,12 +2411,10 @@ impl Client {
                     &i18n::tr("editor.forgetPassword", lang),
                     cx,
                     move |v, w, cx| {
+                        v.hide_secret(w, cx);
                         let m = v.modal.as_mut().unwrap();
                         m.forget[i] = !m.forget[i];
-                        m.reveal[i] = false;
-                        m.fields[12 + i]
-                            .1
-                            .update(cx, |f, cx| f.set_masked(true, w, cx))
+                        cx.notify()
                     },
                 )
                 .when(m.forget[i], |r| r.bg(self.c("active"))),

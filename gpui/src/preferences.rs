@@ -118,6 +118,28 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn keyboard_defaults_and_independent_overrides() {
+        let load = |options| {
+            Settings::from_profiles(Value::Null, Value::Null, &json!({"options":options}))
+        };
+        let mut settings = load(
+            json!({"keyboardIndicators":{"preferred":"invalid","status":false,"cursor":null}}),
+        );
+        assert_eq!(settings.text("keyboardIndicators.preferred"), "EN");
+        assert_eq!(settings.text("keyboardIndicators.status"), "warnings");
+        for key in ["fields", "cursor", "warning"] {
+            assert!(settings.boolean(&format!("keyboardIndicators.{key}")));
+        }
+        settings.set("keyboardIndicators.status", "off").unwrap();
+        settings.set("keyboardIndicators.preferred", "RU").unwrap();
+        settings.set("keyboardIndicators.warning", "false").unwrap();
+        let reloaded = load(settings.value);
+        assert_eq!(reloaded.text("keyboardIndicators.preferred"), "RU");
+        assert_eq!(reloaded.text("keyboardIndicators.status"), "off");
+        assert!(!reloaded.boolean("keyboardIndicators.warning"));
+        assert!(reloaded.boolean("keyboardIndicators.cursor"));
+    }
+    #[test]
     fn restore_group_and_server_colors_from_saved_options() {
         let colors = json!({
             "group": {"Network": "53bdba"},

@@ -611,6 +611,9 @@ impl Client {
         if t.status != SessionStatus::Connected {
             return bar;
         }
+        if let Some(badge) = self.keyboard_badge(keyboard::Place::Status) {
+            bar = bar.child(badge);
+        }
         let Some(data) = self.metrics.get(t.id, self.english) else {
             return bar;
         };
@@ -748,7 +751,11 @@ impl Render for Client {
                         .child(i18n::tr("restore.pressEnter", lang)),
                 )
             } else {
-                pane = pane.child(self.pane(tab, cx));
+                pane = pane.child(self.pane(
+                    tab,
+                    w.is_window_active() && self.focus.is_focused(w),
+                    cx,
+                ));
             }
         } else {
             pane = pane.child(self.home(width < 740., cx))
@@ -778,7 +785,10 @@ impl Render for Client {
         let mut root = row()
             .relative()
             .track_focus(&self.focus)
+            .on_modifiers_changed(cx.listener(|v, _, w, cx| v.sync_keyboard(w, cx)))
             .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+                v.hide_secret(w, cx);
+                v.sync_keyboard(w, cx);
                 if e.keystroke.key == "escape"
                     && v.tab_drag.as_ref().and_then(WeakEntity::upgrade).is_some()
                     && cx.stop_active_drag(w)

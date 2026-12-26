@@ -5,6 +5,7 @@ pub(crate) mod panels;
 #[path = "pickers.rs"]
 pub(crate) mod pickers;
 pub(crate) mod s3;
+mod secret;
 #[path = "server_form.rs"]
 mod server_form;
 mod session_tools;
@@ -64,7 +65,7 @@ pub struct Modal {
     pub(crate) anchor: Option<Point<Pixels>>,
     can_remember: bool,
     search_flags: [bool; 3],
-    s3_reveal: [bool; 3],
+    secrets: std::collections::HashMap<usize, secret::Entry>,
     s3_reuse: bool,
     pub(crate) page: usize,
     scroll: ScrollHandle,
@@ -76,11 +77,9 @@ pub struct Modal {
     pub(crate) return_modal: Option<Box<Modal>>,
     agent_client: usize,
     agent_token: Option<zeroize::Zeroizing<String>>,
-    tunnel_visible: [bool; 2],
     forwards: Vec<server_form::Forward>,
     forget: [bool; 2],
     has_secret: [bool; 2],
-    reveal: [bool; 2],
     keys: Vec<nexssh_core::keys::KeyInfo>,
 }
 impl Modal {
@@ -137,6 +136,7 @@ impl Client {
         self.queue_requests(w, cx);
     }
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.hide_secret(w, cx);
         if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Kind::Activity)) {
             self.close_activity(w, cx);
             return;
@@ -174,8 +174,11 @@ impl Client {
         cx.notify()
     }
     pub fn dialog(&mut self, kind: Kind, w: &mut Window, cx: &mut Context<Self>) {
+        self.hide_secret(w, cx);
         self.add_hover = false;
+        self.sync_keyboard(w, cx);
         let mut fields = Vec::new();
+        let mut secrets = std::collections::HashMap::new();
         let mut field = |name: &str, value: &str, secret: bool| {
             let entity = cx.new(|cx| {
                 let state = InputState::new(w, cx);
@@ -188,6 +191,9 @@ impl Client {
                 };
                 state.default_value(value.to_owned())
             });
+            if secret {
+                secrets.insert(fields.len(), secret::Entry::default());
+            }
             fields.push((name.to_owned(), entity));
         };
         let mut body = String::new();
@@ -598,6 +604,27 @@ impl Client {
                 {
                     return;
                 }
+                if matches!(e, InputEvent::Focus) {
+                    v.sync_keyboard(w, cx);
+                }
+                if matches!(e, InputEvent::Change) {
+                    if i == 13
+                        && v.modal
+                            .as_ref()
+                            .is_some_and(|m| matches!(m.kind, Kind::Settings))
+                    {
+                        v.hide_secret(w, cx);
+                    }
+                    if let Some(m) = v.modal.as_mut()
+                        && let Some(entry) = m.secrets.get_mut(&i)
+                    {
+                        entry.edited(
+                            input.read(cx).text().len() == 0,
+                            m.focused == Some(i) && v.held_secret.as_ref() != Some(input),
+                        );
+                        cx.notify();
+                    }
+                }
                 if matches!(e, InputEvent::Focus | InputEvent::Blur)
                     && let Some(m) = v.modal.as_mut()
                 {
@@ -639,7 +666,6 @@ impl Client {
                         }
                         if i == 13 && matches!(e, InputEvent::Change) {
                             // A revealed key belongs to the previous tunnel ID.
-                            m.tunnel_visible[1] = false;
                             m.fields[14].1.update(cx, |f, cx| {
                                 f.set_masked(true, w, cx);
                                 f.set_value("", w, cx);
@@ -849,7 +875,7 @@ impl Client {
             anchor: None,
             can_remember,
             search_flags: [false; 3],
-            s3_reveal: [false; 3],
+            secrets,
             s3_reuse: false,
             page: 0,
             scroll: ScrollHandle::new(),
@@ -861,11 +887,9 @@ impl Client {
             return_modal: None,
             agent_client: 0,
             agent_token: None,
-            tunnel_visible: [false; 2],
             forwards,
             forget: [false; 2],
             has_secret: [false; 2],
-            reveal: [false; 2],
             keys: Vec::new(),
         });
         if let Some(m) = self.modal.as_mut()
@@ -939,7 +963,7 @@ impl Client {
             && val(5).as_str() == "fixture-secret"
             && val(6).as_str() == "fixture-token"
             && !m.s3_reuse
-            && !m.s3_reveal.iter().any(|b| *b)
+            && self.held_secret.is_none()
     }
     pub(super) fn verify_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         assert!(self.smoke);
@@ -987,6 +1011,7 @@ impl Client {
         cx.notify()
     }
     pub fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.hide_secret(w, cx);
         if let Some(Kind::S3(page)) = self.modal.as_ref().map(|m| &m.kind) {
             return self.s3_submit(page.clone(), w, cx);
         }
@@ -1453,7 +1478,11 @@ impl Client {
                     .child(m.body.clone()),
             )
         }
-        for (label, f) in &m.fields {
+        for (i, (label, f)) in m.fields.iter().enumerate() {
+            if m.secrets.contains_key(&i) {
+                content = content.child(self.secret_field(m, i, label, false, cx));
+                continue;
+            }
             if matches!(m.kind, Kind::Log) {
                 content = content.child(
                     div()

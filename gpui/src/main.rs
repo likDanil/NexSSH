@@ -44,6 +44,7 @@ mod fonts;
 mod highlight;
 #[path = "shared/translations.rs"]
 mod i18n;
+mod keyboard;
 mod layout;
 mod logger;
 mod monitor;
@@ -173,6 +174,8 @@ struct Client {
     files_focus: FocusHandle,
     filter: Entity<InputState>,
     modal: Option<dialogs::Modal>,
+    keyboard: Option<keyboard::Mode>,
+    held_secret: Option<Entity<InputState>>,
     pending: VecDeque<(SessionId, u64, Prompt)>,
     notice: String,
     theme: usize,
@@ -364,6 +367,8 @@ impl Client {
             files_focus: cx.focus_handle(),
             filter,
             modal: None,
+            keyboard: None,
+            held_secret: None,
             pending: VecDeque::new(),
             notice: String::new(),
             theme,
@@ -495,11 +500,22 @@ impl Client {
             );
         }
         v.set_language(w, cx);
+        v.sync_keyboard(w, cx);
+        cx.observe_window_activation(w, |v, w, cx| {
+            if w.is_window_active() {
+                v.sync_keyboard(w, cx);
+            } else {
+                v.hide_secret(w, cx);
+            }
+        })
+        .detach();
         cx.spawn_in(w, async move |view, cx| {
             loop {
                 Timer::after(Duration::from_millis(115)).await;
                 if view
-                    .update_in(cx, |v, _, cx| {
+                    .update_in(cx, |v, w, cx| {
+                        // Win+Space can change the input language without a GPUI keystroke.
+                        v.sync_keyboard(w, cx);
                         if v.tabs.iter().any(|t| {
                             t.status == SessionStatus::Connecting
                                 || t.link.lost && !t.link.exhausted

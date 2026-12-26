@@ -864,32 +864,9 @@ impl Client {
                 .child(t.to_owned())
         };
         let secret = |i: usize, cx: &mut Context<Self>| {
-            let show = m.s3_reveal[i - 4];
-            div()
+            self.secret_field(m, i, &m.fields[i].0, false, cx)
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(hint(&m.fields[i].0))
-                .child(
-                    row()
-                        .gap_1()
-                        .child(div().min_w_0().flex_1().child(Input::new(&m.fields[i].1)))
-                        .child(self.btn(
-                            format!("s3-eye-{i}"),
-                            if show { "eyeOff" } else { "eye" },
-                            "",
-                            cx,
-                            move |v, w, cx| {
-                                let m = v.modal.as_mut().unwrap();
-                                m.s3_reveal[i - 4] = !show;
-                                m.fields[i]
-                                    .1
-                                    .update(cx, |field, cx| field.set_masked(show, w, cx));
-                            },
-                        )),
-                )
         };
         let cancel = self.btn(
             "s3-cancel",

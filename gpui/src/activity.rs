@@ -253,6 +253,40 @@ impl Hub {
     }
 }
 impl Client {
+    pub(crate) fn password_hint(&self, tab: &Tab, cw: f32, ch: f32) -> Option<Div> {
+        if tab.status != SessionStatus::Connected
+            || self.modal.is_some()
+            || !self.options.boolean("keyboardIndicators.cursor")
+        {
+            return None;
+        }
+        let h = &self.hub;
+        let server = tab.server.as_ref().map(|s| s.id.as_str()).unwrap_or("");
+        let term = tab.term.try_lock().ok()?;
+        let (row, col, width) =
+            h.config
+                .password_cursor(&term, &h.patterns, server, h.watches.get(&tab.id))?;
+        let rows = term.parser.screen().size().0.get();
+        drop(term);
+        let y = keyboard::hint_top(row, rows, ch)?;
+        let badge = self.keyboard_badge(keyboard::Place::Cursor)?;
+        let x = 16. + (f32::from(col) * cw).min((f32::from(width) * cw - 117.).max(0.));
+        Some(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .h(px(23.))
+                .px_2()
+                .flex()
+                .items_center()
+                .bg(self.c("elevated"))
+                .border_1()
+                .border_color(self.c("border"))
+                .rounded(px(6.))
+                .child(badge),
+        )
+    }
     pub(crate) fn user_input(&mut self, id: u64) {
         self.hub.input = Some(Instant::now());
         if let Some(t) = self.tabs.iter().find(|t| t.id == id) {

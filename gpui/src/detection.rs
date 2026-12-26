@@ -122,7 +122,7 @@ pub const BUILTINS: &[(&str, &str, &str, &str)] = &[
         "login",
         "Пароль или ключ",
         "Password or key",
-        r"^(?:[^ ]+'s )?(?:password|пароль|enter passphrase for key .+|введите пароль[^:]*)\s*:\s*$",
+        r"^(?:[^ ]+'s )?(?:(?:enter )?password(?: for [^:]+)?|пароль(?: для [^:]+)?|enter passphrase for key .+|введите пароль[^:]*)\s*:\s*$",
     ),
     (
         "enter",
@@ -151,6 +151,51 @@ impl Config {
             .get(id)
             .filter(|p| p.mode != 0)
             .unwrap_or(&self.global)
+    }
+    /// Match a live password prompt independently of notification delays. Input
+    /// clears a notification, but a non-echoing password prompt remains visible.
+    pub fn password_cursor(
+        &self,
+        term: &Terminal,
+        patterns: &HashMap<String, Regex>,
+        server: &str,
+        watch: Option<&Watch>,
+    ) -> Option<(u16, u16, u16)> {
+        if !self.enabled || !self.builtin || self.profile(server).mode == 1 {
+            return None;
+        }
+        let screen = term.parser.screen();
+        let (row, col) = screen.cursor_position();
+        let width = screen.size().1.get();
+        if screen.scrollback() != 0 || col == 0 || col >= width {
+            return None;
+        }
+        // Fast path for normal output. Read just the current, visible prompt,
+        // never the scrollback or the input stream.
+        let previous = (0..col).rev().find_map(|x| {
+            let text = screen.cell(row, x)?.contents();
+            (!text.trim().is_empty()).then_some(text)
+        })?;
+        if previous != ":" {
+            return None;
+        }
+        if (col..width).any(|x| {
+            screen
+                .cell(row, x)
+                .is_some_and(|c| !c.contents().trim().is_empty())
+        }) {
+            return None;
+        }
+        let line = screen.rows(0, col).nth(row.into())?;
+        let key = ["sudo", "login"]
+            .into_iter()
+            .find(|k| patterns.get(*k).is_some_and(|r| r.is_match(line.trim())))?;
+        if self.excluded(server, key)
+            || watch.is_some_and(|w| w.muted.contains(key) || w.dismissed.as_deref() == Some(key))
+        {
+            return None;
+        }
+        Some((row, col, width))
     }
     pub fn edit(&mut self, id: &str) -> &mut Profile {
         if id.is_empty() {
@@ -366,6 +411,43 @@ mod tests {
         ] {
             assert_eq!(detect(&c, "a", out).as_deref(), Some(key), "{out}");
         }
+    }
+    #[test]
+    fn cursor_hint_tracks_only_the_live_password_prompt() {
+        let mut c = Config::default();
+        let patterns = c.compile();
+        let mut t = Terminal::new(4, 64);
+        let mut w = Watch::default();
+        t.process(b"\r\n\x1b[33m[sudo] password for demo: \x1b[0m");
+        let hint = |term: &Terminal, cfg: &Config, w: &Watch| {
+            cfg.password_cursor(term, &patterns, "lab", Some(w))
+        };
+        assert_eq!(hint(&t, &c, &w), Some((1, 26, 64)));
+        w.input(&t);
+        assert!(hint(&t, &c, &w).is_some());
+        w.muted.insert("sudo".into());
+        assert_eq!(hint(&t, &c, &w), None);
+        w.muted.clear();
+        c.edit("lab").mode = 1;
+        assert_eq!(hint(&t, &c, &w), None);
+        c.edit("lab").mode = 2;
+        c.edit("lab").disabled.insert("sudo".into());
+        assert_eq!(hint(&t, &c, &w), None);
+        c.edit("lab").disabled.clear();
+        t.process(b"\r\nPassword: text\r\x1b[10C");
+        assert_eq!(hint(&t, &c, &w), None);
+        t.process("\r\nПароль для пользователя: ".as_bytes());
+        assert!(hint(&t, &c, &w).is_some());
+        t.process(b"\r\nEnter password: ");
+        assert!(hint(&t, &c, &w).is_some());
+        t.parser.screen_mut().set_scrollback(1);
+        assert!(hint(&t, &c, &w).is_none());
+        t.parser.screen_mut().set_scrollback(0);
+        c.builtin = false;
+        assert!(hint(&t, &c, &w).is_none());
+        c.builtin = true;
+        t.process(b"\r\nuser@host:~$ ");
+        assert!(hint(&t, &c, &w).is_none());
     }
     #[test]
     fn ignore_scrolled_prompts_osc_and_echo() {

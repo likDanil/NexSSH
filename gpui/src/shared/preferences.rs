@@ -12,6 +12,9 @@ pub fn defaults() -> Value {
     defaults["collapsedHomeGroups"] = serde_json::json!([]);
     defaults["showAgentCommands"] = true.into();
     defaults["localAgentAccess"] = "off".into();
+    defaults["keyboardIndicators"] = serde_json::json!({
+        "preferred": "EN", "fields": true, "status": "warnings", "cursor": true, "warning": true
+    });
     defaults
 }
 
@@ -90,6 +93,20 @@ impl Settings {
         for (key, fallback) in baseline.as_object().unwrap() {
             if !same_type(&self.value[key], fallback) {
                 self.value[key] = fallback.clone();
+            }
+        }
+        let keys = &mut self.value["keyboardIndicators"];
+        let preferred = keys["preferred"].as_str().unwrap_or("");
+        if !(2..=3).contains(&preferred.len()) || !preferred.bytes().all(|c| c.is_ascii_uppercase())
+        {
+            keys["preferred"] = "EN".into();
+        }
+        if !matches!(keys["status"].as_str(), Some("always" | "warnings" | "off")) {
+            keys["status"] = "warnings".into();
+        }
+        for option in ["fields", "cursor", "warning"] {
+            if !keys[option].is_boolean() {
+                keys[option] = true.into();
             }
         }
         for (key, low, high) in [
