@@ -118,20 +118,27 @@ mod instance {
         let name = format!(r"\\.\pipe\NexSSH-GPUI-{session}-{profile:x}");
         timeout(Duration::from_secs(15), async {
             loop {
-                match ServerOptions::new()
-                    .first_pipe_instance(true)
-                    .reject_remote_clients(true)
-                    .create(&name)
-                {
-                    Ok(pipe) => return Ok(Some(Listener { name, pipe })),
-                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied || busy(&e) => {}
-                    Err(e) => return Err(e.into()),
-                }
+                // Prefer an existing listener. Only compete to become the first
+                // process when there is no pipe for this profile yet.
                 let mut client = match ClientOptions::new().open(&name) {
                     Ok(client) => client,
-                    Err(e) if busy(&e) || e.kind() == io::ErrorKind::NotFound => {
+                    Err(e) if busy(&e) => {
                         sleep(Duration::from_millis(25)).await;
                         continue;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        match ServerOptions::new()
+                            .first_pipe_instance(true)
+                            .reject_remote_clients(true)
+                            .create(&name)
+                        {
+                            Ok(pipe) => return Ok(Some(Listener { name, pipe })),
+                            Err(e) if e.kind() == io::ErrorKind::PermissionDenied || busy(&e) => {
+                                sleep(Duration::from_millis(25)).await;
+                                continue;
+                            }
+                            Err(e) => return Err(e.into()),
+                        }
                     }
                     Err(e) => return Err(e.into()),
                 };

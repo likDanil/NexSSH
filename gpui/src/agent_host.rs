@@ -168,7 +168,12 @@ impl Client {
         Ok(local::Target {
             id: tab.id,
             title: tab.title.clone(),
-            shell: tab.local_shell.clone().ok_or(local::REVOKED)?,
+            shell: tab
+                .local_shell
+                .as_ref()
+                .ok_or(local::REVOKED)?
+                .command
+                .clone(),
         })
     }
     fn open_for_agent(

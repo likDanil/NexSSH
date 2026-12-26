@@ -521,6 +521,7 @@ impl Client {
         self.bind_s3_activity();
         self.poll_terminal(win, cx, Instant::now());
         self.queue_requests(win, cx);
+        self.next_edit_prompt(win, cx);
         if !self.hub.dirty
             && self.hub.queue.is_empty()
             && self.integration.status.activity.is_empty()
@@ -1067,24 +1068,51 @@ impl Client {
                         });
                     }
                 }
-                if matches!(h.closing, Some(Close::Many(_))) {
-                    tr(
+                let mut unsent = false;
+                for e in self.edits.list() {
+                    if let Some(t) = self.tabs.iter().find(|t| {
+                        t.id == e.session_id
+                            && !matches!(h.closing,Some(Close::Tab(token)) if t.id!=token)
+                            && !matches!(&h.closing,Some(Close::Many(slots)) if !slots.contains(&t.slot))
+                    }) && self.edits.unsent(e.id) {
+                        unsent=true;
+                        rows.push(EventRow {
+                            detail:e.remote_path,
+                            ..option(&format!("local-copy:{}",e.id), &format!("{} · {}",t.title,e.name), crate::i18n::ui("edit.reveal"))
+                        });
+                    }
+                }
+                match (&h.closing, unsent) {
+                    (Some(Close::Many(_)), true) => tr(
+                        r,
+                        "Закрыть вкладки с несохранёнными файлами?",
+                        "Close tabs with unsaved files?",
+                    ),
+                    (Some(Close::Tab(_)), true) => tr(
+                        r,
+                        "Закрыть вкладку с несохранёнными файлами?",
+                        "Close tab with unsaved files?",
+                    ),
+                    (_, true) => tr(
+                        r,
+                        "Выйти из NexSSH с несохранёнными файлами?",
+                        "Quit NexSSH with unsaved files?",
+                    ),
+                    (Some(Close::Many(_)), false) => tr(
                         r,
                         "Закрыть вкладки с активными командами ИИ?",
                         "Close tabs with running AI commands?",
-                    )
-                } else if matches!(h.closing, Some(Close::Tab(_))) {
-                    tr(
+                    ),
+                    (Some(Close::Tab(_)), false) => tr(
                         r,
                         "Закрыть вкладку с активной командой ИИ?",
                         "Close tab with a running AI command?",
-                    )
-                } else {
-                    tr(
+                    ),
+                    (_, false) => tr(
                         r,
                         "Выйти из NexSSH во время работы ИИ?",
                         "Quit NexSSH while AI is working?",
-                    )
+                    ),
                 }
             }
             "edit" if !h.draft.id.is_empty() => tr(r, "Изменить шаблон", "Edit rule"),
@@ -1167,26 +1195,20 @@ impl Client {
             .filter(|t| !t.pinned && slots.contains(&t.slot))
             .map(|t| t.id)
             .collect::<Vec<_>>();
-        if !accepted
-            && self.integration.status.activity.iter().any(|a| {
-                command(a)
-                    && a.status == Status::Running
-                    && a.session_id.is_some_and(|id| ids.contains(&id))
-            })
-        {
+        let running = self.integration.status.activity.iter().any(|a| {
+            command(a)
+                && a.status == Status::Running
+                && a.session_id.is_some_and(|id| ids.contains(&id))
+        });
+        let unsent = self
+            .edits
+            .list()
+            .iter()
+            .any(|e| ids.contains(&e.session_id) && self.edits.unsent(e.id));
+        if !accepted && (running || unsent) {
             self.hub.closing = Some(Close::Many(slots));
             self.activity_page("close", w, cx);
-            self.hub.message = if self.english {
-                format!(
-                    "Closing {} tabs will stop collecting output. Remote processes may continue.",
-                    ids.len()
-                )
-            } else {
-                format!(
-                    "Вкладок к закрытию — {}. Вывод прервётся, удалённые процессы могут продолжить работу.",
-                    ids.len()
-                )
-            };
+            self.hub.message = self.close_warning(running, unsent);
             return;
         }
         if self.active.is_some_and(|id| ids.contains(&id)) {
@@ -1209,25 +1231,39 @@ impl Client {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.integration.status.activity.iter().any(|a| {
+        let running = self.integration.status.activity.iter().any(|a| {
             command(a)
                 && a.status == Status::Running
                 && a.session_id.is_some()
                 && (tab.is_none() || tab == a.session_id)
-        }) {
+        });
+        let unsent = self
+            .edits
+            .list()
+            .iter()
+            .any(|e| tab.is_none_or(|id| id == e.session_id) && self.edits.unsent(e.id));
+        if !running && !unsent {
             return false;
         }
         if self.hub.page != "close" {
             self.hub.closing = Some(tab.map_or(Close::Quit, Close::Tab));
             self.activity_page("close", w, cx);
-            self.hub.message = self
-                .tr(
-                    "Получение вывода прервётся. Удалённый процесс может продолжить работу.",
-                    "Output will stop. The remote process may continue running.",
-                )
-                .into();
+            self.hub.message = self.close_warning(running, unsent);
         }
         true
+    }
+    fn close_warning(&self, running: bool, unsent: bool) -> String {
+        let mut lines = Vec::new();
+        if running {
+            lines.push(self.tr(
+                "Получение вывода прервётся. Удалённый процесс может продолжить работу.",
+                "Output will stop. The remote process may continue running.",
+            ));
+        }
+        if unsent {
+            lines.push(crate::i18n::ui("gpui.unsavedFiles"));
+        }
+        lines.join("\n")
     }
     pub(super) fn close_activity(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.hub.page.clear();
@@ -1534,6 +1570,13 @@ impl Client {
             "ask" | "sudo" => {
                 self.close_activity(win, cx);
                 self.open_request(value, win, cx);
+                return;
+            }
+            "local-copy" => {
+                if let Some(e) = self.edits.get(id) {
+                    cx.reveal_path(std::path::Path::new(&e.local_path));
+                }
+                self.hub.message = crate::i18n::ui("gpui.unsavedFiles").into();
                 return;
             }
             "term" | "view" => return self.go_to(id, key == "view", win, cx),

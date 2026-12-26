@@ -609,7 +609,17 @@ async fn run_sudo(
                 Ok(data) => (data, String::new(), 0),
                 Err(e) => (Vec::new(), format!("cat: {path}: {e}\n"), 1),
             },
-            ["tee", "--", path, ">", "/dev/null"] => {
+            ["tee", "--", path, ">", "/dev/null"] | ["sh", "-c", _, "nexssh", _, path] => {
+                if let ["sh", "-c", script, "nexssh", boundary, _] = args.as_slice() {
+                    assert!(script.contains(r#"exec tee -- "$2""#));
+                    let framed = format!("{boundary}\n");
+                    if password.is_none() {
+                        let split = input.iter().position(|b| *b == b'\n').unwrap();
+                        input.drain(..=split);
+                    }
+                    assert!(input.starts_with(framed.as_bytes()));
+                    input.drain(..framed.len());
+                }
                 let file = on_disk(&root, path);
                 // Root writes read-only files too.
                 if let Ok(meta) = std::fs::metadata(&file) {

@@ -1043,6 +1043,16 @@ impl Sftp {
 
     // ---- requests ---------------------------------------------------------------------
 
+    /// Only an explicit not-found reply means an upload target is new.
+    /// Include dangling symlinks. Never treat access errors as permission to overwrite.
+    pub async fn target_exists(&self, path: &str) -> Result<bool> {
+        match self.raw.lstat(path).await {
+            Ok(_) => Ok(true),
+            Err(SftpError::Status(s)) if s.status_code == StatusCode::NoSuchFile => Ok(false),
+            Err(e) => Err(fail(path, e)),
+        }
+    }
+
     /// Whether `path` is known to exist (if the server cannot say, the operation itself will).
     async fn exists(&self, path: &str) -> bool {
         self.raw.stat(path).await.is_ok()

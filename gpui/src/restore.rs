@@ -2,7 +2,57 @@ use super::*;
 use dialogs::Kind;
 use serde_json::{Value, json};
 
+fn shell_index(shells: &[ShellProfile], profile: &str) -> Option<usize> {
+    match profile {
+        "custom" => Some(shells.len()),
+        id => shells.iter().position(|s| s.id == id),
+    }
+}
+
+fn saved_target(tab: &Tab) -> Value {
+    if let Some(target) = &tab.pending_target {
+        return target.clone();
+    }
+    if let Some(s) = &tab.server {
+        if !s.id.is_empty() {
+            return json!({"serverId":s.id});
+        }
+        return json!({"destination":s.destination()});
+    }
+    json!({"local":{"profile":tab.local_shell.as_ref().map(|shell| &shell.profile)}})
+}
+
+fn keep_pinned(saved: &mut Value) -> bool {
+    let active = saved["active"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok());
+    let Some(items) = saved["tabs"].as_array_mut() else {
+        return false;
+    };
+    let retained = active
+        .filter(|&i| items.get(i).is_some_and(|t| t["pinned"] == true))
+        .map(|i| items[..i].iter().filter(|t| t["pinned"] == true).count());
+    items.retain(|t| t["pinned"] == true);
+    let any = !items.is_empty();
+    saved["active"] = json!(retained);
+    any
+}
+
 impl Client {
+    /// An absent profile in older data means the configured default. A missing
+    /// named profile must never silently open a different shell.
+    pub(super) fn restored_shell(&self, target: &Value) -> Result<Option<usize>, String> {
+        let Some(id) = target["local"]["profile"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(None);
+        };
+        shell_index(&self.shells, id)
+            .map(Some)
+            .ok_or_else(|| format!("{} · {id}", ui("gpui.noShell")))
+    }
+
     pub(super) fn snapshot_tabs(&mut self, remember: bool) {
         let enabled = remember || self.options.text("restoreTabs") == "always";
         self.save_session_list(enabled);
@@ -16,14 +66,11 @@ impl Client {
             .filter(|t| enabled || (keep_pins && t.pinned))
             .collect::<Vec<_>>();
         self.options.value["lastTabs"] = if !saved.is_empty() {
-            let items=saved.iter().map(|t|{
-                if let Some(b)=&t.bucket{return json!({"kind":"s3","pinned":t.pinned,"title":t.title,"target":{"bucketId":b.profile.id}})}
-                let target=t.pending_target.clone().unwrap_or_else(||match &t.server{
-                    Some(s) if !s.id.is_empty()=>json!({"serverId":s.id}),
-                    Some(s)=>json!({"destination":s.destination()}),
-                    None=>json!({"local":{"profile":self.shells.iter().find(|p|p.name==t.title).map(|p|p.id.as_str()).or(Some("custom"))}})
-                });
-                json!({"pinned":t.pinned,"kind":if t.remote{"ssh"}else{"local"},"title":t.title,"target":target,"subtitle":""})
+            let items = saved.iter().map(|t| {
+                if let Some(b)=&t.bucket {
+                    return json!({"kind":"s3","pinned":t.pinned,"title":t.title,"target":{"bucketId":b.profile.id}});
+                }
+                json!({"pinned":t.pinned,"kind":if t.remote{"ssh"}else{"local"},"title":t.title,"target":saved_target(t),"subtitle":""})
             }).collect::<Vec<_>>();
             json!({"tabs":items,"mode":self.links.exit,"reopenOnce":self.options.text("restoreTabs")=="never","active":saved.iter().position(|t|Some(t.id)==self.active)})
         } else {
@@ -92,11 +139,8 @@ impl Client {
         if self.options.value["connectionRules"]["restorePinned"] == false {
             return;
         }
-        if let Some(items) = self.options.value["lastTabs"]["tabs"].as_array_mut() {
-            items.retain(|i| i["pinned"] == true);
-            if !items.is_empty() {
-                self.restore_tabs(w, cx)
-            }
+        if keep_pinned(&mut self.options.value["lastTabs"]) {
+            self.restore_tabs(w, cx)
         }
     }
     pub(super) fn restore_tabs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -211,17 +255,29 @@ impl Client {
             .tabs
             .iter()
             .position(|t| t.id == id && t.pending_target.is_some())?;
+        if !self.tabs[index].remote && self.launch_dirs.is_some() {
+            // Profile discovery is asynchronous. Leave this tab in the queue.
+            self.tabs[index].link.queued = true;
+            return None;
+        }
         self.tabs[index].link.queued = false;
         let quiet = background && self.tabs[index].link.quiet;
         let tab = &self.tabs[index];
-        let target = tab.pending_target.as_ref().unwrap();
-        let shell = target["local"]["profile"].as_str().and_then(|name| {
-            if name == "custom" {
-                Some(self.shells.len())
-            } else {
-                self.shells.iter().position(|s| s.id == name)
+        let shell = if tab.remote {
+            None
+        } else {
+            match self.restored_shell(tab.pending_target.as_ref()?) {
+                Ok(shell) => shell,
+                Err(reason) => {
+                    self.tabs[index].link.reason = reason.clone();
+                    if self.active == Some(id) {
+                        self.notice = reason;
+                    }
+                    cx.notify();
+                    return None;
+                }
             }
-        });
+        };
         let before = self.tabs.len();
         self.hub.background = true;
         let mut target = tab.server.clone();
@@ -254,5 +310,61 @@ impl Client {
         self.sync_tab_view();
         cx.notify();
         Some(live)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn retained_tabs_keep_the_active_profile() {
+        let mut saved =
+            json!({"active":2, "tabs":[{"title":"hidden"},{"pinned":true},{"pinned":true}]});
+        assert!(keep_pinned(&mut saved));
+        assert_eq!(saved["active"], 1);
+        assert_eq!(saved["tabs"].as_array().unwrap().len(), 2);
+        saved["tabs"][1]["pinned"] = false.into();
+        assert!(keep_pinned(&mut saved));
+        assert!(saved["active"].is_null());
+    }
+
+    #[::core::prelude::v1::test]
+    fn saved_target_ignores_titles_and_never_serializes_commands() {
+        let mut tab = crate::connections::tests::tab();
+        tab.remote = false;
+        tab.server = None;
+        tab.title = "Renamed title".into();
+        tab.local_shell = Some(LocalShell {
+            profile: "wsl:Example".into(),
+            command: profile("not persisted").command(None),
+        });
+        assert_eq!(
+            saved_target(&tab),
+            json!({"local":{"profile":"wsl:Example"}})
+        );
+        tab.title = "Another title".into();
+        tab.local_shell.as_mut().unwrap().profile = "custom".into();
+        assert_eq!(saved_target(&tab), json!({"local":{"profile":"custom"}}));
+        tab.pending_target = Some(json!({"local":{"profile":"pwsh"}}));
+        assert_eq!(saved_target(&tab), json!({"local":{"profile":"pwsh"}}));
+    }
+    fn profile(id: &str) -> ShellProfile {
+        ShellProfile {
+            id: id.into(),
+            kind: nexssh_core::local::ShellKind::Unix,
+            name: "Identical display name".into(),
+            program: id.into(),
+            args: vec![],
+            default: false,
+        }
+    }
+    #[::core::prelude::v1::test]
+    fn use_identity_even_with_duplicate_names_and_a_new_order() {
+        let mut list = [profile("first"), profile("second")];
+        assert_eq!(shell_index(&list, "second"), Some(1));
+        list.reverse();
+        assert_eq!(shell_index(&list, "second"), Some(0));
+        assert_eq!(shell_index(&list, "missing"), None);
+        assert_eq!(shell_index(&list, "custom"), Some(2));
     }
 }
