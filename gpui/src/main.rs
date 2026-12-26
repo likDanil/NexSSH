@@ -227,6 +227,7 @@ struct Client {
     tabs_scroll: ScrollHandle,
     tab_drag: Option<WeakEntity<layout::TabDragPreview>>,
     grid: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    selection_drag: Option<Task<()>>,
     smoke: bool,
     checking: bool,
     cursor_visible: bool,
@@ -491,6 +492,7 @@ impl Client {
             tabs_scroll: ScrollHandle::new(),
             tab_drag: None,
             grid: Default::default(),
+            selection_drag: None,
             smoke,
             checking: false,
             cursor_visible: true,
@@ -785,6 +787,7 @@ impl Client {
     }
     fn select(&mut self, id: Option<SessionId>, w: &mut Window, cx: &mut Context<Self>) {
         if self.active != id {
+            self.selection_drag = None;
             if let Some(old) = self.tabs.iter_mut().find(|t| Some(t.id) == self.active) {
                 old.panel.hidden = self.integration.hidden;
                 old.panel.collapsed = self.commands_collapsed;

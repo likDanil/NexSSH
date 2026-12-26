@@ -82,6 +82,46 @@ fn paint_cell(
     let _ = line.paint(at, px(ch), w, cx);
 }
 impl Client {
+    fn start_selection_drag(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // The pointer can stop moving over the tab bar or below the last row.
+        // Dropping the task on release or tab change stops the repeat.
+        self.selection_drag = Some(cx.spawn_in(w, async move |view, cx| {
+            loop {
+                Timer::after(Duration::from_millis(40)).await;
+                let keep_dragging = view.update_in(cx, |v, w, cx| {
+                    if !w.is_window_active() || v.modal.is_some() {
+                        v.selection_drag = None;
+                        return false;
+                    }
+                    if !w.modifiers().control {
+                        let (row, col) = v.coords(w.mouse_position());
+                        if let Some(tab) = v.current()
+                            && tab.term.lock().unwrap().autoscroll_selection(row, col)
+                        {
+                            cx.notify();
+                        }
+                    }
+                    true
+                });
+                if !matches!(keep_dragging, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn end_selection_drag(&mut self, cx: &mut Context<Self>) {
+        if self.selection_drag.take().is_some()
+            && self.copy_select
+            && let Some(t) = self.current()
+        {
+            let text = t.term.lock().unwrap().selected();
+            if !text.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text))
+            }
+        }
+    }
+
     fn metrics(&self) -> (f32, f32) {
         (
             (self.font * 0.6).round(),
@@ -194,6 +234,7 @@ impl Client {
                     v.blur_ai();
                     v.clear_transcript();
                     w.focus(&v.focus);
+                    v.selection_drag = None;
                     let (row, col) = v.coords(e.position);
                     if let Some(t) = v.current() {
                         let mut t = t.term.lock().unwrap();
@@ -207,7 +248,9 @@ impl Client {
                                 cx.open_url(&c.link)
                             }
                         } else {
-                            t.select(row, col, true)
+                            t.select(row, col, true);
+                            drop(t);
+                            v.start_selection_drag(w, cx);
                         }
                     }
                     cx.notify()
@@ -215,30 +258,22 @@ impl Client {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|v, _, _, cx| {
-                    if v.copy_select
-                        && let Some(t) = v.current()
-                    {
-                        let text = t.term.lock().unwrap().selected();
-                        if !text.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text))
-                        }
-                    }
-                }),
+                cx.listener(|v, _, _, cx| v.end_selection_drag(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|v, _, _, cx| v.end_selection_drag(cx)),
             )
             .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, _, cx| {
-                if e.dragging() && !e.modifiers.control && v.resize_commands.is_none() {
+                if !e.dragging() {
+                    v.selection_drag = None;
+                } else if v.selection_drag.is_some() && !e.modifiers.control {
                     let (row, col) = v.coords(e.position);
-                    if let Some(tab) = v.current() {
-                        let mut t = tab.term.lock().unwrap();
-                        let rows = t.parser.screen().size().0.get() as i32;
-                        if row < 0 || row >= rows {
-                            t.scroll_selection(if row < 0 { 1 } else { -1 }, row, col)
-                        } else {
-                            t.select(row, col, false)
-                        }
+                    if let Some(tab) = v.current()
+                        && tab.term.lock().unwrap().select(row, col, false)
+                    {
+                        cx.notify()
                     }
-                    cx.notify()
                 }
             }))
             .on_mouse_down(
@@ -264,10 +299,14 @@ impl Client {
                 if let Some(tab) = v.current() {
                     let delta = f32::from(e.delta.pixel_delta(px(ch * 3.)).y);
                     if delta != 0. {
-                        tab.term
-                            .lock()
-                            .unwrap()
-                            .scroll((delta / ch).abs().ceil() as i32 * delta.signum() as i32);
+                        let lines = (delta / ch).abs().ceil() as i32 * delta.signum() as i32;
+                        let mut t = tab.term.lock().unwrap();
+                        if v.selection_drag.is_some() {
+                            let (row, col) = v.coords(e.position);
+                            t.scroll_selection(lines, row, col);
+                        } else {
+                            t.scroll(lines);
+                        }
                         cx.notify()
                     }
                 }

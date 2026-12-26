@@ -284,7 +284,7 @@ impl Terminal {
         }
     }
 
-    pub fn select(&mut self, row: i32, col: i32, start: bool) {
+    pub fn select(&mut self, row: i32, col: i32, start: bool) -> bool {
         let screen = self.parser.screen();
         let (rows, cols) = screen.size();
         let first = screen.scrollback_len() - screen.scrollback();
@@ -294,17 +294,35 @@ impl Terminal {
         );
         if start {
             self.selection = Some((point, point));
-        } else if let Some((_, end)) = &mut self.selection {
+        } else if let Some((_, end)) = &mut self.selection
+            && *end != point
+        {
             *end = point;
+        } else {
+            return false;
         }
         self.dirty = true;
+        true
     }
 
-    pub fn scroll_selection(&mut self, lines: i32, row: i32, col: i32) {
-        if self.selection.is_some() {
-            self.scroll_viewport(lines);
-            self.select(row, col, false);
+    pub fn autoscroll_selection(&mut self, row: i32, col: i32) -> bool {
+        let rows = i32::from(self.parser.screen().size().0.get());
+        let distance = row.clamp(0, rows - 1) - row;
+        if distance == 0 {
+            return false;
         }
+        self.scroll_selection(distance.clamp(-3, 3), row, col)
+    }
+
+    pub fn scroll_selection(&mut self, lines: i32, row: i32, col: i32) -> bool {
+        if self.selection.is_none() {
+            return false;
+        }
+        let before = self.parser.screen().scrollback();
+        self.scroll_viewport(lines);
+        let moved = before != self.parser.screen().scrollback();
+        self.dirty |= moved;
+        self.select(row, col, false) || moved
     }
 
     pub fn selected(&self) -> String {
@@ -771,6 +789,27 @@ mod tests {
         assert_eq!(cells[6].span, 2);
         assert_eq!(cells[1].text.as_str(), "┌");
         assert_eq!(term.frame(), cells);
+    }
+
+    #[test]
+    fn selection_repeats_at_edges_and_stops_inside_or_at_history_limits() {
+        let mut term = Terminal::new(2, 8);
+        term.process(b"a\r\nb\r\nc\r\nd\r\ne\r\nf");
+        assert!(!term.autoscroll_selection(-1, 0));
+        term.select(1, 1, true);
+        assert!(!term.autoscroll_selection(0, 0));
+        assert!(term.autoscroll_selection(-1, 0));
+        assert!(term.autoscroll_selection(-1, 0));
+        assert_eq!(term.selected(), "c\nd\ne\nf");
+        assert!(!term.select(0, 0, false));
+        assert!(term.autoscroll_selection(-5, 0));
+        assert!(!term.autoscroll_selection(-5, 0));
+        assert_eq!(term.selected(), "a\nb\nc\nd\ne\nf");
+        assert!(term.autoscroll_selection(9, 1));
+        assert_eq!(term.parser.screen().scrollback(), 1);
+        assert!(term.autoscroll_selection(2, 1));
+        assert!(!term.autoscroll_selection(2, 1));
+        assert_eq!(term.selected(), "");
     }
 
     #[test]
