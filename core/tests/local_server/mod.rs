@@ -17,7 +17,7 @@ use nexssh_core::sftp::Sftp;
 use nexssh_core::{AuthKind, Server, SessionStatus};
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{Auth, ChannelOpenHandle, Msg, Session as ServerSession};
-use russh::{Channel, ChannelId};
+use russh::{Channel, ChannelId, Pty};
 use russh_sftp::extensions::LimitsExtension;
 use russh_sftp::protocol::{
     Attrs, Data, ExtendedReply, File, FileAttributes, Handle, Name, OpenFlags, Packet, Status,
@@ -34,6 +34,9 @@ use crate::common::{self, Session};
 pub struct Options {
     /// Added to every packet in each direction (half the round trip).
     pub delay: Duration,
+    pub shell_prompt: &'static str,
+    /// Optional observer for the end of each PTY, independent of the client status.
+    pub shell_closed: Option<tokio::sync::mpsc::UnboundedSender<ChannelId>>,
     /// Bytes per second in each direction; `None` for no cap.
     pub bandwidth: Option<u64>,
     /// Announces `limits@openssh.com` like OpenSSH 8.6+.
@@ -56,6 +59,8 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             delay: Duration::ZERO,
+            shell_closed: None,
+            shell_prompt: "$ ",
             bandwidth: None,
             limits: true,
             max_read: 255 * 1024,
@@ -290,11 +295,32 @@ impl russh::server::Handler for SshHandler {
         match self.channels.remove(&id) {
             Some(channel) => {
                 session.channel_success(id)?;
-                tokio::spawn(fake_shell(channel));
+                let prompt = self.options.shell_prompt;
+                let closed = self.options.shell_closed.clone();
+                tokio::spawn(async move {
+                    fake_shell(channel, prompt).await;
+                    if let Some(tx) = closed {
+                        let _ = tx.send(id);
+                    }
+                });
             }
             None => session.channel_failure(id)?,
         }
         Ok(())
+    }
+
+    async fn pty_request(
+        &mut self,
+        id: ChannelId,
+        _: &str,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[(Pty, u32)],
+        session: &mut ServerSession,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(id)
     }
 
     async fn exec_request(
@@ -312,7 +338,9 @@ impl russh::server::Handler for SshHandler {
                     session.data(id, b"early\n".to_vec())?;
                 }
                 session.channel_success(id)?;
-                if command.starts_with("sudo ") {
+                if command.starts_with("sudo ")
+                    || command.starts_with("nexssh_sudo=/usr/bin/sudo; ")
+                {
                     let password = self.options.sudo_password.clone();
                     tokio::spawn(run_sudo(channel, command, self.root.clone(), password));
                 } else {
@@ -406,8 +434,10 @@ fn linux_metrics() -> String {
 
 /// A shell that greets, shows a prompt, echoes what is typed and says what it ran for every
 /// line: enough to see what a client types into a session, and when.
-async fn fake_shell(mut channel: Channel<Msg>) {
-    let _ = channel.data_bytes(b"Welcome\r\n$ ".to_vec()).await;
+async fn fake_shell(mut channel: Channel<Msg>, prompt: &str) {
+    let _ = channel
+        .data_bytes(format!("Welcome\r\n{prompt}").into_bytes())
+        .await;
     let mut line = Vec::new();
     while let Some(msg) = channel.wait().await {
         let data = match msg {
@@ -417,9 +447,29 @@ async fn fake_shell(mut channel: Channel<Msg>) {
         };
         for &byte in data.iter() {
             if byte == b'\r' || byte == b'\n' {
-                let reply = format!("\r\nran: {}\r\n$ ", String::from_utf8_lossy(&line));
+                if line == b"test-close-before-prompt" {
+                    let _ = channel.close().await;
+                    return;
+                }
+                if line == b"test-no-prompt" {
+                    line.clear();
+                    let _ = channel.data_bytes(b"\r\nwaiting\r\n".to_vec()).await;
+                    continue;
+                }
+                let quit = line == b"test-close-when-idle";
+                let reply = if line == b"test-channel-id" {
+                    format!("\r\n{:?}\r\n{prompt}", channel.id()).into_bytes()
+                } else if line == b"show version" {
+                    format!("\r\n\x1b[KVersion: mock CLI 1.0\r\n{prompt}").into_bytes()
+                } else {
+                    format!("\r\nran: {}\r\n{prompt}", String::from_utf8_lossy(&line)).into_bytes()
+                };
                 line.clear();
-                let _ = channel.data_bytes(reply.into_bytes()).await;
+                let _ = channel.data_bytes(reply).await;
+                if quit {
+                    let _ = channel.close().await;
+                    return;
+                }
             } else {
                 line.push(byte);
                 let _ = channel.data_bytes(vec![byte]).await;
@@ -483,21 +533,37 @@ async fn run_sudo(
     root: PathBuf,
     password: Option<String>,
 ) {
-    let words = shell_words(&command);
+    let managed = command.strip_prefix("nexssh_sudo=/usr/bin/sudo; if [ ! -x \"$nexssh_sudo\" ]; then nexssh_sudo=/bin/sudo; fi; LC_ALL=C \"$nexssh_sudo\" ");
+    let managed_command = managed.map(|args| format!("sudo {args}"));
+    let words = shell_words(managed_command.as_deref().unwrap_or(&command));
     let mut rest = &words[1..];
     let (mut reads_password, mut no_prompt) = (false, false);
+    let mut prompt = "";
     while let Some(flag) = rest.first() {
         match flag.as_str() {
             "-n" => no_prompt = true,
             "-S" => reads_password = true,
             "-k" => {}
-            "-p" => rest = &rest[1..],
+            "-p" => {
+                rest = &rest[1..];
+                prompt = &rest[0];
+            }
             _ => break,
         }
         rest = &rest[1..];
     }
+    if managed.is_some() && password.is_some() && !no_prompt {
+        // A sudo prompt is not line-oriented and may come in separate SSH messages.
+        let half = prompt.len() / 2;
+        let _ = channel
+            .extended_data_bytes(1, prompt.as_bytes()[..half].to_vec())
+            .await;
+        let _ = channel
+            .extended_data_bytes(1, prompt.as_bytes()[half..].to_vec())
+            .await;
+    }
     let mut input = Vec::new();
-    loop {
+    while managed.is_none() || password.is_some() {
         match channel.wait().await {
             Some(russh::ChannelMsg::Data { data }) => input.extend_from_slice(&data),
             Some(russh::ChannelMsg::Eof) | None => break,
@@ -525,6 +591,19 @@ async fn run_sudo(
         }
         let args: Vec<&str> = rest.iter().map(String::as_str).collect();
         match args.as_slice() {
+            ["--", "false"] => (Vec::new(), String::new(), 1),
+            ["--", "sudo-test"] => {
+                let expected = password.as_deref().unwrap_or_default();
+                let half = expected.len() / 2;
+                // Simulate accidental input echo on both streams. No real credentials are used.
+                let _ = channel
+                    .data_bytes(expected.as_bytes()[..half].to_vec())
+                    .await;
+                let _ = channel
+                    .data_bytes(expected.as_bytes()[half..].to_vec())
+                    .await;
+                (b"\nuid=0\n".to_vec(), format!("echo: {expected}\n"), 0)
+            }
             ["true"] | ["-v"] => (Vec::new(), String::new(), 0),
             ["cat", "--", path] => match std::fs::read(on_disk(&root, path)) {
                 Ok(data) => (data, String::new(), 0),

@@ -175,6 +175,92 @@ impl ServerStore {
         })
     }
 
+    /// Insert relative to a stable id, or append when dropped on the group header.
+    /// Membership and ordering are written in one atomic store update.
+    pub fn move_server(&self, id: &str, group: &str, anchor: &str, after: bool) -> Result<()> {
+        self.mutate(|data| {
+            if !group.is_empty() && !data.groups.iter().any(|g| g == group) {
+                return Err(Error::invalid(i18n::group_unavailable()));
+            }
+            if id == anchor {
+                return Ok(());
+            }
+            let old = data
+                .servers
+                .iter()
+                .position(|s| s.id == id)
+                .ok_or_else(|| Error::invalid(i18n::server_missing()))?;
+            let mut server = data.servers.remove(old);
+            let pos = if anchor.is_empty() {
+                data.servers
+                    .iter()
+                    .rposition(|s| s.group == group)
+                    .map_or(data.servers.len(), |i| i + 1)
+            } else {
+                data.servers
+                    .iter()
+                    .position(|s| s.id == anchor && s.group == group)
+                    .ok_or_else(|| Error::invalid(i18n::server_missing()))?
+                    + usize::from(after)
+            };
+            server.group = group.to_owned();
+            data.servers.insert(pos, server);
+            Ok(())
+        })
+    }
+
+    /// A duplicate is a new profile, never a second handle to a stored credential or a grant.
+    pub fn duplicate_group(&self, from: &str, name: &str, members: bool) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::invalid(i18n::group_name_empty()));
+        }
+        self.mutate(|data| {
+            if data.groups.iter().any(|g| g.eq_ignore_ascii_case(name)) {
+                return Err(Error::invalid(i18n::group_unavailable()));
+            }
+            let at = if from.is_empty() {
+                data.groups.len()
+            } else {
+                data.groups
+                    .iter()
+                    .position(|g| g == from)
+                    .ok_or_else(|| Error::invalid(i18n::group_unavailable()))?
+                    + 1
+            };
+            data.groups.insert(at, name.to_owned());
+            if members {
+                let mut copies: Vec<_> = data
+                    .servers
+                    .iter()
+                    .filter(|s| s.group == from)
+                    .cloned()
+                    .collect();
+                let mut ids = std::collections::HashMap::new();
+                for s in &mut copies {
+                    let id = unique_id(data);
+                    ids.insert(s.id.clone(), id.clone());
+                    s.id = id;
+                    s.group = name.to_owned();
+                    s.alias = None;
+                    s.last_used = None;
+                    s.agents = crate::model::AgentAccess::Off;
+                }
+                for s in &mut copies {
+                    if let Some(jumps) = &mut s.jump_host {
+                        *jumps = jumps
+                            .split(',')
+                            .map(|hop| ids.get(hop.trim()).map_or(hop, String::as_str))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                    }
+                }
+                data.servers.extend(copies);
+            }
+            Ok(())
+        })
+    }
+
     /// Deletes a group; its servers become ungrouped.
     pub fn remove_group(&self, name: &str) -> Result<()> {
         self.mutate(|data| {
@@ -339,6 +425,59 @@ mod tests {
             group: group.into(),
             ..Server::default()
         }
+    }
+
+    #[test]
+    fn drag_preserves_ids_and_order_and_rejects_stale_targets() {
+        let path = temp_path("servers.json");
+        let store = ServerStore::open(&path).unwrap();
+        let a = store.save_server(server("a", "One")).unwrap();
+        let b = store.save_server(server("b", "Two")).unwrap();
+        let c = store.save_server(server("c", "Two")).unwrap();
+        store.set_groups(vec!["Two".into(), "One".into()]).unwrap();
+        store.move_server(&a.id, "Two", &b.id, true).unwrap();
+        let before = store.snapshot();
+        assert_eq!(before.servers[1].id, a.id);
+        assert!(store.move_server(&a.id, "One", &b.id, false).is_err());
+        assert_eq!(store.snapshot(), before);
+        store.move_server(&c.id, "Two", &b.id, false).unwrap();
+        store.move_server(&b.id, "One", "", true).unwrap();
+        let saved = ServerStore::open(path).unwrap().snapshot();
+        assert_eq!(saved.groups, ["Two", "One"]);
+        assert_eq!(
+            saved
+                .servers
+                .iter()
+                .map(|s| s.host.as_str())
+                .collect::<Vec<_>>(),
+            ["c", "a", "b"]
+        );
+        assert_eq!(saved.servers[2].group, "One");
+    }
+
+    #[test]
+    fn copy_group_resets_grants_and_keeps_internal_hops_in_the_copy() {
+        let store = ServerStore::open(temp_path("servers.json")).unwrap();
+        let hop = store.save_server(server("gateway", "A")).unwrap();
+        let mut s = server("node", "A");
+        s.jump_host = Some(hop.id.clone());
+        s.agents = crate::model::AgentAccess::Allow;
+        s.alias = Some("node-ssh".into());
+        let original = store.save_server(s).unwrap();
+        store.duplicate_group("A", "Empty", false).unwrap();
+        store.duplicate_group("A", "B", true).unwrap();
+        assert!(store.duplicate_group("A", "B", true).is_err());
+        let saved = store.snapshot();
+        assert_eq!(saved.groups, ["A", "B", "Empty"]);
+        assert_eq!(saved.servers.len(), 4);
+        assert_eq!(saved.servers[1], original);
+        let copy = &saved.servers[3];
+        assert_ne!(copy.id, original.id);
+        assert_eq!(copy.group, "B");
+        assert_eq!(copy.jump_host.as_ref(), Some(&saved.servers[2].id));
+        assert_ne!(copy.jump_host, original.jump_host);
+        assert_eq!(copy.agents, crate::model::AgentAccess::Off);
+        assert!(copy.alias.is_none());
     }
 
     #[test]

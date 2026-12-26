@@ -41,6 +41,9 @@ pub enum Error {
     #[error("{}", i18n::auth_failed(.0))]
     AuthFailed(String),
 
+    #[error("{}", i18n::sudo_needs_password())]
+    SudoNeedsPassword,
+
     #[error("{}", i18n::host_key_failed(.0))]
     HostKey(String),
 

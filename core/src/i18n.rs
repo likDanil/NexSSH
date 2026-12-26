@@ -356,6 +356,31 @@ messages! {
         ru: "сервер отказался выполнить команду",
     }
 
+    fn interactive_command_line() {
+        en: "enter one nonempty command without control characters (up to 8192 bytes)",
+        ru: "введите одну непустую команду без управляющих символов (до 8192 байт)",
+    }
+
+    fn interactive_stdin() {
+        en: "leave stdin empty for interactive SSH commands",
+        ru: "для интерактивных команд SSH оставьте stdin пустым",
+    }
+
+    fn interactive_refused() {
+        en: "the server refused the interactive SSH terminal",
+        ru: "сервер отказался открыть интерактивный терминал SSH",
+    }
+
+    fn interactive_closed_before_prompt() {
+        en: "the interactive SSH terminal closed before the shell prompt returned",
+        ru: "интерактивный терминал SSH закрылся до возврата приглашения оболочки",
+    }
+
+    fn interactive_line_too_long() {
+        en: "a line in the interactive SSH terminal exceeded 64 KiB",
+        ru: "строка в интерактивном терминале SSH превысила 64 КиБ",
+    }
+
     // ---- port forwarding -------------------------------------------------------------
 
     fn forwarding(description: &str) {
@@ -440,6 +465,10 @@ messages! {
     fn invalid_port(port: &str) {
         en: "Invalid port '{port}'",
         ru: "Неверный порт «{port}»",
+    }
+    fn group_unavailable() {
+        en: "That group is missing or the new name is already in use",
+        ru: "Группа не найдена или новое имя уже занято",
     }
     fn group_name_empty() {
         en: "Group name must not be empty",
@@ -598,6 +627,26 @@ messages! {
     fn sudo_wrong_password() {
         en: "sudo did not accept the password",
         ru: "sudo не принял пароль",
+    }
+    fn sudo_needs_password() {
+        en: "sudo requires a password. Enter it in NexSSH when approving the command.",
+        ru: "sudo требует пароль. Введите его в NexSSH в окне подтверждения команды.",
+    }
+    fn sudo_single_command() {
+        en: "Send one sudo command with a program and arguments, without shell expansion, pipes or redirects. NexSSH returns stdout and stderr separately.",
+        ru: "Укажите одну команду sudo с программой и аргументами без подстановок, конвейеров и перенаправлений. NexSSH вернёт stdout и stderr отдельно.",
+    }
+    fn sudo_no_command_input() {
+        en: "Managed sudo commands take no stdin from the AI agent.",
+        ru: "Команда sudo с подтверждением в NexSSH не принимает stdin от ИИ-агента.",
+    }
+    fn sudo_invalid_password() {
+        en: "The sudo password must fit on one line and be at most 1024 bytes.",
+        ru: "Пароль sudo должен помещаться в одну строку и занимать не больше 1024 байт.",
+    }
+    fn sudo_agent_access_denied() {
+        en: "AI agent access to this server has been disabled.",
+        ru: "Доступ ИИ-агентов к этому серверу отключён.",
     }
     fn sudo_failed(detail: impl Display) {
         en: "sudo failed: {detail}",

@@ -1251,6 +1251,12 @@
   .toggle:checked::after {
     transform: translateX(14px);
   }
+  :global(:root[data-theme='light']) .toggle:not(:checked) {
+    box-shadow: inset 0 0 0 1px var(--control-border);
+  }
+  :global(:root[data-theme='light']) .toggle:not(:checked)::after {
+    background: var(--text-2);
+  }
   /* A setting that belongs to the one above, e.g. the colors of keyword highlighting. */
   .row.sub {
     min-height: 40px;

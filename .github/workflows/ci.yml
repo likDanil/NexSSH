@@ -75,6 +75,10 @@ jobs:
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            gpui -> target
 
       - uses: actions/setup-node@v4
         with:
@@ -94,6 +98,12 @@ jobs:
 
       - name: Unit tests
         run: cargo test -p nexssh-core --lib
+
+      - name: GPUI and updater unit tests
+        run: cargo test --locked --manifest-path gpui/Cargo.toml
+
+      - name: Release channel checks
+        run: python -m unittest discover -s scripts -p test_native_release.py
 
       # Registers the package for the runner's user (without administrator rights) and asks its
       # COM server for the entry.

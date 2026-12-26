@@ -66,7 +66,7 @@ pub(crate) async fn run(
         ctx.disconnected(reason, failed);
         match idle(&mut rx, &mut size, false).await {
             Control::Close => break,
-            Control::Reconnect | Control::Stop => continue,
+            Control::Reconnect(_) | Control::Stop => continue,
         }
     }
     lock(&ctx.shared.sessions).remove(&ctx.id);
@@ -220,7 +220,7 @@ impl Pty {
                             log::debug!("session {}: cannot resize the terminal: {e}", ctx.id);
                         }
                     }
-                    Some(Command::Reconnect) => break Some(Outcome::Restart),
+                    Some(Command::Reconnect(_)) => break Some(Outcome::Restart),
                     Some(Command::Disconnect) => break Some(Outcome::Ended(i18n::process_stopped())),
                     Some(Command::Close) | None => break Some(Outcome::Closed),
                     Some(Command::AddForward(_, reply)) => {
@@ -429,6 +429,7 @@ mod tests {
                     status: SessionStatus::Disconnected,
                     message,
                     failed,
+                    ..
                 }) => break (message.unwrap_or_default(), failed),
                 Ev::Event(_) => {}
             }

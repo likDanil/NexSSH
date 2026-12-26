@@ -14,11 +14,12 @@ mod connect;
 pub(crate) mod handler;
 mod local;
 mod shell;
+mod sudo;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use russh::client::Handle;
 use serde::{Deserialize, Serialize};
@@ -27,7 +28,7 @@ use zeroize::Zeroizing;
 
 use self::handler::ClientHandler;
 use crate::error::{Error, Result};
-use crate::exec::{self, ExecOptions, ExecOutput};
+use crate::exec::{self, ExecOptions, ExecOutput, ExecStream, SudoPassword};
 use crate::forward::ForwardInfo;
 use crate::i18n;
 use crate::known_hosts::{HostKeyStatus, KnownHosts};
@@ -103,6 +104,15 @@ pub enum Prompt {
         instructions: String,
         prompts: Vec<KbdPrompt>,
     },
+    #[serde(rename_all = "camelCase")]
+    Sudo {
+        can_remember: bool,
+        agent: String,
+        server: String,
+        host: String,
+        user: String,
+        command: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,6 +136,13 @@ pub enum PromptReply {
         #[serde(default)]
         remember: bool,
     },
+    #[serde(skip)]
+    Sudo {
+        command: String,
+        password: SudoPassword,
+        until_disconnect: bool,
+        all: bool,
+    },
     Answers {
         values: Vec<String>,
     },
@@ -146,6 +163,8 @@ pub enum SessionEvent {
         /// For `Disconnected`: the connection failed or was lost, as opposed to ending
         /// normally (the shell exited, the user disconnected or cancelled the login).
         failed: bool,
+        #[serde(skip)]
+        retryable: bool,
     },
     Log {
         level: LogLevel,
@@ -174,7 +193,7 @@ pub trait EventSink: Send + Sync + 'static {
 pub(crate) enum Command {
     Write(Vec<u8>),
     Resize(PtySize),
-    Reconnect,
+    Reconnect(Option<Box<Server>>),
     /// Drops the connection (or aborts connecting) but keeps the session reconnectable.
     Disconnect,
     Close,
@@ -284,7 +303,12 @@ impl SessionManager {
 
     /// Reconnects a disconnected session (or restarts a live one) in place.
     pub fn reconnect(&self, id: SessionId) -> Result<()> {
-        self.send(id, Command::Reconnect)
+        self.send(id, Command::Reconnect(None))
+    }
+
+    /// Reconnects an existing SSH tab with the current saved profile.
+    pub fn reconnect_ssh(&self, id: SessionId, server: Server) -> Result<()> {
+        self.send(id, Command::Reconnect(Some(Box::new(server))))
     }
 
     /// Drops the connection but keeps the session so it can be reconnected.
@@ -352,6 +376,17 @@ impl SessionManager {
         command: &str,
         options: ExecOptions,
     ) -> Result<ExecOutput> {
+        self.exec_with_output(id, command, options, |_, _| {}).await
+    }
+
+    /// Runs an exec command and observes output as the SSH channel receives it.
+    pub async fn exec_with_output(
+        &self,
+        id: SessionId,
+        command: &str,
+        options: ExecOptions,
+        on_output: impl FnMut(ExecStream, &[u8]),
+    ) -> Result<ExecOutput> {
         let handle = {
             let live = lock(&self.shared.live);
             let entry = live
@@ -359,7 +394,84 @@ impl SessionManager {
                 .ok_or_else(|| Error::Disconnected(i18n::not_connected()))?;
             Arc::clone(&entry.handle)
         };
-        exec::run(&handle, command, options).await
+        exec::run(&handle, command, options, on_output).await
+    }
+
+    /// Runs a command in its own interactive shell channel on the existing connection.
+    pub async fn exec_interactive_with_output(
+        &self,
+        id: SessionId,
+        command: crate::InteractiveCommand<'_>,
+        options: ExecOptions,
+        on_output: impl FnMut(ExecStream, &[u8]),
+    ) -> Result<ExecOutput> {
+        let handle = {
+            let live = lock(&self.shared.live);
+            let entry = live
+                .get(&id)
+                .ok_or_else(|| Error::Disconnected(i18n::not_connected()))?;
+            Arc::clone(&entry.handle)
+        };
+        crate::interactive_exec::run(&handle, command, options, on_output, None)
+            .await
+            .map(|v| v.0)
+    }
+
+    /// The caller must authorize each request before entering this method.
+    /// The flag reports whether this particular command reused a ready PTY.
+    pub async fn exec_agent_interactive_with_output(
+        &self,
+        id: SessionId,
+        caller: &str,
+        command: crate::InteractiveCommand<'_>,
+        mut options: ExecOptions,
+        on_output: impl FnMut(ExecStream, &[u8]),
+    ) -> Result<(ExecOutput, bool)> {
+        if caller.is_empty() {
+            return self
+                .exec_interactive_with_output(id, command, options, on_output)
+                .await
+                .map(|out| (out, false));
+        }
+        let (handle, gate, mut lifetime) = {
+            let mut live = lock(&self.shared.live);
+            let entry = live
+                .get_mut(&id)
+                .ok_or_else(|| Error::Disconnected(i18n::not_connected()))?;
+            let shell = entry.agent_shells.entry(caller.into()).or_default();
+            (
+                entry.handle.clone(),
+                shell.gate.clone(),
+                shell.lifetime.subscribe(),
+            )
+        };
+        let deadline = tokio::time::Instant::now() + options.timeout;
+        tokio::select! {
+            biased;
+            _ = lifetime.changed() => Err(Error::Cancelled),
+            result = async {
+                let mut slot = tokio::time::timeout_at(deadline, gate.lock()).await
+                    .map_err(|_| Error::Timeout(options.timeout.as_secs() as u32))?;
+                options.timeout = deadline.checked_duration_since(tokio::time::Instant::now())
+                    .ok_or(Error::Timeout(options.timeout.as_secs() as u32))?;
+                crate::interactive_exec::run(&handle, command, options, on_output, Some(&mut *slot)).await
+            } => result,
+        }
+    }
+
+    pub fn forget_agent_shell(&self, id: SessionId, caller: &str) {
+        if let Some(live) = lock(&self.shared.live).get_mut(&id) {
+            live.agent_shells.remove(caller);
+        }
+    }
+
+    pub fn forget_server_shells(&self, server: &str) {
+        for live in lock(&self.shared.live)
+            .values_mut()
+            .filter(|l| l.server_id == server)
+        {
+            live.agent_shells.clear();
+        }
     }
 
     /// A connected session of the saved server `server_id` (the one connected first).
@@ -369,6 +481,11 @@ impl SessionManager {
             .filter(|(_, live)| !server_id.is_empty() && live.server_id == server_id)
             .map(|(id, _)| *id)
             .min()
+    }
+
+    /// Whether this specific tab has a live SSH connection.
+    pub fn is_ssh_connected(&self, id: SessionId) -> bool {
+        lock(&self.shared.live).contains_key(&id)
     }
 
     /// Changes whenever a session connects or its connection ends.
@@ -381,23 +498,40 @@ impl SessionManager {
 pub(crate) struct Live {
     /// The saved server it is (empty for quick connections).
     server_id: String,
+    server_name: String,
+    server_address: String,
+    user: String,
     handle: Arc<Handle<ClientHandler>>,
     sftp: Arc<tokio::sync::OnceCell<Arc<Sftp>>>,
+    ctx: Weak<SessionCtx>,
+    // Password, if actually used, and whether the same consent includes SSH/SFTP.
+    sudo_grants: HashMap<String, (Option<SudoPassword>, bool)>,
+    sudo_revision: u64,
+    sudo_gate: Arc<tokio::sync::Mutex<()>>,
+    agent_shells: HashMap<String, crate::interactive_exec::AgentShell>,
 }
 
 impl Shared {
     pub(crate) fn set_live(
         &self,
-        id: SessionId,
-        server_id: &str,
+        ctx: &Arc<SessionCtx>,
+        server: &Server,
         handle: Arc<Handle<ClientHandler>>,
     ) {
         lock(&self.live).insert(
-            id,
+            ctx.id,
             Live {
-                server_id: server_id.to_string(),
+                server_id: server.id.clone(),
+                server_name: server.name.clone(),
+                server_address: crate::util::host_port(&server.host, server.port),
+                user: server.user.clone(),
                 handle,
                 sftp: Arc::default(),
+                ctx: Arc::downgrade(ctx),
+                sudo_grants: HashMap::new(),
+                sudo_revision: 0,
+                sudo_gate: Arc::default(),
+                agent_shells: HashMap::new(),
             },
         );
         self.live_changes.send_modify(|n| *n += 1);
@@ -451,15 +585,20 @@ impl SessionCtx {
             status,
             message: None,
             failed: false,
+            retryable: false,
         });
     }
 
     /// Reports that the connection ended; the session stays reconnectable.
     pub fn disconnected(&self, message: String, failed: bool) {
+        self.disconnected_with_retry(message, failed, false)
+    }
+    fn disconnected_with_retry(&self, message: String, failed: bool, retryable: bool) {
         self.event(SessionEvent::Status {
             status: SessionStatus::Disconnected,
             message: Some(message),
             failed,
+            retryable,
         });
     }
 
