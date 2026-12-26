@@ -893,3 +893,49 @@ impl Client {
         body
     }
 }
+
+impl Client {
+    pub(crate) fn tab_activity(&self, id: u64) -> Option<Div> {
+        self.compact_activity(self.hub.signal(id))
+    }
+
+    pub(crate) fn group_activity(&self, entries: &[&Server]) -> Option<Div> {
+        let signal = self.hub.combine(self.tabs.iter().filter_map(|t| {
+            let id = &t.server.as_ref()?.id;
+            entries
+                .iter()
+                .any(|s| &s.id == id)
+                .then(|| self.hub.signal(t.id))
+        }));
+        self.compact_activity(signal)
+    }
+
+    fn compact_activity(&self, signal: Signal) -> Option<Div> {
+        if signal.level == 0 && !signal.input {
+            return None;
+        }
+        let ink = self.event_color(if signal.input || signal.pending > 0 {
+            5
+        } else {
+            signal.level
+        });
+        let label = match signal.level {
+            0 => "!",
+            _ if signal.pending > 0 || signal.input => "AI !",
+            4 => "AI !",
+            2 => "AI ✓",
+            _ => "AI",
+        };
+        Some(
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink)
+                .bg(Rgba { a: 0.13, ..ink })
+                .px(px(5.))
+                .rounded(px(5.))
+                .child(label),
+        )
+    }
+}

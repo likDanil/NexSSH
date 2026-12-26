@@ -939,7 +939,10 @@ impl Client {
             body = body.child(
                 self.setting(
                     &r.label,
-                    if r.key == "connectionClick" && !self.double {
+                    if r.key == "connectionClick" && self.double {
+                        self.tr("Для нового подключения дважды нажмите на сервер. Чтобы переместить его, перетащите строку.",
+                                "Double-click for a new connection. Drag a server to move it.")
+                    } else if r.key == "connectionClick" {
                         self.tr(
                             "При открытии одним щелчком перетаскивание серверов отключено.",
                             "Server drag and drop is disabled in single-click mode.",
@@ -954,6 +957,9 @@ impl Client {
                     r.min_h(px(48.)).py(px(9.))
                 }),
             );
+            if r.key == "connectionClick" {
+                body = body.child(self.navigation_settings(cx));
+            }
         }
         if section == "interface" {
             body = body.child(self.keyboard_settings(cx));
@@ -3034,4 +3040,114 @@ pub(super) fn forward_spec(values: &[String]) -> anyhow::Result<ForwardSpec> {
     };
     spec.normalize()?;
     Ok(spec)
+}
+
+impl Client {
+    pub(super) fn server_tab_menu(&self, server: &str, m: &Modal, cx: &mut Context<Self>) -> Div {
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|t| t.server.as_ref().is_some_and(|s| s.id == server))
+            .collect();
+        let height = (tabs.len() as f32 * 34. + 76.)
+            .min(386.)
+            .min((self.viewport_height - 20.).max(96.));
+        let at = m.anchor.unwrap_or_default();
+        let x = (f32::from(at.x) - 32.).clamp(6., (self.viewport_width - 294.).max(6.));
+        let y = (f32::from(at.y) + 6.).clamp(6., (self.viewport_height - height - 8.).max(6.));
+        let mut list = div()
+            .id("server-tab-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&m.scroll);
+        let hover = self.c("hover");
+        for (index, t) in tabs.iter().enumerate() {
+            let slot = t.slot;
+            let active = self.active == Some(t.id);
+            let status = match t.status {
+                SessionStatus::Connected => self.tr("Подключено", "Connected"),
+                SessionStatus::Connecting => self.tr("Подключение", "Connecting"),
+                _ if t.link.next.is_some() => self.tr("Повторная попытка", "Retrying"),
+                _ if t.pending_target.is_some() => self.tr("Восстановлена", "Restored"),
+                _ => self.tr("Отключено", "Disconnected"),
+            };
+            list = list.child(
+                row()
+                    .id(("choose-server-tab", index))
+                    .gap_2()
+                    .px_2()
+                    .h(px(34.))
+                    .cursor_pointer()
+                    .rounded(px(6.))
+                    .hover(move |r| r.bg(hover))
+                    .when(active, |r| r.bg(self.c("active")))
+                    .child(
+                        div()
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(self.dot_color(t, true)),
+                    )
+                    .child(format!("{} {}", self.tr("Вкладка", "Tab"), index + 1))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(self.c("text-2"))
+                            .child(status),
+                    )
+                    .when_some(self.tab_activity(t.id), |r, b| r.child(b))
+                    .when(active, |r| r.child("✓"))
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        cx.stop_propagation();
+                        v.modal = None;
+                        if let Some(id) = v.tabs.iter().find(|t| t.slot == slot).map(|t| t.id) {
+                            v.switch_to_server_tab(id, w, cx);
+                        }
+                        v.next_prompt(w, cx);
+                        cx.notify()
+                    })),
+            );
+        }
+        let name = tabs.first().map_or_else(
+            || self.tr("Вкладки", "Tabs").to_string(),
+            |t| t.title.clone(),
+        );
+        let key = server.to_owned();
+        let menu = self
+            .panel(288.)
+            .h(px(height))
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .p(px(6.))
+            .rounded(px(9.))
+            .bg(self.c("elevated"))
+            .child(
+                div()
+                    .h(px(30.))
+                    .px_2()
+                    .py_1()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name),
+            )
+            .child(list)
+            .child(self.btn(
+                "new-server-tab",
+                "plus",
+                self.tr("Открыть новую вкладку", "Open a new tab"),
+                cx,
+                move |v, w, cx| {
+                    v.modal = None;
+                    if let Some(server) = v.core.store.get(&key) {
+                        v.connect(Some(server), None, w, cx)
+                    }
+                    v.next_prompt(w, cx)
+                },
+            ));
+        self.backdrop(cx).pt_0().bg(rgba(0)).child(menu)
+    }
 }

@@ -197,6 +197,7 @@ struct Client {
     shell_click: u64,
     collapsed: std::collections::HashSet<(bool, String)>,
     picked: Option<String>,
+    nav: navigation::Sidebar,
     sidebar_width: f32,
     add_hover: bool,
     updater: updates::Updater,
@@ -407,6 +408,7 @@ impl Client {
             shell_click: 0,
             collapsed: Default::default(),
             picked: None,
+            nav: Default::default(),
             updater: updates::Updater::default(),
             tray_available: installed,
             commands_collapsed: false,
@@ -814,6 +816,7 @@ impl Client {
             self.sidebar = id.is_none()
         }
         self.picked = None;
+        self.follow_active_server();
         if let Some(i) = self.tabs.iter().position(|t| Some(t.id) == id) {
             self.tabs_scroll.scroll_to_item(i);
             let handle = self.tabs_scroll.clone();
@@ -866,6 +869,9 @@ impl Client {
             self.agent_tab_closed(id);
             self.edits.stop_session(id);
             self.core.sessions.close(id);
+        }
+        if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
+            self.nav.forget(tab.slot);
         }
         self.tabs.retain(|t| t.id != id);
         self.sync_tab_view();

@@ -47,6 +47,7 @@ pub enum Kind {
     Ungroup(String),
     History,
     Tabs,
+    ServerTabs(String),
     TabOptions(SessionId),
     Session,
     Quit,
@@ -117,7 +118,11 @@ impl Modal {
             Kind::Group(_) => "Сохранить",
             Kind::CloneGroup(..) => "Создать копию",
             Kind::Ungroup(_) => "Убрать группу",
-            Kind::FileMenu(_) | Kind::Tabs | Kind::TabOptions(_) | Kind::Session => "",
+            Kind::FileMenu(_)
+            | Kind::Tabs
+            | Kind::ServerTabs(_)
+            | Kind::TabOptions(_)
+            | Kind::Session => "",
             Kind::Permission(_) => "Разрешить",
             Kind::InstallUpdate => "Установить",
             Kind::RenewToken => "Создать",
@@ -546,7 +551,7 @@ impl Client {
             }
             Kind::TabOptions(_) => "",
             Kind::Session => "Действия с сессией",
-            Kind::Tabs => "Открытые вкладки",
+            Kind::Tabs | Kind::ServerTabs(_) => "Открытые вкладки",
             Kind::RestoreTabs => {
                 body = self
                     .tr(
@@ -1306,7 +1311,12 @@ impl Client {
                 self.core.sessions.close_all();
                 w.remove_window();
             }
-            Kind::FileMenu(_) | Kind::Tabs | Kind::TabOptions(_) | Kind::Session | Kind::Load => {}
+            Kind::FileMenu(_)
+            | Kind::Tabs
+            | Kind::ServerTabs(_)
+            | Kind::TabOptions(_)
+            | Kind::Session
+            | Kind::Load => {}
             Kind::Backup => {
                 let path = PathBuf::from(val(0));
                 anyhow::ensure!(!path.as_os_str().is_empty(), "Укажите имя файла");
@@ -1454,6 +1464,7 @@ impl Client {
             Kind::Forward => return self.forward_panel(m, cx),
             Kind::TabOptions(id) => return self.tab_options(*id, m, cx),
             Kind::Session => return self.session_menu(m, cx),
+            Kind::ServerTabs(server) => return self.server_tab_menu(server, m, cx),
             Kind::Quit => return self.quit_menu(m, cx),
             Kind::Activity => return self.activity_view(cx),
             Kind::Settings => return self.preferences(m, cx),

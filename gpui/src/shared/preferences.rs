@@ -7,6 +7,11 @@ pub fn defaults() -> Value {
     defaults["tunnelAutoStart"] = false.into();
     defaults["gpuAcceleration"] = false.into();
     defaults["connectionClick"] = "double".into();
+    defaults["openTabClick"] = "row".into();
+    defaults["showTabCount"] = true.into();
+    defaults["scrollToActiveServer"] = true.into();
+    defaults["expandActiveGroup"] = false.into();
+    defaults["groupActivity"] = true.into();
     defaults["compactNavigation"] = false.into();
     defaults["collapsedQuickGroups"] = serde_json::json!([]);
     defaults["collapsedHomeGroups"] = serde_json::json!([]);
@@ -136,6 +141,7 @@ impl Settings {
             ("pasteWarning", &["auto", "always", "never"][..], "auto"),
             ("closeAction", &["ask", "tray", "quit"][..], "ask"),
             ("restoreTabs", &["ask", "always", "never"][..], "ask"),
+            ("openTabClick", &["row","indicator","double"][..], "row"),
             ("connectionClick", &["single", "double"][..], "double"),
             ("filesDoubleClick", &["download", "edit"][..], "download"),
             ("filesSort", &["name", "size", "modified"][..], "name"),

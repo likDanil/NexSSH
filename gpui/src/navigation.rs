@@ -1,18 +1,28 @@
 use super::*;
 use dialogs::Kind;
+mod sidebar;
 use gpui::prelude::*;
 use gpui_component::Sizable;
+use gpui_component::tooltip::Tooltip;
 use layout::{icon, row};
+pub(crate) use sidebar::Sidebar;
 const PALETTE: [&str; 9] = [
     "", "6298ed", "53bdba", "78b971", "e6bc54", "ed9050", "e26870", "b487ed", "91a0b0",
 ];
+fn marker_rgb(digits: &str) -> Option<Rgba> {
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok().map(rgb)
+}
+
 impl Client {
     pub fn marker(&self, kind: &str, key: &str) -> Option<Rgba> {
         let c = self.options.value["markers"][kind][key].as_str()?;
-        if key.is_empty() || !PALETTE.contains(&c) {
+        if key.is_empty() {
             return None;
         }
-        u32::from_str_radix(c, 16).ok().map(rgb)
+        marker_rgb(c)
     }
     pub fn server_color(&self, s: &Server) -> Option<Rgba> {
         let group = self
@@ -57,13 +67,15 @@ impl Client {
                     })),
             );
         }
-        line
+        let custom = !PALETTE.contains(&self.links.color.as_str())
+            && marker_rgb(&self.links.color).is_some();
+        line.child(self.marker_color_button(&self.links.color, custom, cx))
     }
     pub fn set_marker(&mut self, kind: &str, key: &str) {
         if key.is_empty() {
             return;
         }
-        if self.links.color.is_empty() {
+        if marker_rgb(&self.links.color).is_none() {
             if let Some(obj) = self.options.value["markers"][kind].as_object_mut() {
                 obj.remove(key);
             }
@@ -95,17 +107,21 @@ impl Client {
         let mut list = div()
             .id(if side { "side-list" } else { "home-list" })
             .overflow_y_scroll()
+            .when(side, |el| el.track_scroll(&self.nav.scroll))
             .min_h_0()
             .flex_1();
         let all = self.matching(cx);
         let query = self.filter.read(cx).value().to_lowercase();
         let filtered = !query.is_empty();
         let buckets: Vec<_> = self.buckets.iter().filter(|b| b.matches(&query)).collect();
-        let active_id = self.picked.as_ref().or_else(|| {
-            self.current()
-                .and_then(|t| t.server.as_ref())
-                .map(|s| &s.id)
-        });
+        let active_id = self
+            .current()
+            .and_then(|t| t.server.as_ref())
+            .map(|s| &s.id);
+        let selected_id = self.picked.as_ref().or(active_id);
+        let reveal = side && self.nav.take_reveal() && self.options.boolean("scrollToActiveServer");
+        // Indices refer to the rendered children, including group headings and S3 profiles.
+        let mut index = 0usize;
         let hover = self.c("hover");
         let muted = self.c("text-2");
         let has_groups = !self.servers.groups.is_empty();
@@ -136,6 +152,37 @@ impl Client {
                 } else {
                     group
                 };
+                let stats = side && collapsed && self.options.boolean("groupActivity");
+                let current_group =
+                    side && collapsed && entries.iter().any(|s| active_id == Some(&s.id));
+                if reveal && current_group {
+                    self.nav.scroll.scroll_to_item(index);
+                }
+                index += 1;
+                let total = entries.len() + profiles.len();
+                let connected = if stats {
+                    let ssh = entries
+                        .iter()
+                        .filter(|s| {
+                            self.tabs.iter().any(|t| {
+                                t.status == SessionStatus::Connected
+                                    && t.server.as_ref().is_some_and(|p| p.id == s.id)
+                            })
+                        })
+                        .count();
+                    let s3 = profiles
+                        .iter()
+                        .filter(|b| {
+                            self.tabs.iter().any(|t| {
+                                t.status == SessionStatus::Connected
+                                    && t.bucket.as_ref().is_some_and(|p| p.profile.id == b.id)
+                            })
+                        })
+                        .count();
+                    ssh + s3
+                } else {
+                    0
+                };
                 list = list.child(
                     self.draggable(
                         row().id(SharedString::from(format!("group-{side}-{group}"))),
@@ -152,6 +199,15 @@ impl Client {
                     .text_color(muted)
                     .cursor_pointer()
                     .hover(move |r| r.bg(hover))
+                    .when(current_group, |r| {
+                        r.child(
+                            div()
+                                .w(px(3.))
+                                .h(px(17.))
+                                .rounded_full()
+                                .bg(self.c("primary")),
+                        )
+                    })
                     .when_some(self.marker("group", group), |r, c| {
                         r.child(div().w(px(3.)).h(px(17.)).rounded_full().bg(c))
                     })
@@ -171,11 +227,17 @@ impl Client {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(name.to_string()),
                     )
-                    .child(
-                        div()
-                            .mr(px(4.))
-                            .child((entries.len() + profiles.len()).to_string()),
-                    )
+                    .when(stats, |r| {
+                        r.when_some(self.group_activity(&entries), |r, b| r.child(b))
+                            .when(connected > 0, |r| {
+                                r.child(div().size(px(7.)).rounded_full().bg(self.c("green")))
+                            })
+                    })
+                    .child(div().mr(px(4.)).child(if stats {
+                        format!("{connected}/{total}")
+                    } else {
+                        total.to_string()
+                    }))
                     .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                         if !v.collapsed.remove(&key) {
                             v.collapsed.insert(key.clone());
@@ -192,6 +254,7 @@ impl Client {
                 }
             }
             for p in profiles {
+                index += 1;
                 let key = p.tag();
                 let active = self.picked.as_ref().map_or_else(
                     || {
@@ -292,17 +355,22 @@ impl Client {
                 let edit = id.clone();
                 let context = id.clone();
                 let active = active_id == Some(&id);
-                let state = self
+                if reveal && active {
+                    self.nav.scroll.scroll_to_item(index);
+                }
+                index += 1;
+                let matches = self
                     .tabs
                     .iter()
-                    .filter(|t| t.server.as_ref().is_some_and(|r| r.id == id))
-                    .max_by_key(|t| match t.status {
-                        SessionStatus::Connected => 4,
-                        SessionStatus::Connecting => 3,
-                        _ if t.link.next.is_some() => 2,
-                        _ if t.link.lost => 1,
-                        _ => 0,
-                    });
+                    .filter(|t| t.server.as_ref().is_some_and(|r| r.id == id));
+                let count = matches.clone().count();
+                let state = matches.max_by_key(|t| match t.status {
+                    SessionStatus::Connected => 4,
+                    SessionStatus::Connecting => 3,
+                    _ if t.link.next.is_some() => 2,
+                    _ if t.link.lost => 1,
+                    _ => 0,
+                });
                 let dot = state.map_or_else(|| self.c("text-3"), |t| self.dot_color(t, true));
                 let label = div()
                     .font_weight(FontWeight::NORMAL)
@@ -339,8 +407,9 @@ impl Client {
                                 .bg(c),
                         )
                     })
+                    .when(selected_id == Some(&id), |r| r.bg(self.c("active")))
                     .when(active, |r| {
-                        r.bg(self.c("active")).child(
+                        r.child(
                             div()
                                 .absolute()
                                 .left(px(1.))
@@ -350,15 +419,38 @@ impl Client {
                                 .rounded_full()
                                 .bg(self.c("primary")),
                         )
-                    })
-                    .child(
-                        div()
+                    });
+                let highlight = Hsla::from(self.c("primary")).opacity(0.13);
+                let indicator = side && self.options.text("openTabClick") == "indicator";
+                let dot = div().size(px(7.)).rounded_full().bg(dot);
+                item = if indicator {
+                    let key = id.clone();
+                    let hint = self.tr("Перейти к открытой вкладке", "Switch to open tab");
+                    item.child(
+                        row()
                             .absolute()
-                            .left(px(12.))
-                            .size(px(7.))
-                            .rounded_full()
-                            .bg(dot),
-                    );
+                            .left_0()
+                            .top_0()
+                            .w(px(29.))
+                            .h_full()
+                            .justify_center()
+                            .id(SharedString::from(format!("indicator-{id}")))
+                            .rounded(px(6.))
+                            .when(count > 0, |b| {
+                                b.cursor_pointer()
+                                    .hover(move |s| s.bg(highlight))
+                                    .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
+                            })
+                            .when(count == 0, |b| b.cursor(CursorStyle::Arrow))
+                            .child(dot)
+                            .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                                cx.stop_propagation();
+                                v.server_click(&key, true, e, w, cx)
+                            })),
+                    )
+                } else {
+                    item.child(dot.absolute().left(px(12.)))
+                };
                 if side {
                     item = item.child(
                         div()
@@ -401,46 +493,53 @@ impl Client {
                         );
                 }
                 list = list.child(
-                    item.when_some(self.server_badge(&s.id, cx), |r, b| r.child(b))
-                        .child(
-                            self.btn(
-                                format!("edit-{side}-{edit}"),
-                                "more",
-                                "",
-                                cx,
-                                move |v, w, cx| {
-                                    if let Some(s) = v.core.store.get(&edit) {
-                                        v.dialog(Kind::Edit(Box::new(s)), w, cx)
-                                    }
-                                },
-                            )
-                            .w(px(30.)),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |v, _, w, cx| {
-                                if let Some(s) = v.core.store.get(&context) {
+                    item.when(
+                        side && count > 1 && self.options.boolean("showTabCount"),
+                        |r| r.child(self.tab_counter(&id, count, cx)),
+                    )
+                    .when_some(self.server_badge(&s.id, cx), |r, b| r.child(b))
+                    .child(
+                        self.btn(
+                            format!("edit-{side}-{edit}"),
+                            "more",
+                            "",
+                            cx,
+                            move |v, w, cx| {
+                                if let Some(s) = v.core.store.get(&edit) {
                                     v.dialog(Kind::Edit(Box::new(s)), w, cx)
                                 }
-                            }),
+                            },
                         )
-                        .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
-                            v.picked = Some(id.clone());
-                            w.focus(&v.focus);
-                            if !v.double || e.click_count() >= 2 || e.modifiers().control {
-                                if !e.modifiers().control
-                                    && let Some(tab) = v
-                                        .tabs
-                                        .iter()
-                                        .find(|t| t.server.as_ref().is_some_and(|r| r.id == id))
-                                {
-                                    v.select(Some(tab.id), w, cx)
-                                } else if let Some(s) = v.core.store.get(&id) {
-                                    v.connect(Some(s), None, w, cx)
-                                }
+                        .w(px(30.)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |v, _, w, cx| {
+                            if let Some(s) = v.core.store.get(&context) {
+                                v.dialog(Kind::Edit(Box::new(s)), w, cx)
                             }
-                            cx.notify()
-                        })),
+                        }),
+                    )
+                    .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                        if side {
+                            return v.server_click(&id, false, e, w, cx);
+                        }
+                        v.picked = Some(id.clone());
+                        w.focus(&v.focus);
+                        if !v.double || e.click_count() >= 2 || e.modifiers().control {
+                            if !e.modifiers().control
+                                && let Some(tab) = v
+                                    .tabs
+                                    .iter()
+                                    .find(|t| t.server.as_ref().is_some_and(|r| r.id == id))
+                            {
+                                v.select(Some(tab.id), w, cx)
+                            } else if let Some(s) = v.core.store.get(&id) {
+                                v.connect(Some(s), None, w, cx)
+                            }
+                        }
+                        cx.notify()
+                    })),
                 )
             }
         }
@@ -973,4 +1072,28 @@ impl Client {
 }
 fn logo(n: f32) -> Img {
     img("nex/logo.png").object_fit(ObjectFit::Fill).size(px(n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PALETTE, marker_rgb, rgb};
+    #[test]
+    fn marker_accepts_any_six_hex_digits_and_keeps_presets() {
+        for value in PALETTE.iter().skip(1) {
+            assert!(marker_rgb(value).is_some());
+        }
+        assert_eq!(marker_rgb("5a09Ce"), Some(rgb(0x5a09ce)));
+        assert_eq!(marker_rgb("000000"), Some(rgb(0)));
+        for value in [
+            "",
+            "abc",
+            "#acc334",
+            "bad1234",
+            "1xyz56",
+            "+aaaab",
+            "ааббвв",
+        ] {
+            assert!(marker_rgb(value).is_none());
+        }
+    }
 }

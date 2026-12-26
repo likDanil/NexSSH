@@ -118,6 +118,30 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn sidebar_options_are_independent_of_opening_new_servers() {
+        let load = |options| {
+            Settings::from_profiles(Value::Null, Value::Null, &json!({"options":options}))
+        };
+        let mut s = load(
+            json!({"connectionClick":"single", "openTabClick":"invalid","showTabCount":"bad"}),
+        );
+        assert_eq!(s.text("openTabClick"), "row");
+        assert!(
+            s.boolean("showTabCount")
+                && s.boolean("scrollToActiveServer")
+                && s.boolean("groupActivity")
+        );
+        assert!(!s.boolean("expandActiveGroup"));
+        s.set("openTabClick", "indicator").unwrap();
+        s.set("showTabCount", "false").unwrap();
+        s.set("expandActiveGroup", "true").unwrap();
+        let s = load(s.value);
+        assert_eq!(s.text("openTabClick"), "indicator");
+        assert_eq!(s.text("connectionClick"), "single");
+        assert!(!s.boolean("showTabCount") && s.boolean("expandActiveGroup"));
+    }
+
+    #[test]
     fn keyboard_defaults_and_independent_overrides() {
         let load = |options| {
             Settings::from_profiles(Value::Null, Value::Null, &json!({"options":options}))

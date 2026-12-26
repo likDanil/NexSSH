@@ -386,6 +386,11 @@ impl Client {
         if k.key == "enter"
             && let Some(s) = self.picked.as_ref().and_then(|id| self.core.store.get(id))
         {
+            if !m.control
+                && let Some(id) = self.preferred_tab(&s.id)
+            {
+                return self.switch_to_server_tab(id, w, cx);
+            }
             return self.connect(Some(s), None, w, cx);
         }
         if k.key == "f11" {

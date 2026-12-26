@@ -43,13 +43,45 @@ fn color_from_rgb(r: u8, g: u8, b: u8) -> Rgba {
 }
 include!("shared/color_math.rs");
 
+#[derive(Clone)]
+enum ColorTarget {
+    Highlight(String),
+    Marker,
+}
+
 struct Picker {
-    key: String,
+    target: ColorTarget,
     label: String,
     value: ColorValue,
     fields: Vec<Entity<InputState>>,
 }
 const CHANNELS: [&str; 7] = ["HEX", "R", "G", "B", "H", "S", "L"];
+fn edit_channel(c: &ColorValue, i: usize, text: &str) -> Option<ColorValue> {
+    if i == 0 {
+        return parse(text);
+    }
+    let number = text.trim().parse::<f32>().ok()?;
+    number
+        .is_finite()
+        .then(|| channel(c.clone(), CHANNELS[i], text))
+}
+
+impl Picker {
+    // Buttons do not necessarily blur the focused input before handling a click.
+    // Read the pending edit without moving the caret or rewriting a partial HEX value.
+    fn preview(&self, cx: &App) -> Result<ColorValue, usize> {
+        if matches!(self.target, ColorTarget::Marker) {
+            for (i, (field, formatted)) in self.fields.iter().zip(values(&self.value)).enumerate() {
+                let text = field.read(cx).value();
+                if text != formatted {
+                    return edit_channel(&self.value, i, &text).ok_or(i);
+                }
+            }
+        }
+        Ok(self.value.clone())
+    }
+}
+
 fn values(c: &ColorValue) -> [String; 7] {
     [
         c.digits.clone(),
@@ -288,13 +320,10 @@ impl Client {
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let anchor = Rc::new(Cell::default());
-        let key = key.to_owned();
-        let label = label.to_owned();
-        let value = parse(value).unwrap_or_default();
-        div()
+        let color = parse(value).unwrap_or_default();
+        let button = div()
             .relative()
-            .id(SharedString::from(key.clone()))
+            .id(SharedString::from(key.to_owned()))
             .w(px(56.))
             .h(px(26.))
             .rounded(px(8.))
@@ -302,60 +331,122 @@ impl Client {
             .border_color(self.c("control-border"))
             .bg(self.c("bg"))
             .p(px(1.))
-            .child(div().size_full().rounded(px(6.)).bg(value.color))
-            .child(track(&anchor))
-            .when(enabled, |el| {
-                el.cursor_pointer()
-                    .on_click(cx.listener(move |v, _: &ClickEvent, w, cx| {
-                        w.focus(&v.focus);
-                        let fields = values(&value)
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, text)| {
-                                let field = cx.new(|cx| InputState::new(w, cx).default_value(text));
-                                cx.subscribe_in(
-                                    &field,
-                                    w,
-                                    move |v, input, event: &InputEvent, w, cx| {
-                                        if !matches!(
-                                            event,
-                                            InputEvent::Blur | InputEvent::PressEnter { .. }
-                                        ) {
-                                            return;
-                                        }
-                                        let Some(p) = v.picker() else { return };
-                                        if p.fields[i] != *input {
-                                            return;
-                                        }
-                                        let text = input.read(cx).value();
-                                        if text == values(&p.value)[i] {
-                                            return;
-                                        }
-                                        let next = if i == 0 {
-                                            parse(&text).unwrap_or_else(|| p.value.clone())
-                                        } else {
-                                            channel(p.value.clone(), CHANNELS[i], &text)
-                                        };
-                                        v.paint_color(next, w, cx)
-                                    },
-                                )
-                                .detach();
-                                field
-                            })
-                            .collect();
-                        v.modal.as_mut().unwrap().pick = Some(Popup {
-                            anchor: anchor.get(),
-                            width: 500.,
-                            content: Content::Color(Box::new(Picker {
-                                key: key.clone(),
-                                label: label.clone(),
-                                value: value.clone(),
-                                fields,
-                            })),
-                        });
-                        cx.notify()
-                    }))
+            .child(div().size_full().rounded(px(6.)).bg(color.color));
+        if enabled {
+            self.attach_picker(
+                button,
+                ColorTarget::Highlight(key.to_owned()),
+                label,
+                color,
+                cx,
+            )
+        } else {
+            button
+        }
+    }
+
+    pub(crate) fn marker_color_button(
+        &self,
+        value: &str,
+        custom: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let color = parse(value).unwrap_or_else(|| rgb(98., 152., 237.));
+        let label = self.tr("Свой цвет", "Custom color");
+        let tip = if custom {
+            format!("{label} · {}", color.hex)
+        } else {
+            label.to_string()
+        };
+        let hint = self.c("hover");
+        let button = row()
+            .id("marker-custom")
+            .relative()
+            .justify_center()
+            .rounded(px(7.))
+            .size(px(24.))
+            .flex_shrink_0()
+            .border_1()
+            .border_color(self.c(if custom { "text" } else { "control-border" }))
+            .hover(move |r| r.bg(hint))
+            .when(custom, |r| {
+                r.child(div().size(px(14.)).rounded_full().bg(color.color))
             })
+            .when(!custom, |r| {
+                r.child(icon("plus").size(px(14.)).text_color(self.c("text-2")))
+            })
+            .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx));
+        self.attach_picker(button, ColorTarget::Marker, label, color, cx)
+    }
+
+    fn attach_picker(
+        &self,
+        button: Stateful<Div>,
+        target: ColorTarget,
+        label: &str,
+        value: ColorValue,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let anchor = Rc::new(Cell::default());
+        let label = label.to_owned();
+        button
+            .child(track(&anchor))
+            .cursor_pointer()
+            .on_click(cx.listener(move |v, _: &ClickEvent, w, cx| {
+                w.focus(&v.focus);
+                let fields = values(&value)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, text)| {
+                        let field = cx.new(|cx| InputState::new(w, cx).default_value(text));
+                        cx.subscribe_in(&field, w, move |v, input, event: &InputEvent, w, cx| {
+                            let Some(p) = v.picker() else { return };
+                            if p.fields[i] != *input {
+                                return;
+                            }
+                            let typing = matches!(event, InputEvent::Change)
+                                && matches!(p.target, ColorTarget::Marker);
+                            if !typing
+                                && !matches!(
+                                    event,
+                                    InputEvent::Blur | InputEvent::PressEnter { .. }
+                                )
+                            {
+                                return;
+                            }
+                            let text = input.read(cx).value();
+                            if typing {
+                                cx.notify();
+                            }
+                            if text == values(&p.value)[i] {
+                                return;
+                            }
+                            let next = edit_channel(&p.value, i, &text);
+                            if typing {
+                                // Keep the text being entered intact; update all other channels.
+                                if let Some(next) = next {
+                                    v.sync_color(next, Some(i), w, cx);
+                                }
+                            } else {
+                                v.paint_color(next.unwrap_or_else(|| p.value.clone()), w, cx);
+                            }
+                        })
+                        .detach();
+                        field
+                    })
+                    .collect();
+                v.modal.as_mut().unwrap().pick = Some(Popup {
+                    anchor: anchor.get(),
+                    width: 500.,
+                    content: Content::Color(Box::new(Picker {
+                        target: target.clone(),
+                        label: label.clone(),
+                        value: value.clone(),
+                        fields,
+                    })),
+                });
+                cx.notify()
+            }))
     }
     fn picker(&self) -> Option<&Picker> {
         match &self.modal.as_ref()?.pick.as_ref()?.content {
@@ -364,6 +455,15 @@ impl Client {
         }
     }
     fn paint_color(&mut self, next: ColorValue, w: &mut Window, cx: &mut Context<Self>) {
+        self.sync_color(next, None, w, cx);
+    }
+    fn sync_color(
+        &mut self,
+        next: ColorValue,
+        editing: Option<usize>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(Popup {
             content: Content::Color(p),
             ..
@@ -371,15 +471,16 @@ impl Client {
         else {
             return;
         };
-        for (f, s) in p.fields.iter().zip(values(&next)) {
-            if f.read(cx).value() != s {
+        for (i, (f, s)) in p.fields.iter().zip(values(&next)).enumerate() {
+            if editing != Some(i) && f.read(cx).value() != s {
                 f.update(cx, |field, cx| field.set_value(s, w, cx))
             }
         }
         let changed = next.hex != p.value.hex;
         p.value = next;
-        if changed {
-            self.options.value["highlightColors"][p.key.trim_start_matches("highlightColors.")] =
+        // The marker is staged in its parent dialog. Highlight colors are live preferences.
+        if changed && let ColorTarget::Highlight(key) = &p.target {
+            self.options.value["highlightColors"][key.trim_start_matches("highlightColors.")] =
                 p.value.hex.clone().into();
             self.save()
         }
@@ -406,7 +507,9 @@ impl Client {
         self.paint_color(next, w, cx)
     }
     fn palette(&self, p: &Picker, cx: &mut Context<Self>) -> (f32, Div) {
-        let c = &p.value;
+        let preview = p.preview(cx);
+        let invalid = preview.as_ref().err().copied();
+        let c = preview.as_ref().unwrap_or(&p.value);
         let mut panel = div().rounded(px(14.));
         for hue in [false, true] {
             let bounds = Rc::new(Cell::default());
@@ -516,7 +619,11 @@ impl Client {
                     .rounded(px(7.))
                     .bg(self.c("input"))
                     .border_1()
-                    .border_color(self.c("control-border"))
+                    .border_color(self.c(if invalid == Some(i) {
+                        "red"
+                    } else {
+                        "control-border"
+                    }))
                     .pl(px(6.))
                     .text_size(px(11.))
                     .child(if i == 0 { "#" } else { CHANNELS[i] })
@@ -527,6 +634,30 @@ impl Client {
                             .child(Input::new(f).appearance(false).bordered(false).small()),
                     ),
             )
+        }
+        if matches!(p.target, ColorTarget::Marker) {
+            panel = panel.child(
+                self.btn(
+                    "choose-marker",
+                    "",
+                    self.tr("Выбрать цвет", "Use color"),
+                    cx,
+                    |v, w, cx| {
+                        let Some(value) = v.picker().and_then(|p| p.preview(cx).ok()) else {
+                            return;
+                        };
+                        v.links.color = value.digits;
+                        v.close_popup(w, cx);
+                    },
+                )
+                .absolute()
+                .left(px(15.))
+                .top(px(250.))
+                .w(px(230.))
+                .justify_center()
+                .when(invalid.is_some(), |r| r.opacity(0.5).cursor_not_allowed())
+                .bg(self.c("active")),
+            );
         }
         let defaults = preferences::defaults();
         let saved = self.options.value["savedColors"]
@@ -564,7 +695,7 @@ impl Client {
         }
         let i = saved.len();
         let remove = saved.contains(&c.hex.as_str());
-        if remove || i < 14 {
+        if invalid.is_none() && (remove || i < 14) {
             let hex = c.hex.clone();
             panel = panel.child(
                 self.btn(
@@ -597,5 +728,25 @@ impl Client {
             )
         }
         (if i > 6 { 324. } else { 292. }, panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{edit_channel, parse};
+
+    #[test]
+    fn pending_marker_edits_use_the_input_instead_of_the_previous_swatch() {
+        let original = parse("6298ed").unwrap();
+        assert_eq!(
+            edit_channel(&original, 0, "#ED60A1").unwrap().digits,
+            "ed60a1"
+        );
+        assert_eq!(edit_channel(&original, 0, "0Fd").unwrap().digits, "00ffdd");
+        assert_eq!(edit_channel(&original, 1, "10").unwrap().digits, "0a98ed");
+        assert_eq!(edit_channel(&original, 6, "0").unwrap().digits, "000000");
+        assert!(edit_channel(&original, 0, "12z").is_none());
+        assert!(edit_channel(&original, 2, "NaN").is_none());
+        assert_eq!(original.digits, "6298ed");
     }
 }
