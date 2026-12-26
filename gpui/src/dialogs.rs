@@ -235,9 +235,10 @@ impl Client {
                     _ => req.tool.clone(),
                 };
                 body = format!(
-                    "{} · {}\n{}\n{}\n{}",
+                    "{} · {}{}\n{}\n{}\n{}",
                     req.agent,
-                    format!("{}{}", req.server_name, self.tab_label(req.tab)),
+                    req.server_name,
+                    self.tab_label(req.tab),
                     tool,
                     req.detail,
                     req.preview.as_deref().unwrap_or_default()
@@ -1590,7 +1591,10 @@ impl Client {
                     .when(m.grant_all,|b|b.bg(self.c("amber")).child(icon("check").size(px(13.)).text_color(self.c("primary-text")))))
                 .child(self.tr("Разрешить всё до отключения SSH","Allow all until SSH disconnects"))
                 .on_click(cx.listener(|v,_,_,cx|{
-                    if let Some(m)=v.modal.as_mut(){m.grant_all=!m.grant_all;m.remember=false;}
+                    if let Some(m) = v.modal.as_mut() {
+                        m.grant_all = !m.grant_all;
+                        m.remember = false;
+                    }
                     cx.notify()
                 })))
                 .child(div().pl(px(24.)).text_xs().text_color(self.c(if m.grant_all{"amber"}else{"text-2"})).child(

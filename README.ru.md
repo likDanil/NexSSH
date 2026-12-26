@@ -16,7 +16,7 @@
 ## Зачем
 
 Предварительная версия **NexSSH 2.0 на GPUI** для Windows x64 разрабатывается в ветке [`codex/2.0.0-gpui`](https://github.com/likDanil/NexSSH/tree/codex/2.0.0-gpui).
-[Инструкция по сборке](gpui/README.md) · [Что нового в alpha.10](docs/releases/2.0.0-alpha.10.md)
+[Инструкция по сборке](gpui/README.md) · [Что нового в alpha.11](docs/releases/2.0.0-alpha.11.md)
 
 Ниже описана стабильная версия 1.x.
 

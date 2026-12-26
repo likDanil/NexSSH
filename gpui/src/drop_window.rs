@@ -60,7 +60,9 @@ fn explorer_roundtrip() {
                 ..Default::default()
             },
             |w, cx| {
-                let view = cx.new(|cx| Client::new(core, false, w, cx));
+                let runtime = tokio::runtime::Runtime::new().unwrap();
+                let view =
+                    cx.new(|cx| Client::new(core, false, runtime, Default::default(), w, cx));
                 view.update(cx, |v, cx| {
                     if let Some(port) = port {
                         use crate::buckets::*;

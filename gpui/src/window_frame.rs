@@ -12,6 +12,8 @@ use windows::Win32::{
 #[cfg(windows)]
 const TRAY: u32 = WM_APP + 0x4e;
 #[cfg(windows)]
+const ACTIVATE: u32 = WM_APP + 0x50;
+#[cfg(windows)]
 pub(crate) fn handle(w: &Window) -> Option<HWND> {
     let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(w).ok()?.as_raw() else {
         return None;
@@ -59,8 +61,10 @@ pub fn hide(_w: &Window, _english: bool) -> bool {
                 *dst = ch;
             }
             if Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-                return true;
+                if ShowWindowAsync(hwnd, SW_HIDE).as_bool() {
+                    return true;
+                }
+                let _ = Shell_NotifyIconW(NIM_DELETE, &data);
             }
         }
     }
@@ -78,6 +82,10 @@ unsafe extern "system" fn events(
 ) -> LRESULT {
     // All coordinates here are physical client pixels, including on monitors left of the primary.
     unsafe {
+        if msg == ACTIVATE {
+            show(hwnd);
+            return LRESULT(0);
+        }
         #[cfg(test)]
         if msg == crate::drag::drop_window::DROP {
             if let Err(e) = crate::drag::drop_window::drop_fixture(hwnd) {
@@ -193,17 +201,36 @@ unsafe extern "system" fn events(
 #[cfg(windows)]
 fn show(hwnd: HWND) {
     unsafe {
-        let _ = Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        let hidden = !IsWindowVisible(hwnd).as_bool();
+        if hidden {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));
+        }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else if hidden {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
         let _ = SetForegroundWindow(hwnd);
     }
 }
-pub fn restore_hidden(_w: &Window) -> bool {
+#[cfg(windows)]
+pub fn activate(w: &Window, installed: bool) {
+    // ShowWindow synchronously dispatches resize and focus callbacks. Defer it
+    // until GPUI has finished updating its borrowed window.
+    if installed
+        && let Some(hwnd) = handle(w)
+        && unsafe { PostMessageW(Some(hwnd), ACTIVATE, WPARAM(0), LPARAM(0)) }.is_ok()
+    {
+        return;
+    }
+    w.activate_window();
+}
+
+pub fn is_hidden(_w: &Window) -> bool {
     #[cfg(windows)]
     if let Some(hwnd) = handle(_w)
         && !unsafe { IsWindowVisible(hwnd) }.as_bool()
     {
-        show(hwnd);
         return true;
     }
     false

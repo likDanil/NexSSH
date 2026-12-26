@@ -281,7 +281,7 @@ def activity(binary, path):
         fixture.close()
 
 
-def restore(binary, path):
+def restore(binary, path, *, manual):
     fixture = Fixture(payload())
     try:
         profile(path, fixture, "saved")
@@ -289,12 +289,16 @@ def restore(binary, path):
         cfg = json.loads(f.read_text())
         tab = dict(title="fixture", kind="ssh", target={"serverId": "fixture"})
         cfg.update(restoreTabs="always", lastTabs={"active": 0, "tabs": [tab]})
+        if manual:
+            cfg["connectionRules"] = {"startup": "manual"}
         f.write_text(json.dumps(cfg))
         with client(binary, path) as hwnd:
-            assert not fixture.shells
-            user.PostMessageW(hwnd, 0x100, 13, 0x1C0001)
-            user.PostMessageW(hwnd, 0x101, 13, 0xC01C0001)
-            wait_for(lambda: fixture.shells, "No SSH session after Enter", 6)
+            if manual:
+                assert not fixture.shells
+                user.PostMessageW(hwnd, 0x100, 13, 0x1C0001)
+                user.PostMessageW(hwnd, 0x101, 13, 0xC01C0001)
+            wait_for(lambda: fixture.shells, "SSH tab did not reconnect", 6)
+            assert len(fixture.shells) == 1
         saved = json.loads((path / "gpui-settings.json").read_text(encoding="utf-8"))["options"]["lastTabs"]
         assert len(saved["tabs"]) == 1
         assert saved["tabs"][0]["target"]["serverId"] == "fixture"
@@ -313,5 +317,6 @@ if __name__ == "__main__":
         pickers(binary, Path(d) / "pickers")
         navigation(binary, Path(d) / "navigation", ROOT / "target/nav")
         activity(binary, Path(d) / "activity")
-        restore(binary, Path(d) / "restore")
+        restore(binary, Path(d) / "manual", manual=True)
+        restore(binary, Path(d) / "automatic", manual=False)
     print("GPUI preference persistence and SSH restoration OK")

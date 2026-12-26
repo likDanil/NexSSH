@@ -787,7 +787,7 @@ impl Client {
                     if t.remote && (t.link.alert || t.link.requires_login) {
                         rows.push(EventRow {
                             level: if t.link.recovered.is_some() { 2 } else { 4 },
-                            detail: t.link.text(!r).into(),
+                            detail: t.link.text(!r),
                             ..row(&format!("term:{}", t.id), &t.title)
                         });
                     }

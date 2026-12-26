@@ -28,6 +28,8 @@ try {
         if ($LASTEXITCODE) { throw "GPUI smoke test failed ($LASTEXITCODE)" }
     }
     if ($Loopback) {
+        python gpui/tests/single_instance.py $binary
+        if ($LASTEXITCODE) { throw 'Single instance test failed' }
         python gpui/tests/loopback.py $binary $Sessions
         if ($LASTEXITCODE) { throw 'SSH loopback test failed' }
     }

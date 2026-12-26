@@ -59,22 +59,34 @@ def main():
             folder = Path(tmp)
             (folder / "native-settings.json").write_text(json.dumps({
                 "fontSize": 13, "theme": "black", "lineHeight": 1.25, "highlightKeywords": False,
+                "autoUpdateCheck": False, "connectionRules": {"global": {"first": 1}},
                 "language": "ru", "statusBar": True, "closeAction": "quit", "restoreTabs": "never"}))
             (folder / "servers.json").write_text(json.dumps({"version": 1, "servers": [{
                 "id": "fixture", "name": "Font fixture", "host": "127.0.0.1",
                 "port": fixture.port, "user": "first", "auth": "auto"}]}))
             (folder / "known_hosts").write_text(
                 f"[127.0.0.1]:{fixture.port} {fixture.key.get_name()} {fixture.key.get_base64()}\n")
-            proc = subprocess.Popen([binary, "--files"] + ["--connect", "fixture"] * count, env=dict(os.environ, NEXSSH_DATA_DIR=tmp))
+            env = dict(os.environ, NEXSSH_DATA_DIR=tmp)
+            proc = subprocess.Popen([binary], env=env)
             try:
                 hwnd = wait_for(lambda: window(proc), "Window not found")
+                subprocess.run([binary, "--files"] + ["--connect", "fixture"] * count,
+                               env=env, check=True, timeout=18)
                 wait_for(lambda: len(fixture.shells) == count, "Missing SSH terminal", 25)
                 assert listed.wait(10), "SFTP folder was not requested"
                 wait_for(lambda: fixture.count("first") >= 2, "No server metrics", 14)
+                subprocess.run([binary], env=env, check=True, timeout=18)
+                assert window(proc) == hwnd
                 assert proc.poll() is None
                 assert len(fixture.shells) == count
                 assert sum(t.is_active() for t in fixture.transports) == count
-                print(f"{count} SSH sessions + PTY + SFTP listing + metrics OK")
+                # Only the dropped session should reconnect, even for tabs of the same server.
+                dropped, *others = fixture.transports
+                dropped.close()
+                wait_for(lambda: len(fixture.shells) == count + 1, "SSH did not reconnect", 12)
+                assert all(t.is_active() for t in others)
+                assert sum(t.is_active() for t in fixture.transports) == count
+                print(f"{count} SSH sessions + PTY + SFTP listing + metrics + reconnect OK")
             finally:
                 handle = window(proc)
                 if handle:

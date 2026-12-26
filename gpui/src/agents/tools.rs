@@ -1010,10 +1010,10 @@ fn read_output(app: &Host, caller: &Caller, args: &Value) -> Outcome {
         if scope.revision != rev || scope.mode.is_off() || scope.tab != Some(item.tab) {
             return denied();
         }
-    } else if !inner
+    } else if inner
         .ssh_tabs
         .get(&item.tab)
-        .is_some_and(|t| t.server == item.server)
+        .is_none_or(|t| t.server != item.server)
         || app
             .core
             .store

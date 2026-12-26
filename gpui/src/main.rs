@@ -45,6 +45,7 @@ mod highlight;
 #[path = "shared/translations.rs"]
 mod i18n;
 mod keyboard;
+mod launch;
 mod layout;
 mod logger;
 mod monitor;
@@ -77,6 +78,8 @@ impl AssetSource for Assets {
 }
 
 enum Message {
+    #[cfg(windows)]
+    Launch(launch::Request),
     #[cfg(windows)]
     Upload(SessionId, usize, String, Vec<std::path::PathBuf>),
     Agents(agents::Event),
@@ -169,7 +172,8 @@ struct Client {
     active: Option<SessionId>,
     servers: nexssh_core::StoreData,
     shells: Vec<ShellProfile>,
-    launch_dirs: Vec<PathBuf>,
+    // Queue folder requests only until shell detection completes.
+    launch_dirs: Option<Vec<PathBuf>>,
     focus: FocusHandle,
     files_focus: FocusHandle,
     filter: Entity<InputState>,
@@ -243,8 +247,14 @@ impl Drop for Client {
     }
 }
 impl Client {
-    fn new(core: Arc<Core>, smoke: bool, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
+    fn new(
+        core: Arc<Core>,
+        smoke: bool,
+        runtime: tokio::runtime::Runtime,
+        launch: launch::Request,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (tx, rx) = async_channel::unbounded();
         let notify = tx.clone();
         let edits = nexssh_core::edit::Edits::new(
@@ -363,7 +373,7 @@ impl Client {
             tabs: vec![],
             active: None,
             shells: vec![],
-            launch_dirs: vec![],
+            launch_dirs: Some(vec![]),
             focus,
             files_focus: cx.focus_handle(),
             filter,
@@ -473,11 +483,10 @@ impl Client {
                 },
                 options.boolean("filesSortDesc"),
             ),
-            auto_files: std::env::args().any(|a| a == "--files")
-                || prefs["filesOpen"]
-                    .as_bool()
-                    .or_else(|| old["filesOpen"].as_bool())
-                    .unwrap_or(false),
+            auto_files: prefs["filesOpen"]
+                .as_bool()
+                .or_else(|| old["filesOpen"].as_bool())
+                .unwrap_or(false),
             options,
             tabs_scroll: ScrollHandle::new(),
             tab_drag: None,
@@ -517,6 +526,9 @@ impl Client {
                 if view
                     .update_in(cx, |v, w, cx| {
                         // Win+Space can change the input language without a GPUI keystroke.
+                        if !w.is_window_active() {
+                            return;
+                        }
                         v.sync_keyboard(w, cx);
                         if v.tabs.iter().any(|t| {
                             t.status == SessionStatus::Connecting
@@ -573,30 +585,8 @@ impl Client {
                     .update(cx, |v, cx| v.request_close(w, cx))
                     .unwrap_or(true)
             });
-            let mut args = std::env::args().skip(1);
-            while let Some(arg) = args.next() {
-                if arg == "--cwd" || arg.starts_with("--cwd=") {
-                    let path = if arg == "--cwd" {
-                        args.next()
-                    } else {
-                        arg.strip_prefix("--cwd=").map(str::to_owned)
-                    };
-                    if let Some(mut path) = path.filter(|s| !s.is_empty()) {
-                        if cfg!(windows) && path.ends_with('"') {
-                            path.pop();
-                            path.push('\\');
-                        }
-                        v.launch_dirs.push(nexssh_core::expand_tilde(&path));
-                    }
-                } else if arg == "--connect" {
-                    if let Some(server) = args.next().and_then(|id| v.core.store.get(&id)) {
-                        v.connect(Some(server), None, w, cx)
-                    } else {
-                        v.notice = "Сервер не найден".into()
-                    }
-                }
-            }
-            if v.tabs.is_empty() && v.launch_dirs.is_empty() {
+            v.apply_launch(launch, w, cx);
+            if v.tabs.is_empty() && v.launch_dirs.as_ref().is_none_or(Vec::is_empty) {
                 v.offer_tabs(w, cx)
             }
         }
@@ -1078,6 +1068,11 @@ impl Client {
     }
     fn receive(&mut self, m: Message, w: &mut Window, cx: &mut Context<Self>) {
         match m {
+            #[cfg(windows)]
+            Message::Launch(request) => {
+                window_frame::activate(w, self.tray_available);
+                self.apply_launch(request, w, cx);
+            }
             Message::Agents(event) => self.agent_event(event, w, cx),
             Message::CheckUi => {
                 if !self.smoke || self.checking {
@@ -1233,7 +1228,7 @@ impl Client {
             }
             Message::Shells(shells) => {
                 self.shells = shells;
-                for dir in std::mem::take(&mut self.launch_dirs) {
+                for dir in self.launch_dirs.take().unwrap_or_default() {
                     self.connect_in(None, None, Some(&dir), w, cx);
                 }
             }
@@ -1411,20 +1406,31 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(code);
     }
 
-    if matches!(std::env::args().nth(1).as_deref(), Some("mcp" | "--mcp")) {
+    if matches!(args.first().map(String::as_str), Some("mcp" | "--mcp")) {
         std::process::exit(agents::run_bridge())
     }
-    let smoke = std::env::args().any(|a| a == "--smoke");
+    let smoke = args.iter().any(|a| a == "--smoke");
     let temp = smoke.then(tempfile::tempdir).transpose()?;
-    if !smoke {
-        logger::init();
-        log::info!("NexSSH GPUI {}", env!("CARGO_PKG_VERSION"));
-    }
     let dir = temp
         .as_ref()
         .map(|d| d.path().to_owned())
         .or_else(nexssh_core::default_data_dir)
         .ok_or_else(|| anyhow::anyhow!("Папка NexSSH недоступна"))?;
+    let launch = launch::Request::parse(args)?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    #[cfg(windows)]
+    let listener = if smoke {
+        None
+    } else {
+        let Some(pipe) = runtime.block_on(launch::claim(&dir, &launch))? else {
+            return Ok(());
+        };
+        Some(pipe)
+    };
+    if !smoke {
+        logger::init();
+        log::info!("NexSSH GPUI {}", env!("CARGO_PKG_VERSION"));
+    }
     nexssh_core::i18n::set_language(nexssh_core::i18n::Lang::Ru);
     let core = Arc::new(if smoke {
         Core::with_secrets(dir, nexssh_core::secrets::Secrets::in_memory())?
@@ -1451,7 +1457,16 @@ fn main() -> anyhow::Result<()> {
                 ..Default::default()
             },
             |w, cx| {
-                let view = cx.new(|cx| Client::new(core, smoke, w, cx));
+                let view = cx.new(|cx| {
+                    let client = Client::new(core, smoke, runtime, launch, w, cx);
+                    #[cfg(windows)]
+                    if let Some(pipe) = listener {
+                        client
+                            .runtime
+                            .spawn(launch::listen(pipe, client.tx.clone()));
+                    }
+                    client
+                });
                 cx.new(|cx| Root::new(view, w, cx))
             },
         )

@@ -33,7 +33,7 @@ impl Client {
     }
 
     pub(super) fn request_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let from_tray = window_frame::restore_hidden(w);
+        let from_tray = window_frame::is_hidden(w);
         if !from_tray && self.options.text("closeAction") == "tray" && self.tray_available {
             if window_frame::hide(w, self.english) {
                 return false;
@@ -41,6 +41,10 @@ impl Client {
             self.tray_available = false;
         }
         if self.guard_activity(None, w, cx) {
+            #[cfg(windows)]
+            if from_tray {
+                window_frame::activate(w, self.tray_available);
+            }
             return false;
         }
         if from_tray || self.options.text("closeAction") == "quit" {
@@ -203,13 +207,10 @@ impl Client {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<SessionId> {
-        let Some(index) = self
+        let index = self
             .tabs
             .iter()
-            .position(|t| t.id == id && t.pending_target.is_some())
-        else {
-            return None;
-        };
+            .position(|t| t.id == id && t.pending_target.is_some())?;
         self.tabs[index].link.queued = false;
         let quiet = background && self.tabs[index].link.quiet;
         let tab = &self.tabs[index];

@@ -2,11 +2,11 @@
 
 Разработка идёт в `codex/2.0.0-gpui`. Версия приложения задаётся в
 `gpui/Cargo.toml`; версия 1.x в корневом `Cargo.toml` остаётся отдельной.
-Текущая предварительная версия — `2.0.0-alpha.10`.
+Текущая предварительная версия — `2.0.0-alpha.11`.
 
-## Патчноут 2.0.0-alpha.10
+## Патчноут 2.0.0-alpha.11
 
-[Полное описание изменений](releases/2.0.0-alpha.10.md) публикуется в GitHub Releases автоматически.
+[Полное описание изменений](releases/2.0.0-alpha.11.md) публикуется в GitHub Releases автоматически.
 Для следующих версий сохраните текст в `docs/releases/<версия>.md` без префикса `v`.
 
 ## Патчноут 2.0.0-alpha.8
@@ -109,7 +109,7 @@ python -m unittest discover -s scripts -p test_native_release.py
 ./scripts/native-release.ps1
 ```
 
-Результат: `target/native-dist/NexSSH_2.0.0-alpha.10_x64-setup.exe` и
+Результат: `target/native-dist/NexSSH_2.0.0-alpha.11_x64-setup.exe` и
 `SHA256SUMS.txt`. Выходная папка должна быть пустой: для следующей проверки
 можно передать `-Out target/native-dist-next`.
 
@@ -172,8 +172,8 @@ Native build берёт его оттуда же. Менять ключ при �
 ```powershell
 git push origin codex/2.0.0-gpui
 # Дождаться успешного dry run и CI, проверить артефакт установщика.
-git tag v2.0.0-alpha.10
-git push origin v2.0.0-alpha.10
+git tag v2.0.0-alpha.11
+git push origin v2.0.0-alpha.11
 ```
 
 Следующий выпуск: изменить версию в `gpui/Cargo.toml`, выполнить `cargo check --manifest-path gpui/Cargo.toml`
