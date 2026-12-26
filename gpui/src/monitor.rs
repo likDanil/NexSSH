@@ -47,43 +47,6 @@ impl Probe {
     }
 }
 
-#[cfg(test)]
-mod probe_tests {
-    use super::{Probe, ResourceMonitoring as Mode};
-    #[test]
-    fn auto_suppresses_pty_and_network_prompts_only() {
-        assert_eq!(
-            Probe::decide(Mode::Auto, true, false, ""),
-            Probe::Interactive
-        );
-        assert_eq!(
-            Probe::decide(Mode::Auto, false, true, ""),
-            Probe::Interactive
-        );
-        for cli in ["(config)> ", "banner\n(config-if)>\n"] {
-            assert_eq!(
-                Probe::decide(Mode::Auto, false, false, cli),
-                Probe::NetworkCli
-            );
-        }
-        for sh in [
-            "root@nas # ",
-            "BusyBox\n~ # ",
-            "(config)>\nuser@linux:~$ ",
-            "",
-        ] {
-            assert_eq!(Probe::decide(Mode::Auto, false, false, sh), Probe::Linux);
-        }
-    }
-    #[test]
-    fn explicit_choices_take_priority() {
-        for pty in [true, false] {
-            assert_eq!(Probe::decide(Mode::On, pty, pty, "(config)>"), Probe::Linux);
-            assert_eq!(Probe::decide(Mode::Off, pty, pty, "~ $"), Probe::Disabled);
-        }
-    }
-}
-
 use nexssh_core::{
     SessionId,
     metrics::{CpuTimes, Metrics, Usage},
@@ -139,4 +102,41 @@ pub fn interval(m: &Metrics, first: bool) -> Duration {
 }
 pub fn retry() -> Duration {
     RETRY
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::{Probe, ResourceMonitoring as Mode};
+    #[test]
+    fn auto_suppresses_pty_and_network_prompts_only() {
+        assert_eq!(
+            Probe::decide(Mode::Auto, true, false, ""),
+            Probe::Interactive
+        );
+        assert_eq!(
+            Probe::decide(Mode::Auto, false, true, ""),
+            Probe::Interactive
+        );
+        for cli in ["(config)> ", "banner\n(config-if)>\n"] {
+            assert_eq!(
+                Probe::decide(Mode::Auto, false, false, cli),
+                Probe::NetworkCli
+            );
+        }
+        for sh in [
+            "root@nas # ",
+            "BusyBox\n~ # ",
+            "(config)>\nuser@linux:~$ ",
+            "",
+        ] {
+            assert_eq!(Probe::decide(Mode::Auto, false, false, sh), Probe::Linux);
+        }
+    }
+    #[test]
+    fn explicit_choices_take_priority() {
+        for pty in [true, false] {
+            assert_eq!(Probe::decide(Mode::On, pty, pty, "(config)>"), Probe::Linux);
+            assert_eq!(Probe::decide(Mode::Off, pty, pty, "~ $"), Probe::Disabled);
+        }
+    }
 }
