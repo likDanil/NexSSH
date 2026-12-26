@@ -15,11 +15,16 @@
 
 ## Why
 
-The [NexSSH 2.0.0-alpha.11 preview](https://github.com/likDanil/NexSSH/releases/tag/v2.0.0-alpha.11)
-uses GPUI on Windows x64 and adds S3 storage, redesigned settings and an activity center.
-See the [build instructions](gpui/README.md) and [release notes](docs/releases/2.0.0-alpha.11.md).
+**NexSSH 2.0.0** is the first stable GPUI release for Windows x64. Open S3 buckets
+beside SSH tabs, reconnect without losing terminal history and review pending requests
+in the activity center. The installer upgrades your existing NexSSH profile.
 
-The following description covers the stable 1.x client.
+[Download 2.0.0](https://github.com/likDanil/NexSSH/releases/tag/v2.0.0) ·
+[Release notes](docs/releases/2.0.0.md) · [Build 2.x](gpui/README.md)
+
+## Legacy 1.x client
+
+The features and development instructions below describe the previous Tauri client.
 
 * **Light.** A Rust core and the system webview (Tauri 2) instead of a bundled browser:
   a small installer, low memory use and practically no CPU while idle.

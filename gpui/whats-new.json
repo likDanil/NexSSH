@@ -1,0 +1,5 @@
+{
+  "version": "2.0.0",
+  "ru": "• Обновили интерфейс и добавили поиск по настройкам. В центре активности видны запросы, которые ждут ответа.\n\n• SSH может восстановить соединение в той же вкладке с сохранением истории терминала.\n\n• S3-бакеты открываются рядом с серверами. Файлы можно перетаскивать из Проводника и обратно.\n\n• При выделении текста колесо сохраняет выделение, а у края терминала прокрутка продолжается сама.",
+  "en": "• Explore the redesigned interface, search settings and find pending requests in the activity center.\n\n• SSH can reconnect in the same tab while keeping your terminal history.\n\n• Open S3 buckets alongside servers and drag files to and from Windows Explorer.\n\n• Scroll with the wheel while selecting text, or hold the pointer past the terminal edge to keep scrolling."
+}

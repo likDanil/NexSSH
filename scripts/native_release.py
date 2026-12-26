@@ -42,7 +42,11 @@ def manifest(directory, version, repository):
         raise ValueError("Installer signature does not bind the release version")
     artifact = {"signature": signature,
                 "url": f"https://github.com/{repository}/releases/download/{metadata['tag']}/{quote(installer.name)}"}
-    value = {"version": version, "notes": f"NexSSH {version}",
+    summary = json.loads((Path(__file__).resolve().parents[1] / "gpui/whats-new.json").read_text(encoding="utf-8"))
+    notes = f"NexSSH {version}"
+    if summary["version"] == version:
+        notes += f"\n\n{summary['ru']}\n\n{summary['en']}"
+    value = {"version": version, "notes": notes,
              "pub_date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
              "platforms": {"windows-x86_64": artifact, "windows-x86_64-nsis": artifact}}
     other = directory / ("latest.json" if metadata["channel"] == "preview" else "preview.json")

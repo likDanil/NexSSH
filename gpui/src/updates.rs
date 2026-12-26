@@ -11,6 +11,46 @@ const RELEASES: &str = "https://api.github.com/repos/likDanil/NexSSH/releases?pe
 const MAX_MANIFEST: usize = 2 * 1024 * 1024;
 const MAX_INSTALLER: usize = 256 * 1024 * 1024;
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const SEEN: &str = "last-release.txt";
+
+pub fn mark_seen(dir: &std::path::Path) {
+    if let Err(err) = std::fs::write(dir.join(SEEN), VERSION) {
+        log::warn!("Could not save release notice state: {err}");
+    }
+}
+
+pub fn whats_new(dir: &std::path::Path, english: bool) -> Option<String> {
+    let previous = std::fs::read_to_string(dir.join(SEEN)).ok();
+    // Older clients have no marker. Distinguish their profiles from a clean install.
+    let upgraded = match previous {
+        Some(old) => Version::parse(old.trim()).is_ok_and(|v| v < Version::parse(VERSION).unwrap()),
+        None => [
+            "settings.json",
+            "native-settings.json",
+            "gpui-settings.json",
+            "servers.json",
+        ]
+        .iter()
+        .any(|name| dir.join(name).is_file()),
+    };
+    if !upgraded {
+        if !dir.join(SEEN).exists() {
+            mark_seen(dir);
+        }
+        return None;
+    }
+    let notes: serde_json::Value = serde_json::from_str(include_str!("../whats-new.json")).ok()?;
+    if notes["version"] != VERSION {
+        return None;
+    }
+    Some(
+        notes[if english { "en" } else { "ru" }]
+            .as_str()?
+            .to_owned(),
+    )
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Artifact {
     url: reqwest::Url,
@@ -396,6 +436,23 @@ fn run<T>(future: impl std::future::Future<Output = Result<T>>) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_notice_only_on_upgrade() {
+        let profile = tempfile::tempdir().unwrap();
+        let dir = profile.path();
+        assert!(whats_new(dir, false).is_none());
+        std::fs::write(dir.join("settings.json"), "{}").unwrap();
+        assert!(whats_new(dir, true).is_none());
+        std::fs::remove_file(dir.join(SEEN)).unwrap();
+        let ru = whats_new(dir, false).unwrap();
+        std::fs::write(dir.join(SEEN), "2.0.0-alpha.11").unwrap();
+        let en = whats_new(dir, true).unwrap();
+        assert!(!ru.is_empty() && !en.is_empty() && ru != en);
+        mark_seen(dir);
+        assert!(whats_new(dir, false).is_none());
+        std::fs::write(dir.join(SEEN), "9999.0.0").unwrap();
+        assert!(whats_new(dir, false).is_none());
+    }
     #[test]
     fn preview_discovery_requires_channel_asset_and_matching_family() {
         let release = |version: &str, draft, prerelease, name: &str| {

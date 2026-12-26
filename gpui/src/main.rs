@@ -546,6 +546,11 @@ impl Client {
             }
         })
         .detach();
+        let mut news = if smoke {
+            None
+        } else {
+            updates::whats_new(&v.core.data_dir, v.english)
+        };
         cx.spawn_in(w, async move |view, cx| {
             loop {
                 Timer::after(Duration::from_millis(530)).await;
@@ -553,6 +558,13 @@ impl Client {
                     .update_in(cx, |v, w, cx| {
                         v.tick_links(w, cx);
                         v.activity_tick(w, cx);
+                        if v.modal.is_none()
+                            && w.is_window_active()
+                            && let Some(notes) = news.take()
+                        {
+                            v.dialog(dialogs::Kind::WhatsNew(notes), w, cx);
+                            updates::mark_seen(&v.core.data_dir);
+                        }
                         #[cfg(windows)]
                         v.poll_drag(cx);
                         if v.updater.poll() {

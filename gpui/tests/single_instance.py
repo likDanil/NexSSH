@@ -6,13 +6,14 @@ import subprocess
 import sys
 import tempfile
 
-from loopback import user, window
+from loopback import mark_release_seen, user, window
 from ssh_fixture import wait_for
 
 
 def main(binary):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
+        mark_release_seen(folder)
         work = folder / "test folder"
         work.mkdir()
         (folder / "native-settings.json").write_text(json.dumps({

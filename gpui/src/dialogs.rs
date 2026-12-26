@@ -17,6 +17,7 @@ pub enum Kind {
     S3(s3::Page),
     Permission(Box<agents::Request>),
     InstallUpdate,
+    WhatsNew(String),
     RenewToken,
     RemoveTunnel,
     ForgetTunnel,
@@ -111,6 +112,7 @@ impl Modal {
             | Kind::Settings
             | Kind::NewTab
             | Kind::Shell
+            | Kind::WhatsNew(_)
             | Kind::Log => "",
             Kind::Backup => "Создать копию",
             Kind::Load => "Открыть",
@@ -424,6 +426,13 @@ impl Client {
                     body.push_str("\n…")
                 }
                 "Вставить несколько строк?"
+            }
+            Kind::WhatsNew(notes) => {
+                body = notes.clone();
+                self.tr(
+                    concat!("Что нового в NexSSH ", env!("CARGO_PKG_VERSION")),
+                    concat!("What’s new in NexSSH ", env!("CARGO_PKG_VERSION")),
+                )
             }
             Kind::InstallUpdate => {
                 body = i18n::tr(
@@ -1238,7 +1247,7 @@ impl Client {
                 self.core.sessions.close_all();
                 w.remove_window();
             }
-            Kind::Search => {}
+            Kind::Search | Kind::WhatsNew(_) => {}
             Kind::Forward => {
                 let mut values = values;
                 values[0] = ["L", "R", "D"][m.page].into();
@@ -1636,6 +1645,20 @@ impl Client {
             ))
         }
         let mut footer = row().justify_end().gap_2();
+        if matches!(m.kind, Kind::WhatsNew(_)) {
+            footer = footer.child(self.btn(
+                "release-notes",
+                "",
+                self.tr("Все изменения", "Full release notes"),
+                cx,
+                |_, _, cx| {
+                    cx.open_url(concat!(
+                        "https://github.com/likDanil/NexSSH/releases/tag/v",
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                },
+            ));
+        }
         if matches!(&m.kind, Kind::Group(_)) {
             content = content.child(self.marker_palette(false, cx));
         }
@@ -1697,6 +1720,8 @@ impl Client {
             "",
             if matches!(m.kind, Kind::Permission(_)) {
                 self.tr("Запретить", "Deny")
+            } else if matches!(m.kind, Kind::WhatsNew(_)) {
+                self.tr("Закрыть", "Close")
             } else if m.button().is_empty() {
                 "Закрыть"
             } else {

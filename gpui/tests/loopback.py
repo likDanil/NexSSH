@@ -20,6 +20,11 @@ user.GetWindowRect.argtypes = [wt.HWND, c.POINTER(wt.RECT)]
 user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 
 
+def mark_release_seen(folder):
+    notes = json.loads((ROOT / "gpui/whats-new.json").read_text(encoding="utf-8"))
+    (folder / "last-release.txt").write_text(notes["version"])
+
+
 def window(proc):
     handles = []
 
@@ -57,6 +62,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
+            mark_release_seen(folder)
             (folder / "native-settings.json").write_text(json.dumps({
                 "fontSize": 13, "theme": "black", "lineHeight": 1.25, "highlightKeywords": False,
                 "autoUpdateCheck": False, "connectionRules": {"global": {"first": 1}},

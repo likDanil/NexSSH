@@ -10,7 +10,7 @@ import tempfile
 import time
 from PIL import Image
 
-from loopback import ROOT, user, window
+from loopback import ROOT, mark_release_seen, user, window
 from ssh_fixture import Fixture, payload, wait_for
 
 
@@ -107,6 +107,7 @@ def gpui(binary, path, screen):
 
 def profile(path, fixture, screen):
     path.mkdir()
+    mark_release_seen(path)
     settings = dict(language="ru", theme="black", autoUpdateCheck=False, agentsEnabled=False,
                     explorerMenu=False, closeAction="quit", restoreTabs="never", fontSize=13,
                     lineHeight=1.25, highlightKeywords=False, filesOpen=False)
