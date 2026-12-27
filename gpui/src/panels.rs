@@ -1,6 +1,7 @@
 #[path = "agent_settings.rs"]
 mod agent_settings;
 use super::*;
+use crate::i18n::ui;
 use gpui_component::{
     Sizable,
     scroll::{Scrollbar, ScrollbarShow},
@@ -1499,11 +1500,15 @@ impl Client {
         } else if let Some(shell) = t.local_shell.clone() {
             self.start(None, Some((t.title.clone(), shell)), w, cx)
         } else {
-            let shell = t
-                .pending_target
-                .as_ref()
-                .and_then(|v| v["local"]["profile"].as_str())
-                .and_then(|id| self.shells.iter().position(|p| p.id == id));
+            let shell = match t.pending_target.as_ref().map(|v| self.restored_shell(v)) {
+                Some(Ok(shell)) => shell,
+                Some(Err(message)) => {
+                    self.notice = message;
+                    cx.notify();
+                    return;
+                }
+                None => None,
+            };
             self.connect(t.server.clone(), shell, w, cx);
         }
         self.next_prompt(w, cx)
@@ -3027,7 +3032,7 @@ pub(super) fn forward_spec(values: &[String]) -> anyhow::Result<ForwardSpec> {
             "L" => ForwardKind::Local,
             "R" => ForwardKind::Remote,
             "D" => ForwardKind::Dynamic,
-            _ => anyhow::bail!("Укажите L, R или D"),
+            _ => anyhow::bail!(ui("gpui.enterForward")),
         },
         bind_host: values[1].clone(),
         bind_port: values[2].parse()?,

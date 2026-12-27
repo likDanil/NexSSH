@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::ui;
 use crate::{
     buckets::{self, Entry, Keys, Local, Profile, Store},
     layout::icon,
@@ -134,7 +135,7 @@ impl Client {
             self.s3_task(w, cx, async move {
                 let keys =
                     tokio::task::spawn_blocking(move || buckets::credentials(&core, &p)).await??;
-                Ok(Output::Loaded(keys.context("Ключи не найдены")?))
+                Ok(Output::Loaded(keys.context(ui("gpui.missingKeys"))?))
             })
         }
     }
@@ -479,9 +480,7 @@ impl Client {
         }
         self.s3_task(w, cx, async move {
             if p.endpoint.is_empty() {
-                anyhow::bail!(
-                    "Укажите Endpoint (URL) в настройках S3. Имя бакета можно оставить пустым."
-                )
+                anyhow::bail!(ui("gpui.endpointRequired"))
             }
             let keys = buckets::credentials(&core, &p)?;
             if p.bucket.is_empty() {
@@ -549,9 +548,7 @@ impl Client {
                     .is_some_and(|k| k.1 == keys.1 || (!k.2.is_empty() && k.2 == keys.2))
                 && !reuse
             {
-                anyhow::bail!(
-                    "Адрес изменился. Подтвердите использование сохранённых ключей для нового URL."
-                );
+                anyhow::bail!(ui("gpui.reuseKeys"));
             }
             let fresh = !public && (!unchanged || prev.account() != p.account());
             let keys = (!public).then_some(keys);
@@ -720,10 +717,7 @@ impl Client {
                         });
                 if is_image {
                     let data = store.get(&key).await?;
-                    anyhow::ensure!(
-                        data.meta.size <= 16 * 1024 * 1024,
-                        "Для изображения больше 16 МиБ используйте внешнюю программу"
-                    );
+                    anyhow::ensure!(data.meta.size <= 16 * 1024 * 1024, ui("gpui.imageLimit"));
                     let bytes = data.bytes().await?;
                     let (text, image) =
                         tokio::task::spawn_blocking(move || thumbnail(&bytes)).await??;
@@ -784,7 +778,7 @@ impl Client {
                 Ok(Output::Opened(key, local))
             }),
             "upload" if self.bucket().profile.writable() => self.s3_task(w, cx, async move {
-                let (path, version) = local.context("Нет локальной копии")?;
+                let (path, version) = local.context(ui("gpui.noCopy"))?;
                 let new = buckets::upload(store.as_ref(), &key, &path, Some(version)).await?;
                 Ok(Output::Synced(key, new))
             }),
@@ -914,8 +908,8 @@ impl Client {
                             )
                         } else {
                             self.tr(
-                                "Нажмите на глаз рядом с полем, чтобы посмотреть сохранённый ключ.",
-                                "Use the eye button to view a saved key.",
+                                "Удерживайте значок глаза рядом с полем, чтобы увидеть сохранённый ключ.",
+                                "Hold the eye button to view a saved key.",
                             )
                         }));
                 }

@@ -1,5 +1,6 @@
 //! S3 profiles contain no credentials. Each keychain entry is bound to its destination.
 use crate::Core;
+use crate::i18n::ui;
 use anyhow::{Context, Result, ensure};
 use futures_util::TryStreamExt;
 use object_store::{
@@ -90,10 +91,7 @@ impl Profile {
         )
     }
     fn service(&self, keys: Option<&Keys>) -> Result<url::Url> {
-        ensure!(
-            !self.endpoint.is_empty(),
-            "Укажите Endpoint (URL) сервиса S3, например https://s3.ru-6.storage.selcloud.ru"
-        );
+        ensure!(!self.endpoint.is_empty(), ui("gpui.endpoint"));
         let u =
             url::Url::parse(&self.endpoint).context("Endpoint (URL): https://s3.example.com")?;
         ensure!(
@@ -103,30 +101,26 @@ impl Profile {
                 && u.password().is_none()
                 && u.query().is_none()
                 && u.fragment().is_none(),
-            "Укажите URL сервиса без ключей и параметров"
+            ui("gpui.endpointOnly")
         );
-        ensure!(
-            u.scheme() == "https" || self.http,
-            "HTTP отключён. Используйте HTTPS или разрешите HTTP в дополнительных настройках"
-        );
+        ensure!(u.scheme() == "https" || self.http, ui("gpui.insecure"));
         ensure!(
             !self.region.is_empty()
                 && self
                     .region
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
-            "Укажите регион, например ru-6"
+            ui("gpui.region")
         );
         Key::parse(&self.prefix)?;
         if !self.public {
-            let Keys(id, secret, token) =
-                keys.context("Введите Access Key ID и Secret Access Key")?;
+            let Keys(id, secret, token) = keys.context(ui("gpui.keys"))?;
             ensure!(
                 !id.is_empty()
                     && !secret.is_empty()
                     && id.bytes().all(|b| b.is_ascii_graphic())
                     && token.bytes().all(|b| b.is_ascii_graphic()),
-                "Проверьте ключи доступа и временный токен"
+                ui("gpui.checkKeys")
             );
         }
         Ok(u)
@@ -135,7 +129,7 @@ impl Profile {
         if !self.agent_bucket.is_empty() {
             ensure!(
                 self.bucket.is_empty() || self.agent_bucket == self.bucket,
-                "Укажите для ИИ тот же бакет или оставьте поле пустым"
+                ui("gpui.agentBucket")
             );
             let mut selected = self.clone();
             selected.bucket = self.agent_bucket.clone();
@@ -152,7 +146,7 @@ impl Profile {
         let mut u = self.service(keys)?;
         ensure!(
             u.host_str() != Some(self.bucket.as_str()),
-            "Адрес сервиса уже указан в Endpoint. Введите имя бакета или оставьте поле пустым"
+            ui("gpui.bucketName")
         );
         let valid = |s: &str| {
             !s.is_empty()
@@ -162,7 +156,7 @@ impl Profile {
         };
         ensure!(
             valid(&self.bucket) && self.bucket != ".",
-            "Некорректное имя бакета"
+            ui("gpui.badBucket")
         );
         let mut b = AmazonS3Builder::new()
             .with_region(&self.region)
@@ -174,7 +168,7 @@ impl Profile {
                 let host = format!(
                     "{}.{}",
                     self.bucket,
-                    u.domain().context("Virtual host требует доменное имя")?
+                    u.domain().context(ui("gpui.virtualHost"))?
                 );
                 u.set_host(Some(&host))?;
             }
@@ -183,9 +177,8 @@ impl Profile {
         if self.public {
             b = b.with_skip_signature(true)
         } else {
-            let Keys(id, secret, token) =
-                keys.context("Введите Access Key ID и Secret Access Key")?;
-            ensure!(!id.is_empty() && !secret.is_empty(), "Введите оба ключа");
+            let Keys(id, secret, token) = keys.context(ui("gpui.keys"))?;
+            ensure!(!id.is_empty() && !secret.is_empty(), ui("gpui.bothKeys"));
             b = b
                 .with_access_key_id(id.as_str())
                 .with_secret_access_key(secret.as_str());
@@ -250,19 +243,18 @@ impl Profile {
                 .await?;
             ensure!(
                 response.status().is_success(),
-                "Сервис не вернул список бакетов (HTTP {}). Проверьте адрес и права ListBuckets или укажите имя бакета.",
-                response.status()
+                ui("gpui.listBuckets").replace("{status}", &response.status().to_string()),
             );
             let mut body = Vec::new();
             while let Some(chunk) = response.chunk().await? {
                 ensure!(
                     body.len() + chunk.len() <= 16 * 1024 * 1024,
-                    "Слишком большой ответ ListBuckets"
+                    ui("gpui.tooLarge")
                 );
                 body.extend_from_slice(&chunk)
             }
-            let page: Response = quick_xml::de::from_reader(body.as_slice())
-                .context("Endpoint не вернул список бакетов S3")?;
+            let page: Response =
+                quick_xml::de::from_reader(body.as_slice()).context(ui("gpui.bucketResponse"))?;
             for item in page.buckets.items {
                 rows.push(Entry {
                     key: join(&Key::default(), &item.name)?,
@@ -273,7 +265,7 @@ impl Profile {
             let Some(token) = &next else { break };
             ensure!(
                 seen.insert(token.clone()) && seen.len() < 1000,
-                "Ошибка разбивки списка бакетов на страницы"
+                ui("gpui.pagination")
             );
         }
         rows.sort_by(|a, b| a.key.cmp(&b.key));
@@ -304,7 +296,7 @@ pub fn credentials(core: &Core, p: &Profile) -> Result<Option<Keys>> {
     let raw = core
         .secrets
         .get(&p.account())?
-        .context("Нет сохранённых ключей для этого адреса. Введите их заново")?;
+        .context(ui("gpui.noSavedKeys"))?;
     let (a, b, c): (String, String, String) = serde_json::from_str(&raw)?;
     Ok(Some(Keys(a.into(), b.into(), c.into())))
 }
@@ -318,7 +310,7 @@ pub fn change(
     let i = if let Some(prev) = old {
         all.iter()
             .position(|p| p == prev)
-            .context("Профиль изменён. Откройте список заново")?
+            .context(ui("gpui.changedProfile"))?
     } else {
         all.len()
     };
@@ -329,7 +321,7 @@ pub fn change(
     if let Some(mut p) = new {
         ensure!(
             !all.iter().any(|a| a.name.eq_ignore_ascii_case(&p.name)),
-            "Такое имя уже используется"
+            ui("gpui.taken")
         );
         if p.id.is_empty() || (keys.is_some() && old.is_some_and(|o| o.account() == p.account())) {
             let mut bytes = [0; 16];
@@ -398,7 +390,7 @@ pub async fn list(store: &dyn ObjectStore, path: &Key) -> Result<Vec<Entry>> {
 pub fn join(dir: &Key, name: &str) -> Result<Key> {
     ensure!(
         !name.is_empty() && !name.contains(['/', '\\']) && name.trim() == name,
-        "Некорректное имя"
+        ui("gpui.badObjectName")
     );
     Ok(Key::parse(if dir.as_ref().is_empty() {
         name.into()
@@ -407,7 +399,7 @@ pub fn join(dir: &Key, name: &str) -> Result<Key> {
     })?)
 }
 pub fn filename(key: &Key) -> Result<&str> {
-    let name = key.filename().context("Имя файла отсутствует")?;
+    let name = key.filename().context(ui("gpui.noName"))?;
     let stem = name
         .split('.')
         .next()
@@ -424,7 +416,7 @@ pub fn filename(key: &Key) -> Result<&str> {
             && !["COM", "LPT"].iter().any(|p| stem
                 .strip_prefix(p)
                 .is_some_and(|v| v.len() == 1 && v.as_bytes()[0].is_ascii_digit())),
-        "Имя несовместимо с Windows. Сохраните под другим именем"
+        ui("gpui.windowsName")
     );
     Ok(name)
 }
@@ -434,7 +426,7 @@ pub async fn download(store: &dyn ObjectStore, key: &Key, path: &Path) -> Result
         e_tag: response.meta.e_tag.clone(),
         version: response.meta.version.clone(),
     };
-    let tmp = tempfile::NamedTempFile::new_in(path.parent().context("Нет папки")?)?;
+    let tmp = tempfile::NamedTempFile::new_in(path.parent().context(ui("gpui.noFolder"))?)?;
     let mut out = tokio::fs::File::from_std(tmp.reopen()?);
     let mut stream = response.into_stream();
     while let Some(bytes) = stream.try_next().await? {
@@ -454,14 +446,15 @@ pub async fn upload_paths(store: &dyn ObjectStore, dir: Key, paths: Vec<PathBuf>
             use std::os::windows::fs::MetadataExt;
             ensure!(
                 meta.file_attributes() & 0x400 == 0,
-                "Reparse point: {}",
+                "{} · {}",
+                ui("gpui.reparsePoint"),
                 path.display()
             );
         }
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
-            .context("Invalid filename")?;
+            .context(ui("gpui.invalidName"))?;
         let key = join(&parent, name)?;
         if meta.is_dir() {
             let mut entries = tokio::fs::read_dir(path).await?;
@@ -469,7 +462,7 @@ pub async fn upload_paths(store: &dyn ObjectStore, dir: Key, paths: Vec<PathBuf>
                 stack.push((key.clone(), e.path()))
             }
         } else {
-            ensure!(meta.is_file(), "Unsupported file: {name}");
+            ensure!(meta.is_file(), "{} · {name}", ui("gpui.unsupportedFile"));
             upload(store, &key, &path, None)
                 .await
                 .with_context(|| key.to_string())?;
@@ -488,23 +481,20 @@ pub async fn upload(
     let result = if len <= 64 * 1024 * 1024 {
         let mut data = Vec::with_capacity(len as usize);
         file.take(len + 1).read_to_end(&mut data).await?;
-        ensure!(data.len() as u64 == len, "Файл изменился во время чтения");
+        ensure!(data.len() as u64 == len, ui("gpui.changedFile"));
         let mode = if let Some(v) = version {
-            ensure!(v.e_tag.is_some(), "Нет ETag");
+            ensure!(v.e_tag.is_some(), ui("gpui.noETag"));
             PutMode::Update(v)
         } else {
             PutMode::Create
         };
         store.put_opts(key, data.into(), mode.into()).await?
     } else {
-        ensure!(
-            version.is_none(),
-            "Для файла более 64 МиБ загрузите новую копию под другим именем"
-        );
+        ensure!(version.is_none(), ui("gpui.uploadLarge"));
         match store.head(key).await {
             Err(object_store::Error::NotFound { .. }) => {}
             Err(e) => return Err(e.into()),
-            Ok(_) => anyhow::bail!("Объект уже существует"),
+            Ok(_) => anyhow::bail!(ui("gpui.objectExists")),
         }
         let mut writer = WriteMultipart::new_with_chunk_size(
             store.put_multipart(key).await?,
@@ -522,7 +512,7 @@ pub async fn upload(
                 writer.write(&buf[..n]);
                 sent += n as u64;
             }
-            ensure!(len == sent, "Файл изменился во время чтения");
+            ensure!(len == sent, ui("gpui.changedFile"));
             Ok(())
         }
         .await;
@@ -570,15 +560,15 @@ pub(crate) fn thumbnail(bytes: &[u8]) -> Result<(String, Vec<u8>)> {
     use ::image::{ImageFormat as Format, ImageReader};
     use std::io::Cursor;
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    let format = reader.format().context("Неизвестный формат изображения")?;
+    let format = reader.format().context(ui("gpui.unknownImage"))?;
     anyhow::ensure!(
         matches!(format, Format::Png | Format::Jpeg | Format::WebP),
-        "Неподдерживаемый формат изображения"
+        ui("gpui.unsupportedImage")
     );
     let (width, height) = reader.into_dimensions()?;
     anyhow::ensure!(
         u64::from(width) * u64::from(height) <= 24_000_000,
-        "Откройте большое изображение во внешней программе"
+        ui("gpui.largeImage")
     );
     let mut image = ::image::load_from_memory_with_format(bytes, format)?;
     if width > 1600 || height > 1200 {

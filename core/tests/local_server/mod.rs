@@ -45,6 +45,8 @@ pub struct Options {
     pub max_read: u32,
     /// Leaves sizes out of file attributes (like `/proc` files, which say 0).
     pub hide_sizes: bool,
+    /// Observe SFTP OPEN requests, including attempts that fail.
+    pub opened: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     /// Paths starting with this are refused over SFTP (like root's files to another user);
     /// sudo reaches them.
     pub locked: Option<String>,
@@ -65,6 +67,7 @@ impl Default for Options {
             limits: true,
             max_read: 255 * 1024,
             hide_sizes: false,
+            opened: None,
             locked: None,
             sudo_password: None,
             posix_rename: true,
@@ -609,7 +612,17 @@ async fn run_sudo(
                 Ok(data) => (data, String::new(), 0),
                 Err(e) => (Vec::new(), format!("cat: {path}: {e}\n"), 1),
             },
-            ["tee", "--", path, ">", "/dev/null"] => {
+            ["tee", "--", path, ">", "/dev/null"] | ["sh", "-c", _, "nexssh", _, path] => {
+                if let ["sh", "-c", script, "nexssh", boundary, _] = args.as_slice() {
+                    assert!(script.contains(r#"exec tee -- "$2""#));
+                    let framed = format!("{boundary}\n");
+                    if password.is_none() {
+                        let split = input.iter().position(|b| *b == b'\n').unwrap();
+                        input.drain(..=split);
+                    }
+                    assert!(input.starts_with(framed.as_bytes()));
+                    input.drain(..framed.len());
+                }
                 let file = on_disk(&root, path);
                 // Root writes read-only files too.
                 if let Ok(meta) = std::fs::metadata(&file) {
@@ -789,6 +802,9 @@ impl russh_sftp::server::Handler for FsHandler {
         pflags: OpenFlags,
         _: FileAttributes,
     ) -> Result<Handle, Self::Error> {
+        if let Some(opened) = &self.options.opened {
+            let _ = opened.send(filename.clone());
+        }
         let mut options = std::fs::OpenOptions::new();
         options
             .read(pflags.contains(OpenFlags::READ))

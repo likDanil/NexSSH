@@ -1,6 +1,7 @@
 //! Windows virtual files backed by streaming GetObject requests.
 use super::*;
 use crate::buckets::{self, Entry, Store};
+use crate::i18n::ui;
 use futures_util::TryStreamExt;
 use object_store::path::Path as Key;
 use tokio::io::AsyncWriteExt;
@@ -73,11 +74,11 @@ impl BucketSource {
             let path = format!("{parent}{name}");
             anyhow::ensure!(
                 path.encode_utf16().count() <= nexssh_dragout::MAX_PATH_LEN,
-                "Слишком длинный путь: {path}"
+                ui("gpui.longPath").replace("{path}", &path)
             );
             anyhow::ensure!(
                 seen.insert(path.to_lowercase()),
-                "Совпадающие имена в Windows: {path}"
+                ui("gpui.duplicatePath").replace("{path}", &path)
             );
             if entry.meta.is_none() {
                 for child in buckets::list(self.store.as_ref(), &entry.key)
@@ -144,7 +145,7 @@ impl Source for BucketSource {
                     written += chunk.len() as u64;
                 }
                 if written != file.size {
-                    return Err(io::Error::other("S3: размер объекта изменился"));
+                    return Err(io::Error::other(ui("gpui.s3Size")));
                 }
                 Ok(())
             }

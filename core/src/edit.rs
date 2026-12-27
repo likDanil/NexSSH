@@ -7,16 +7,12 @@
 //! a path that is looked at again catches them all. A save goes up once the file stopped
 //! changing for a moment.
 //!
-//! Before writing, the server's copy is compared with the one downloaded (size and time of
-//! change): when someone changed it in between, nothing is overwritten until the user
-//! decides. Saves made while the session is disconnected go up when it is connected again
-//! (a session keeps its id across reconnects).
+//! Before writing, check metadata and a checksum of the downloaded content.
+//! Conflicting saves wait for an explicit decision. Ordinary saves can wait
+//! for reconnect. Privileged saves require fresh consent on each connection.
 //!
-//! A file the user may not read or write over SFTP can be read and written with `sudo`
-//! (`sudo cat`, `sudo tee`, on a channel without a terminal, see [`crate::exec`]). A password
-//! typed for it is kept in memory for the session, like the secrets typed while connecting,
-//! and always consumed by sudo itself: with `-k` sudo asks for it even when it remembers
-//! the user, so it can never end up in the file.
+//! Only the editor uses these sudo permissions. A separate input boundary
+//! protects file content when sudo does not consume an expected password.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +21,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use sha1::{Digest, Sha1};
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
@@ -80,6 +77,8 @@ pub struct EditInfo {
     pub sudo: bool,
     /// `Denied` because sudo wants a password (none known, or the one given was refused).
     pub needs_password: bool,
+    /// The conflict still needs a download, never a privileged upload.
+    pub reload_requires_sudo: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -127,6 +126,60 @@ pub enum Resolution {
 /// A remote file's size and time of change, to notice that someone else changed it.
 type Stamp = (u64, Option<u64>);
 
+/// SFTP v3 timestamps only have second precision. Compare the bytes as well,
+/// including for files where stat is not permitted. This checksum is only for
+/// detecting edits. Read into a streaming sink, not a second in-memory copy.
+#[derive(Clone, Copy)]
+struct Version {
+    stamp: Option<Stamp>,
+    checksum: [u8; 20],
+}
+
+#[derive(Default)]
+struct Checksum {
+    hash: Sha1,
+    size: u64,
+}
+
+impl tokio::io::AsyncWrite for Checksum {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.size += buf.len() as u64;
+        if self.size > MAX_SIZE {
+            return std::task::Poll::Ready(Err(std::io::Error::other(i18n::edit_too_large(
+                MAX_SIZE / 1024 / 1024,
+            ))));
+        }
+        self.hash.update(buf);
+        std::task::Poll::Ready(Ok(buf.len()))
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.poll_flush(cx)
+    }
+}
+
+async fn checksum(path: &Path) -> Result<[u8; 20], Refusal> {
+    let fail = |e| Refusal::Failed {
+        message: i18n::local_read_failed(&path.display().to_string(), e),
+    };
+    let mut file = tokio::fs::File::open(path).await.map_err(fail)?;
+    let mut sink = Checksum::default();
+    tokio::io::copy(&mut file, &mut sink).await.map_err(fail)?;
+    Ok(sink.hash.finalize().into())
+}
+
 /// A local file's size and time of change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LocalStamp {
@@ -144,8 +197,10 @@ fn local_stamp(path: &Path) -> Option<LocalStamp> {
 
 struct Item {
     info: EditInfo,
-    /// The server's copy as downloaded or last written; `None` when it could not be looked at.
-    remote: Option<Stamp>,
+    /// Server version downloaded or last written.
+    remote: Version,
+    /// Transport authorized for this file, never inherited by a new connection.
+    sudo_instance: Option<u64>,
     /// The local copy as downloaded or last sent.
     local: Option<LocalStamp>,
     /// The local copy whose upload failed: tried again only once it changes.
@@ -216,7 +271,7 @@ pub struct Edits {
     root: PathBuf,
     items: Mutex<HashMap<EditId, Item>>,
     /// sudo passwords typed for sessions.
-    passwords: Mutex<HashMap<SessionId, Zeroizing<String>>>,
+    passwords: Mutex<HashMap<SessionId, (u64, Zeroizing<String>)>>,
     next: AtomicU64,
     notify: Notify,
 }
@@ -300,33 +355,29 @@ impl Edits {
         path: &str,
         password: Option<String>,
     ) -> Result<EditInfo, Refusal> {
-        let mode = self.sudo_mode(session, password).await?;
-        self.open_with(session, path, Some(mode)).await
+        let instance = self.instance(session)?;
+        self.open_sudo_on(session, instance, path, password).await
+    }
+
+    pub async fn open_sudo_on(
+        self: &Arc<Self>,
+        session: SessionId,
+        instance: u64,
+        path: &str,
+        password: Option<String>,
+    ) -> Result<EditInfo, Refusal> {
+        let mode = self.sudo_mode(session, instance, password).await?;
+        self.open_with(session, path, Some((instance, mode))).await
     }
 
     async fn open_with(
         self: &Arc<Self>,
         session: SessionId,
         path: &str,
-        sudo: Option<SudoMode>,
+        sudo: Option<(u64, SudoMode)>,
     ) -> Result<EditInfo, Refusal> {
         if let Some(info) = self.find(session, path) {
             return Ok(info);
-        }
-        let sftp = self.sessions.sftp(session).await?;
-        // With sudo the file may be out of reach of SFTP; it is read anyway.
-        let meta = match sftp.stat(path).await {
-            Ok(meta) => Some(meta),
-            Err(Error::Denied(_)) if sudo.is_some() => None,
-            Err(e) => return Err(e.into()),
-        };
-        if let Some(meta) = &meta {
-            if meta.kind == EntryKind::Dir {
-                return Err(Error::invalid(i18n::sftp_is_folder(path)).into());
-            }
-            if meta.size > MAX_SIZE {
-                return Err(Error::invalid(i18n::edit_too_large(MAX_SIZE / 1024 / 1024)).into());
-            }
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let dir = self.root.join(util::random_id());
@@ -334,10 +385,22 @@ impl Edits {
             message: i18n::local_write_failed(&dir.display().to_string(), e),
         })?;
         let local = dir.join(sftp::safe_name(&sftp::base_name(path)));
-        if let Err(refusal) = self.fetch(session, path, &local, sudo.as_ref()).await {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(refusal);
+        let version = async {
+            let stamp = self.fetch(session, path, &local, sudo.as_ref()).await?;
+            let checksum = checksum(&local).await?;
+            if let Some((instance, _)) = &sudo {
+                self.check_instance(session, *instance)?;
+            }
+            Ok::<_, Refusal>(Version { stamp, checksum })
         }
+        .await;
+        let version = match version {
+            Ok(version) => version,
+            Err(refusal) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(refusal);
+            }
+        };
         let info = EditInfo {
             id,
             session_id: session,
@@ -348,20 +411,33 @@ impl Edits {
             saved_at: None,
             sudo: sudo.is_some(),
             needs_password: false,
+            reload_requires_sudo: false,
             error: None,
         };
-        let task = tokio::spawn(watch(Arc::downgrade(self), id));
-        lock(&self.items).insert(
-            id,
-            Item {
-                info: info.clone(),
-                remote: meta.map(|m| (m.size, m.modified)),
-                local: local_stamp(&local),
-                failed: None,
-                busy: false,
-                task: Some(task),
-            },
-        );
+        // A second double-click may have finished opening this path while we read it.
+        {
+            let mut items = lock(&self.items);
+            if let Some(known) = items
+                .values()
+                .find(|i| i.info.session_id == session && i.info.remote_path == path)
+            {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Ok(known.info.clone());
+            }
+            let task = tokio::spawn(watch(Arc::downgrade(self), id));
+            items.insert(
+                id,
+                Item {
+                    info: info.clone(),
+                    remote: version,
+                    sudo_instance: sudo.map(|s| s.0),
+                    local: local_stamp(&local),
+                    failed: None,
+                    busy: false,
+                    task: Some(task),
+                },
+            );
+        }
         self.changed();
         Ok(info)
     }
@@ -373,36 +449,40 @@ impl Edits {
             .map(|i| i.info.clone())
     }
 
-    /// Copies the server's file into `local` (replacing it).
+    /// Read a single file into a fresh path. Use the same preflight on open and reload.
     async fn fetch(
         &self,
         session: SessionId,
         remote: &str,
         local: &Path,
-        sudo: Option<&SudoMode>,
-    ) -> Result<(), Refusal> {
-        let write = |data: &[u8]| {
-            std::fs::write(local, data).map_err(|e| Refusal::Failed {
-                message: i18n::local_write_failed(&local.display().to_string(), e),
-            })
-        };
-        if let Some(mode) = sudo {
-            let data = self.sudo_read(session, remote, mode).await?;
-            return write(&data);
-        }
-        // Downloads never overwrite: into a folder of its own next to the copy, then over it.
-        let parent = local.parent().unwrap_or(Path::new("."));
-        let staging = parent.join(format!(".{}", util::random_id()));
+        sudo: Option<&(u64, SudoMode)>,
+    ) -> Result<Option<Stamp>, Refusal> {
         let sftp = self.sessions.sftp(session).await?;
-        let cancel = AtomicBool::new(false);
-        let result = sftp.download(remote, &staging, &mut |_| {}, &cancel).await;
-        let moved = result.map_err(Refusal::from).and_then(|got| {
-            std::fs::rename(&got, local).map_err(|e| Refusal::Failed {
-                message: i18n::local_write_failed(&local.display().to_string(), e),
-            })
-        });
-        let _ = std::fs::remove_dir_all(&staging);
-        moved
+        let stamp = match sftp.stat(remote).await {
+            Ok(meta) => {
+                if meta.kind == EntryKind::Dir {
+                    return Err(Error::invalid(i18n::sftp_is_folder(remote)).into());
+                }
+                if meta.size > MAX_SIZE {
+                    return Err(Error::invalid(i18n::edit_too_large(MAX_SIZE / 1024 / 1024)).into());
+                }
+                Some((meta.size, meta.modified))
+            }
+            Err(Error::Denied(_)) if sudo.is_some() => None,
+            Err(e) => return Err(e.into()),
+        };
+        if let Some((instance, mode)) = sudo {
+            let data = self.sudo_read(session, *instance, remote, mode).await?;
+            tokio::fs::write(local, data)
+                .await
+                .map_err(|e| Refusal::Failed {
+                    message: i18n::local_write_failed(&local.display().to_string(), e),
+                })?;
+        } else {
+            sftp.download_for_edit(remote, local, stamp.unwrap().0)
+                .await?;
+        }
+        Ok(stamp)
     }
 
     /// Sends the local copy to the server; `force` writes over a server copy that changed.
@@ -412,18 +492,19 @@ impl Edits {
             let Some(item) = items.get_mut(&id) else {
                 return;
             };
-            if item.busy {
+            if item.busy || force != (item.info.state == EditState::Conflict) {
                 return;
             }
             item.busy = true;
             item.info.state = EditState::Uploading;
+            item.info.reload_requires_sudo = false;
             item.info.error = None;
             (
                 item.info.session_id,
                 item.info.remote_path.clone(),
                 PathBuf::from(&item.info.local_path),
                 item.remote,
-                item.info.sudo,
+                item.sudo_instance,
             )
         };
         self.changed();
@@ -472,83 +553,180 @@ impl Edits {
         session: SessionId,
         remote: &str,
         local: &Path,
-        remote_stamp: Option<Stamp>,
-        sudo: bool,
+        version: Version,
+        sudo: Option<u64>,
         force: bool,
-    ) -> Result<(Option<Stamp>, LocalStamp), Problem> {
+    ) -> Result<(Version, LocalStamp), Problem> {
         // Taken before reading: a save made meanwhile goes up next time.
         let sent = local_stamp(local)
             .ok_or_else(|| Problem::Failed(i18n::edit_copy_gone(&local.display().to_string())))?;
+        if sent.len > MAX_SIZE {
+            return Err(Problem::Failed(i18n::edit_too_large(
+                MAX_SIZE / 1024 / 1024,
+            )));
+        }
         let data = tokio::fs::read(local).await.map_err(|e| {
             Problem::Failed(i18n::local_read_failed(&local.display().to_string(), e))
         })?;
+        if data.len() as u64 != sent.len || local_stamp(local) != Some(sent) {
+            return Err(Problem::Failed(i18n::edit_changed_locally()));
+        }
         let sftp = self.sessions.sftp(session).await?;
+        let mode = match sudo {
+            Some(instance) => Some((instance, self.sudo_mode(session, instance, None).await?)),
+            None => None,
+        };
         if !force {
-            let now = sftp.stat(remote).await.ok().map(|m| (m.size, m.modified));
-            if now != remote_stamp {
+            let now = match sftp.stat(remote).await {
+                Ok(m) => Some((m.size, m.modified)),
+                Err(Error::Denied(_)) if mode.is_some() => None,
+                Err(Error::Disconnected(_)) => return Err(Problem::Disconnected),
+                Err(_) => return Err(Problem::Conflict),
+            };
+            if now != version.stamp {
+                return Err(Problem::Conflict);
+            }
+            let current: [u8; 20] = if let Some((instance, mode)) = &mode {
+                Sha1::digest(self.sudo_read(session, *instance, remote, mode).await?).into()
+            } else {
+                let mut sink = Checksum::default();
+                sftp.read_into(
+                    remote,
+                    now.map_or(0, |v| v.0),
+                    &mut sink,
+                    &AtomicBool::new(false),
+                )
+                .await?;
+                sink.hash.finalize().into()
+            };
+            if current != version.checksum {
                 return Err(Problem::Conflict);
             }
         }
-        if sudo {
-            let mode = self.sudo_mode(session, None).await?;
-            self.sudo_write(session, remote, &data, &mode).await?;
+        if let Some((instance, mode)) = mode {
+            self.sudo_write(session, instance, remote, &data, &mode)
+                .await?;
         } else {
             sftp.write_whole(remote, &data).await?;
         }
         let stamp = sftp.stat(remote).await.ok().map(|m| (m.size, m.modified));
-        Ok((stamp, sent))
+        Ok((
+            Version {
+                stamp,
+                checksum: Sha1::digest(&data).into(),
+            },
+            sent,
+        ))
+    }
+
+    /// A retry goes through all normal conflict checks.
+    pub async fn retry(self: &Arc<Self>, id: EditId) {
+        if self
+            .get(id)
+            .is_some_and(|i| matches!(i.state, EditState::Failed | EditState::Waiting))
+        {
+            self.upload(id, false).await;
+        }
     }
 
     /// Settles a conflict.
     pub async fn resolve(self: &Arc<Self>, id: EditId, how: Resolution) -> Option<EditInfo> {
         match how {
             Resolution::Overwrite => self.upload(id, true).await,
-            Resolution::Reload => self.reload(id).await,
+            Resolution::Reload => self.reload(id, None).await,
         }
         self.get(id)
     }
 
-    async fn reload(self: &Arc<Self>, id: EditId) {
-        let Some(info) = self.get(id) else { return };
-        let local = PathBuf::from(&info.local_path);
-        let result = async {
-            let mode = match info.sudo {
-                true => Some(self.sudo_mode(info.session_id, None).await?),
-                false => None,
-            };
-            self.fetch(info.session_id, &info.remote_path, &local, mode.as_ref())
-                .await?;
-            let sftp = self.sessions.sftp(info.session_id).await?;
-            let stamp = sftp
-                .stat(&info.remote_path)
-                .await
-                .ok()
-                .map(|m| (m.size, m.modified));
-            Ok::<_, Refusal>(stamp)
-        }
-        .await;
-        {
+    /// Retry only the download the user authorized for this SSH connection.
+    pub async fn reload_sudo_on(
+        self: &Arc<Self>,
+        id: EditId,
+        instance: u64,
+        password: Option<String>,
+    ) -> Option<EditInfo> {
+        self.reload(id, Some((instance, password))).await;
+        self.get(id)
+    }
+
+    async fn reload(self: &Arc<Self>, id: EditId, auth: Option<(u64, Option<String>)>) {
+        let (info, sudo) = {
             let mut items = lock(&self.items);
             let Some(item) = items.get_mut(&id) else {
                 return;
             };
-            match result {
-                Ok(stamp) => {
-                    item.remote = stamp;
-                    item.local = local_stamp(&local);
-                    item.failed = None;
-                    item.info.state = EditState::Synced;
-                    item.info.error = None;
-                }
-                Err(refusal) => {
-                    item.info.state = EditState::Failed;
-                    item.info.error = Some(match refusal {
-                        Refusal::Denied { message } | Refusal::Failed { message } => message,
-                        Refusal::Password { .. } => i18n::sudo_wrong_password(),
-                    });
+            if item.busy
+                || item.info.state != EditState::Conflict
+                || auth.is_some() != item.info.reload_requires_sudo
+            {
+                return;
+            }
+            item.busy = true;
+            (item.info.clone(), item.sudo_instance)
+        };
+        let local = PathBuf::from(&info.local_path);
+        let before = local_stamp(&local);
+        let staged = local.with_file_name(format!(".{}", util::random_id()));
+        let (instance, password) = match auth {
+            Some((instance, password)) => (Some(instance), password),
+            None => (sudo, None),
+        };
+        let result = async {
+            let mode = match instance {
+                Some(n) => Some((n, self.sudo_mode(info.session_id, n, password).await?)),
+                None => None,
+            };
+            let stamp = self
+                .fetch(info.session_id, &info.remote_path, &staged, mode.as_ref())
+                .await?;
+            let checksum = checksum(&staged).await?;
+            if let Some(n) = instance {
+                self.check_instance(info.session_id, n)?;
+            }
+            Ok::<_, Refusal>(Version { stamp, checksum })
+        }
+        .await;
+        {
+            let mut items = lock(&self.items);
+            if let Some(item) = items.get_mut(&id) {
+                item.busy = false;
+                item.info.needs_password = false;
+                let result = result.and_then(|version| {
+                    if before != local_stamp(&local) {
+                        return Err(Refusal::Failed {
+                            message: i18n::edit_changed_locally(),
+                        });
+                    }
+                    std::fs::rename(&staged, &local).map_err(|e| Refusal::Failed {
+                        message: i18n::local_write_failed(&info.local_path, e),
+                    })?;
+                    Ok(version)
+                });
+                match result {
+                    Ok(version) => {
+                        // Read consent alone must not grant sudo for future writes.
+                        item.info.reload_requires_sudo = false;
+                        item.remote = version;
+                        item.local = local_stamp(&local);
+                        item.failed = None;
+                        item.info.state = EditState::Synced;
+                        item.info.error = None;
+                    }
+                    Err(Refusal::Denied { message }) => {
+                        item.info.reload_requires_sudo = true;
+                        item.info.error = Some(message);
+                    }
+                    Err(Refusal::Password { message, .. }) => {
+                        item.info.reload_requires_sudo = true;
+                        item.info.needs_password = true;
+                        item.info.error = message;
+                    }
+                    // A failed download must never arm the upload watcher.
+                    Err(Refusal::Failed { message }) => item.info.error = Some(message),
                 }
             }
         }
+        let _ = std::fs::remove_file(staged);
         self.changed();
     }
 
@@ -558,32 +736,69 @@ impl Edits {
         id: EditId,
         password: Option<String>,
     ) -> Option<EditInfo> {
-        let session = self.get(id)?.session_id;
-        if let Some(password) = password {
-            match self.sudo_mode(session, Some(password)).await {
-                Ok(_) => {}
-                Err(refusal) => {
-                    if let Some(item) = lock(&self.items).get_mut(&id) {
-                        let (wrong, message) = match refusal {
-                            Refusal::Password { wrong, message } => (wrong, message),
-                            Refusal::Denied { message } | Refusal::Failed { message } => {
-                                (true, Some(message))
-                            }
-                        };
-                        item.info.state = EditState::Denied;
-                        item.info.needs_password = true;
-                        item.info.error = message.filter(|_| wrong);
-                    }
-                    self.changed();
-                    return self.get(id);
+        let instance = self.sessions.ssh_instance(self.get(id)?.session_id)?;
+        self.use_sudo_on(id, instance, password).await
+    }
+
+    pub async fn use_sudo_on(
+        self: &Arc<Self>,
+        id: EditId,
+        instance: u64,
+        password: Option<String>,
+    ) -> Option<EditInfo> {
+        let session = {
+            let mut items = lock(&self.items);
+            let item = items.get_mut(&id)?;
+            if item.busy || item.info.state != EditState::Denied {
+                return None;
+            }
+            item.busy = true;
+            item.info.session_id
+        };
+        let result = self.sudo_mode(session, instance, password).await;
+        let ready = result.is_ok();
+        {
+            let mut items = lock(&self.items);
+            let item = items.get_mut(&id)?;
+            item.busy = false;
+            item.info.needs_password = false;
+            match result {
+                Ok(_) => {
+                    item.info.sudo = true;
+                    item.sudo_instance = Some(instance);
+                }
+                Err(Refusal::Password { wrong, message }) => {
+                    item.info.needs_password = true;
+                    item.info.error = message.filter(|_| wrong);
+                }
+                Err(Refusal::Denied { message } | Refusal::Failed { message }) => {
+                    item.info.error = Some(message)
                 }
             }
         }
-        if let Some(item) = lock(&self.items).get_mut(&id) {
-            item.info.sudo = true;
+        if ready {
+            self.upload(id, false).await;
+        } else {
+            self.changed();
         }
-        self.upload(id, false).await;
         self.get(id)
+    }
+
+    /// Check the on-disk stamp as an editor can save just before the next poll.
+    pub fn unsent(&self, id: EditId) -> bool {
+        lock(&self.items).get(&id).is_some_and(unsent)
+    }
+
+    pub fn stop_preserving_changes(&self, id: EditId) {
+        let item = lock(&self.items).remove(&id);
+        if let Some(item) = item {
+            forget(item, true);
+            self.changed();
+        }
+    }
+
+    pub fn disconnected(&self, session: SessionId) {
+        lock(&self.passwords).remove(&session);
     }
 
     /// Stops editing: the file is no longer sent, and its copy is removed.
@@ -625,17 +840,45 @@ impl Edits {
 
     // ---- sudo ---------------------------------------------------------------------
 
+    fn instance(&self, session: SessionId) -> Result<u64, Refusal> {
+        self.sessions
+            .ssh_instance(session)
+            .ok_or_else(|| Refusal::Failed {
+                message: i18n::not_connected(),
+            })
+    }
+
+    fn check_instance(&self, session: SessionId, instance: u64) -> Result<(), Refusal> {
+        if self.instance(session)? != instance {
+            return Err(Refusal::Denied {
+                message: i18n::edit_reauthorize(),
+            });
+        }
+        Ok(())
+    }
+
     /// How to run sudo on the session: with `password` (checked first), with the one typed
     /// earlier, or without one if sudo allows.
     async fn sudo_mode(
         &self,
         session: SessionId,
+        instance: u64,
         password: Option<String>,
     ) -> Result<SudoMode, Refusal> {
+        self.check_instance(session, instance)?;
         if let Some(password) = password.map(Zeroizing::new) {
+            if password.is_empty() || password.len() > 1024 || password.contains(['\n', '\r', '\0'])
+            {
+                return Err(Refusal::Password {
+                    wrong: true,
+                    message: Some(i18n::sudo_invalid_password()),
+                });
+            }
             let mode = SudoMode::Password(password.clone());
             let (sudo, input) = mode.prefix();
-            let check = self.run(session, &format!("{sudo} -v"), input).await?;
+            let check = self
+                .run(session, instance, &format!("{sudo} -v"), input)
+                .await?;
             if !succeeded(&check) {
                 return Err(Refusal::Password {
                     wrong: true,
@@ -644,13 +887,21 @@ impl Edits {
                     ),
                 });
             }
-            lock(&self.passwords).insert(session, password);
+            let mut cache = lock(&self.passwords);
+            self.check_instance(session, instance)?;
+            cache.insert(session, (instance, password));
             return Ok(mode);
         }
-        if let Some(password) = lock(&self.passwords).get(&session).cloned() {
+        if let Some((_, password)) = lock(&self.passwords)
+            .get(&session)
+            .filter(|(n, _)| *n == instance)
+            .cloned()
+        {
             return Ok(SudoMode::Password(password));
         }
-        let check = self.run(session, "sudo -n true", Vec::new()).await?;
+        let check = self
+            .run(session, instance, "sudo -n true", Vec::new())
+            .await?;
         if succeeded(&check) {
             Ok(SudoMode::NoPassword)
         } else {
@@ -664,34 +915,39 @@ impl Edits {
     async fn run(
         &self,
         session: SessionId,
+        instance: u64,
         command: &str,
         stdin: Vec<u8>,
     ) -> Result<ExecOutput, Refusal> {
         let options = ExecOptions {
             timeout: SUDO_TIMEOUT,
-            max_output: (MAX_SIZE + 1) as usize,
+            max_output: MAX_SIZE as usize,
             stdin,
         };
-        Ok(self.sessions.exec(session, command, options).await?)
+        Ok(self
+            .sessions
+            .exec_for_edit(session, instance, command, options)
+            .await?)
     }
 
     async fn sudo_read(
         &self,
         session: SessionId,
+        instance: u64,
         path: &str,
         mode: &SudoMode,
     ) -> Result<Vec<u8>, Refusal> {
         let (sudo, input) = mode.prefix();
         let output = self
-            .run(session, &format!("{sudo} cat -- {}", quote(path)), input)
+            .run(
+                session,
+                instance,
+                &format!("{sudo} cat -- {}", quote(path)),
+                input,
+            )
             .await?;
         if !succeeded(&output) {
             return Err(self.sudo_failure(session, mode, &output));
-        }
-        if output.stdout.total() > MAX_SIZE {
-            return Err(Refusal::Failed {
-                message: i18n::edit_too_large(MAX_SIZE / 1024 / 1024),
-            });
         }
         let (head, tail) = output.stdout.parts();
         let mut data = head.to_vec();
@@ -702,14 +958,34 @@ impl Edits {
     async fn sudo_write(
         &self,
         session: SessionId,
+        instance: u64,
         path: &str,
         data: &[u8],
         mode: &SudoMode,
     ) -> Result<(), Refusal> {
         let (sudo, mut input) = mode.prefix();
+        let command = if matches!(mode, SudoMode::Password(_)) {
+            // A NOPASSWD rule can differ between commands. In that case even
+            // sudo -k leaves the password on stdin. Consume the framing line
+            // before opening the destination. No variable goes into shell code.
+            let boundary = util::random_id();
+            input.extend_from_slice(boundary.as_bytes());
+            input.push(b'\n');
+            let script = r#"IFS= read -r line || exit 1
+if [ "$line" != "$1" ]; then IFS= read -r line || exit 1; fi
+[ "$line" = "$1" ] || exit 1
+exec tee -- "$2" > /dev/null"#;
+            format!(
+                "{sudo} sh -c {} nexssh {} {}",
+                quote(script),
+                quote(&boundary),
+                quote(path)
+            )
+        } else {
+            format!("{sudo} tee -- {} > /dev/null", quote(path))
+        };
         input.extend_from_slice(data);
-        let command = format!("{sudo} tee -- {} > /dev/null", quote(path));
-        let output = self.run(session, &command, input).await?;
+        let output = self.run(session, instance, &command, input).await?;
         if succeeded(&output) {
             Ok(())
         } else {
@@ -739,13 +1015,20 @@ impl Edits {
     }
 }
 
+fn unsent(item: &Item) -> bool {
+    item.busy
+        || item.info.state != EditState::Synced
+        || local_stamp(Path::new(&item.info.local_path)) != item.local
+}
+
 /// Stops a file's watcher and removes its copy, unless `keep_unsent` and the copy holds a
 /// save that did not reach the server (it is left for the user, and removed when old).
 fn forget(item: Item, keep_unsent: bool) {
+    let keep = keep_unsent && unsent(&item);
     if let Some(task) = item.task {
         task.abort();
     }
-    if keep_unsent && item.info.state != EditState::Synced {
+    if keep {
         return;
     }
     if let Some(dir) = Path::new(&item.info.local_path).parent() {

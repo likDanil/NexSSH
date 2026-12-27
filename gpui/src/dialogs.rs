@@ -10,11 +10,13 @@ mod secret;
 mod server_form;
 mod session_tools;
 use super::*;
+use crate::i18n::ui;
 use gpui::prelude::*;
 use layout::{icon, row};
 #[derive(Clone)]
 pub enum Kind {
     S3(s3::Page),
+    RemoteEdit(files::EditRequest),
     Permission(Box<agents::Request>),
     InstallUpdate,
     WhatsNew(String),
@@ -94,11 +96,12 @@ impl Modal {
     }
     fn button(&self) -> &'static str {
         match &self.kind {
-            Kind::Quick => "Подключиться",
-            Kind::Edit(_) => "Сохранить",
-            Kind::Delete(_) | Kind::Remove(_) => "Удалить",
-            Kind::Paste(..) => "Вставить",
-            Kind::Search => "Далее",
+            Kind::RemoteEdit(req) => req.label(),
+            Kind::Quick => ui("server.connect"),
+            Kind::Edit(_) => ui("common.save"),
+            Kind::Delete(_) | Kind::Remove(_) => ui("common.delete"),
+            Kind::Paste(..) => ui("terminal.paste"),
+            Kind::Search => ui("gpui.next"),
             Kind::Auth(
                 _,
                 Prompt::HostKey {
@@ -106,7 +109,7 @@ impl Modal {
                     ..
                 },
             ) => "",
-            Kind::Auth(_, Prompt::HostKey { .. }) => "Доверять",
+            Kind::Auth(_, Prompt::HostKey { .. }) => ui("gpui.trust"),
             Kind::S3(_)
             | Kind::Activity
             | Kind::Settings
@@ -114,27 +117,27 @@ impl Modal {
             | Kind::Shell
             | Kind::WhatsNew(_)
             | Kind::Log => "",
-            Kind::Backup => "Создать копию",
-            Kind::Load => "Открыть",
-            Kind::Restore(_) => "Заменить серверы",
-            Kind::Group(_) => "Сохранить",
-            Kind::CloneGroup(..) => "Создать копию",
-            Kind::Ungroup(_) => "Убрать группу",
+            Kind::Backup => ui("gpui.copy"),
+            Kind::Load => ui("files.openItem"),
+            Kind::Restore(_) => ui("gpui.replaceServers"),
+            Kind::Group(_) => ui("common.save"),
+            Kind::CloneGroup(..) => ui("gpui.copy"),
+            Kind::Ungroup(_) => ui("gpui.removeGroup"),
             Kind::FileMenu(_)
             | Kind::Tabs
             | Kind::ServerTabs(_)
             | Kind::TabOptions(_)
             | Kind::Session => "",
-            Kind::Permission(_) => "Разрешить",
-            Kind::InstallUpdate => "Установить",
-            Kind::RenewToken => "Создать",
-            Kind::RemoveTunnel | Kind::ForgetTunnel => "Удалить",
-            Kind::Quit => "Закрыть всё",
-            Kind::RestoreTabs => "Восстановить",
-            Kind::History => "Сохранить",
-            Kind::Upload => "Загрузить",
-            Kind::Download(_) => "Скачать",
-            _ => "Продолжить",
+            Kind::Permission(_) => ui("agents.ask.allow"),
+            Kind::InstallUpdate => ui("update.install"),
+            Kind::RenewToken => ui("files.create"),
+            Kind::RemoveTunnel | Kind::ForgetTunnel => ui("common.delete"),
+            Kind::Quit => ui("gpui.closeAll"),
+            Kind::RestoreTabs => ui("window.restore"),
+            Kind::History => ui("common.save"),
+            Kind::Upload => ui("files.upload"),
+            Kind::Download(_) => ui("files.download"),
+            _ => ui("common.continue"),
         }
     }
 }
@@ -207,6 +210,13 @@ impl Client {
         let mut can_remember = false;
         let lang = if self.english { "en" } else { "ru" };
         let title = match &kind {
+            Kind::RemoteEdit(req) => {
+                body = req.description();
+                if req.password {
+                    field(ui("edit.passwordTitle"), "", true);
+                }
+                req.title()
+            }
             Kind::S3(page) => {
                 self.s3.fields(page, &mut field, self.english);
                 "S3"
@@ -263,18 +273,18 @@ impl Client {
                 "Forget saved tunnel credentials?",
             ),
             Kind::Edit(s) => {
-                field("Название", &s.name, false);
-                field("Хост", &s.host, false);
-                field("Порт", &s.port.to_string(), false);
-                field("Пользователь", &s.user, false);
-                field("Группа", &s.group, false);
+                field(ui("editor.name"), &s.name, false);
+                field(ui("editor.host"), &s.host, false);
+                field(ui("editor.port"), &s.port.to_string(), false);
+                field(ui("editor.user"), &s.user, false);
+                field(ui("editor.group"), &s.group, false);
                 field(
-                    "Закрытый ключ",
+                    ui("editor.privateKey"),
                     s.identity_file.as_deref().unwrap_or_default(),
                     false,
                 );
                 field(
-                    "Промежуточный сервер",
+                    ui("gpui.jump"),
                     &s.jump_host
                         .as_ref()
                         .map(|id| {
@@ -287,29 +297,29 @@ impl Client {
                     false,
                 );
                 field(
-                    "Пользователь перехода",
+                    ui("gpui.jumpUser"),
                     s.jump_user.as_deref().unwrap_or_default(),
                     false,
                 );
                 field(
-                    "Папка SFTP",
+                    ui("gpui.sftpFolder"),
                     s.sftp_root.as_deref().unwrap_or_default(),
                     false,
                 );
                 field(
-                    "Keepalive, с",
+                    ui("editor.keepalive"),
                     &s.keepalive_secs.map(|x| x.to_string()).unwrap_or_default(),
                     false,
                 );
                 field(
-                    "Таймаут, с",
+                    ui("editor.timeout"),
                     &s.connect_timeout_secs
                         .map(|x| x.to_string())
                         .unwrap_or_default(),
                     false,
                 );
                 field(
-                    "Команды входа",
+                    ui("gpui.startup"),
                     s.startup_commands.as_deref().unwrap_or_default(),
                     false,
                 );
@@ -328,11 +338,11 @@ impl Client {
                     .get(id)
                     .map(|s| s.destination())
                     .unwrap_or_default();
-                "Удалить сервер?"
+                ui("gpui.deleteServer")
             }
             Kind::Quick => {
                 field("user@host:port", "", false);
-                "Быстрое подключение"
+                ui("home.quickConnect")
             }
             Kind::Auth(_, prompt) => match prompt {
                 Prompt::HostKey {
@@ -344,25 +354,29 @@ impl Client {
                 } => {
                     can_remember = !matches!(check, HostKeyStatus::Revoked);
                     body = format!(
-                        "{host}:{port}\n{key_type}\n{fingerprint}\n\nСверьте отпечаток ключа с администратором."
+                        "{host}:{port}\n{key_type}\n{fingerprint}\n\n{}",
+                        ui("gpui.verifyKey")
                     );
                     match check {
                         HostKeyStatus::Changed {
                             known_fingerprint, ..
                         } => {
-                            body.push_str(&format!("\nПрежний ключ\n{known_fingerprint}"));
-                            "Внимание! Ключ сервера изменился"
+                            body.push_str(&format!(
+                                "\n{}\n{known_fingerprint}",
+                                ui("gpui.previousKey")
+                            ));
+                            ui("gpui.changedKey")
                         }
-                        HostKeyStatus::Revoked => "Ключ отозван",
-                        _ => "Ключ сервера",
+                        HostKeyStatus::Revoked => ui("gpui.revokedKey"),
+                        _ => ui("gpui.hostKey"),
                     }
                 }
                 Prompt::User {
                     host, suggestion, ..
                 } => {
                     body = host.clone();
-                    field("Пользователь", suggestion, false);
-                    "Вход"
+                    field(ui("editor.user"), suggestion, false);
+                    ui("gpui.login")
                 }
                 Prompt::Password {
                     user,
@@ -372,8 +386,8 @@ impl Client {
                 } => {
                     can_remember = *save;
                     body = format!("{user}@{host}\n{}", error.as_deref().unwrap_or_default());
-                    field("Пароль", "", true);
-                    "Вход"
+                    field(ui("auth.password"), "", true);
+                    ui("gpui.login")
                 }
                 Prompt::Passphrase {
                     key_path,
@@ -382,8 +396,8 @@ impl Client {
                 } => {
                     can_remember = *save;
                     body = format!("{key_path}\n{}", error.as_deref().unwrap_or_default());
-                    field("Пароль ключа", "", true);
-                    "Закрытый ключ"
+                    field(ui("gpui.passphrase"), "", true);
+                    ui("editor.privateKey")
                 }
                 Prompt::KeyboardInteractive {
                     host,
@@ -395,7 +409,7 @@ impl Client {
                     for p in prompts {
                         field(&p.text, "", !p.echo)
                     }
-                    "Вход"
+                    ui("gpui.login")
                 }
                 Prompt::Sudo {
                     can_remember: eligible,
@@ -425,7 +439,7 @@ impl Client {
                 if s.chars().count() > 2000 {
                     body.push_str("\n…")
                 }
-                "Вставить несколько строк?"
+                ui("gpui.pasteLines")
             }
             Kind::WhatsNew(notes) => {
                 body = notes.clone();
@@ -447,8 +461,8 @@ impl Client {
                     .map(|t| t.term.lock().unwrap().selected())
                     .filter(|s| s.len() <= 1024 && !s.contains(['\n', '\r']))
                     .unwrap_or_default();
-                field("Найти", &seed, false);
-                "Поиск в терминале"
+                field(ui("find.placeholder"), &seed, false);
+                ui("gpui.searchTerminal")
             }
             Kind::Settings => {
                 self.sync_options();
@@ -487,7 +501,7 @@ impl Client {
                 }
                 field("settings-search", "", false);
                 field("shortcut-search", "", false);
-                "Настройки"
+                ui("nav.settings")
             }
             Kind::Activity | Kind::Shell | Kind::NewTab => "",
             Kind::Log => {
@@ -501,16 +515,16 @@ impl Client {
                 self.tr("История подключения", "Connection history")
             }
             Kind::Forward => {
-                field("Тип (L, R, D)", "L", false);
-                field("Адрес", "127.0.0.1", false);
-                field("Порт", "", false);
-                field("Целевой хост", "127.0.0.1", false);
-                field("Целевой порт", "", false);
-                "Проброс портов"
+                field(ui("gpui.forwardType"), "L", false);
+                field(ui("gpui.address"), "127.0.0.1", false);
+                field(ui("editor.port"), "", false);
+                field(ui("gpui.targetHost"), "127.0.0.1", false);
+                field(ui("gpui.targetPort"), "", false);
+                ui("editor.forwarding")
             }
             Kind::FileMenu(file) => {
                 body = file.clone();
-                "Файл"
+                ui("gpui.file")
             }
             Kind::Mode(file) => {
                 body = file.clone();
@@ -521,47 +535,47 @@ impl Client {
                     .and_then(|e| e.mode)
                     .map(|m| format!("{:03o}", m & 0o7777))
                     .unwrap_or_default();
-                field("Права", &mode, false);
-                "Права доступа"
+                field(ui("gpui.permissions"), &mode, false);
+                ui("gpui.filePermissions")
             }
             Kind::Folder => {
-                field("Название", "", false);
-                "Создать папку"
+                field(ui("editor.name"), "", false);
+                ui("gpui.createFolder")
             }
             Kind::Upload => {
-                field("Локальный путь", "", false);
-                "Загрузка на сервер"
+                field(ui("gpui.localPath"), "", false);
+                ui("gpui.uploadTo")
             }
             Kind::Download(path) => {
                 body = path.clone();
                 field(
-                    "Локальная папка",
+                    ui("gpui.localFolder"),
                     &sftp::download_dir().to_string_lossy(),
                     false,
                 );
-                "Скачать с сервера"
+                ui("gpui.downloadFrom")
             }
             Kind::Rename(path) => {
-                field("Новое имя", &sftp::base_name(path), false);
-                "Переименовать"
+                field(ui("gpui.newName"), &sftp::base_name(path), false);
+                ui("files.renameTitle")
             }
             Kind::Remove(path) => {
                 body = path.clone();
-                "Удалить с сервера?"
+                ui("gpui.removeRemote")
             }
             Kind::Backup => {
-                body="Пароль нужен только для включения сохранённых паролей SSH. Остальные данные в файле открыты.".into();
-                field("Новый файл", "", false);
-                field("Пароль копии", "", true);
-                "Резервная копия"
+                body = ui("gpui.passwordHint").into();
+                field(ui("files.newFile"), "", false);
+                field(ui("gpui.backupPassword"), "", true);
+                ui("settings.backup")
             }
             Kind::History => {
-                field("Новый файл", "", false);
-                "Сохранить историю терминала"
+                field(ui("files.newFile"), "", false);
+                ui("gpui.saveHistory")
             }
             Kind::TabOptions(_) => "",
-            Kind::Session => "Действия с сессией",
-            Kind::Tabs | Kind::ServerTabs(_) => "Открытые вкладки",
+            Kind::Session => ui("gpui.session"),
+            Kind::Tabs | Kind::ServerTabs(_) => ui("palette.sectionTabs"),
             Kind::RestoreTabs => {
                 body = self
                     .tr(
@@ -573,41 +587,45 @@ impl Client {
             }
             Kind::Quit => self.tr("Закрыть NexSSH?", "Close NexSSH?"),
             Kind::Load => {
-                field("Файл копии", "", false);
-                "Открыть резервную копию"
+                field(ui("gpui.backupFile"), "", false);
+                ui("gpui.openBackup")
             }
             Kind::Restore(data) => {
                 let info = data.summary();
-                body = format!(
-                    "Серверов в копии — {}. Групп — {}. Текущие серверы и их пароли будут заменены. Ключи хостов будут добавлены. Восстанавливайте только доверенные копии.",
-                    info.servers, info.groups
-                );
+                body = ui("gpui.restoreWarning")
+                    .replace("{servers}", &info.servers.to_string())
+                    .replace("{groups}", &info.groups.to_string());
+
                 if info.passwords {
-                    field("Пароль копии", "", true);
+                    field(ui("gpui.backupPassword"), "", true);
                 }
-                field("Введите ДА", "", false);
-                "Восстановить серверы?"
+                field(ui("gpui.typeYes"), "", false);
+                ui("gpui.restoreServers")
             }
             Kind::CloneGroup(name, members) => {
-                field("Название новой группы", &format!("{name} — копия"), false);
+                field(
+                    ui("gpui.newGroupName"),
+                    &format!("{name} — {}", ui("gpui.copySuffix")),
+                    false,
+                );
                 if *members {
-                    body = "Будут скопированы профили SSH. Доступ ИИ в копиях выключен.".into();
-                    "Дублировать с серверами"
+                    body = ui("gpui.cloneWarning").into();
+                    ui("navigation.groupCopy")
                 } else {
-                    "Дублировать группу"
+                    ui("gpui.cloneGroup")
                 }
             }
             Kind::Group(name) => {
-                field("Группа", name, false);
+                field(ui("editor.group"), name, false);
                 if name.is_empty() {
-                    "Новая группа"
+                    ui("gpui.newGroup")
                 } else {
-                    "Переименовать группу"
+                    ui("group.renameTitle")
                 }
             }
             Kind::Ungroup(name) => {
-                body = format!("Серверы из группы «{name}» сохранятся.");
-                "Убрать группу?"
+                body = ui("gpui.keepServers").replace("{name}", name);
+                ui("gpui.removeGroupTitle")
             }
         };
         for (i, (_, input)) in fields.iter().enumerate() {
@@ -1145,6 +1163,13 @@ impl Client {
         cx.notify()
     }
     fn apply(&mut self, m: &Modal, w: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        if let Kind::RemoteEdit(req) = &m.kind {
+            let password = m
+                .fields
+                .first()
+                .map(|(_, i)| i.read(cx).value().to_string());
+            return self.confirm_edit(req, password);
+        }
         let values: Vec<_> = m
             .fields
             .iter()
@@ -1263,7 +1288,7 @@ impl Client {
                         let result = core.sessions.add_forward(id, spec).await;
                         let _ = tx.try_send(Message::Notice(
                             result
-                                .map(|_| "Проброс включён".into())
+                                .map(|_| ui("gpui.forwarded").into())
                                 .unwrap_or_else(|e| e.to_string()),
                         ));
                     });
@@ -1277,7 +1302,7 @@ impl Client {
                 self.servers = self.core.store.snapshot();
             }
             Kind::Group(from) => {
-                anyhow::ensure!(!val(0).is_empty(), "Укажите название");
+                anyhow::ensure!(!val(0).is_empty(), ui("gpui.enterName"));
                 if from.is_empty() {
                     let mut names = self.servers.groups.clone();
                     names.push(val(0));
@@ -1309,7 +1334,7 @@ impl Client {
                 if let Some(tab) = self.current() {
                     let text = tab.term.lock().unwrap().history(self.scrollback + 1000);
                     write_new(&PathBuf::from(val(0)), text.as_bytes())?;
-                    self.notice = "История сохранена".into();
+                    self.notice = ui("gpui.savedHistory").into();
                 }
             }
             Kind::RestoreTabs => self.restore_tabs(w, cx),
@@ -1329,7 +1354,7 @@ impl Client {
             | Kind::Load => {}
             Kind::Backup => {
                 let path = PathBuf::from(val(0));
-                anyhow::ensure!(!path.as_os_str().is_empty(), "Укажите имя файла");
+                anyhow::ensure!(!path.as_os_str().is_empty(), ui("gpui.enterFile"));
                 let core = self.core.clone();
                 let tx = self.tx.clone();
                 let prefs = self.options.value.clone();
@@ -1341,29 +1366,27 @@ impl Client {
                             (!values[1].is_empty()).then_some(values[1].as_str()),
                         )?;
                         write_new(&path, &data.json)?;
-                        Ok(format!("Копия сохранена. Паролей — {}", data.passwords))
+                        Ok(ui("gpui.savedBackup")
+                            .replace("{passwords}", &data.passwords.to_string()))
                     })();
                     let _ = tx.try_send(Message::Notice(result.unwrap_or_else(|e| e.to_string())));
                 });
             }
             Kind::Restore(data) => {
                 anyhow::ensure!(
-                    values.last().is_some_and(|s| s == "ДА"),
-                    "Требуется подтверждение"
+                    values.last().is_some_and(|s| s == ui("gpui.yes")),
+                    ui("gpui.confirmRequired")
                 );
-                anyhow::ensure!(
-                    self.tabs.is_empty(),
-                    "Перед восстановлением закройте вкладки"
-                );
+                anyhow::ensure!(self.tabs.is_empty(), ui("gpui.closeFirst"));
                 let passwords = data.open_passwords(&values[0])?;
                 let result = nexssh_core::backup::restore(&self.core, data, &passwords);
                 self.servers = self.core.store.snapshot();
                 let r = result?;
                 self.restore_options(data.settings.clone(), w, cx);
-                self.notice = format!(
-                    "Восстановлено серверов — {}. Паролей — {}. Ошибок паролей — {}",
-                    r.servers, r.passwords, r.passwords_failed
-                );
+                self.notice = ui("gpui.restored")
+                    .replace("{servers}", &r.servers.to_string())
+                    .replace("{passwords}", &r.passwords.to_string())
+                    .replace("{errors}", &r.passwords_failed.to_string());
             }
             Kind::S3(_)
             | Kind::Activity
@@ -1375,18 +1398,18 @@ impl Client {
                 let dir = self
                     .files
                     .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("Панель файлов закрыта"))?
+                    .ok_or_else(|| anyhow::anyhow!(ui("gpui.closedFiles")))?
                     .path
                     .clone();
                 if matches!(kind, Kind::Folder | Kind::Rename(_)) {
                     anyhow::ensure!(
                         !matches!(val(0).as_str(), "" | "." | "..")
                             && !val(0).contains(['/', '\\']),
-                        "Недопустимое имя"
+                        ui("gpui.invalidName")
                     )
                 }
                 if matches!(kind, Kind::Download(_) | Kind::Upload) {
-                    anyhow::ensure!(!val(0).is_empty(), "Укажите путь")
+                    anyhow::ensure!(!val(0).is_empty(), ui("gpui.enterPath"))
                 }
                 self.list_files(
                     dir,
@@ -1414,6 +1437,7 @@ impl Client {
             menu_y: 0.,
             path: ".".into(),
             entries: vec![],
+            last_error: None,
             busy: false,
         });
         f.busy = true;
@@ -1437,7 +1461,7 @@ impl Client {
                     match action {
                         Kind::Mode(file) => {
                             let mode = u32::from_str_radix(value.trim(), 8)?;
-                            anyhow::ensure!(mode <= 0o7777, "Недопустимый режим");
+                            anyhow::ensure!(mode <= 0o7777, ui("gpui.invalidMode"));
                             ssh.chmod(&file, mode, false).await?;
                         }
                         Kind::Folder => ssh.mkdir(&sftp::join(&path, &value)).await?,
@@ -1448,10 +1472,15 @@ impl Client {
                             let _ = tx.try_send(Message::Notice(dest.display().to_string()));
                         }
                         Kind::Upload => {
-                            let dest = ssh
-                                .upload_path(&PathBuf::from(value), &path, &mut |_| {}, &cancel)
-                                .await?;
-                            let _ = tx.try_send(Message::Notice(dest));
+                            let file = PathBuf::from(value);
+                            let name = file
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .ok_or_else(|| anyhow::anyhow!(ui("gpui.invalidName")))?;
+                            let dest = sftp::join(&path, name);
+                            if super::files::upload_dropped(&ssh, &path, vec![file]).await? > 0 {
+                                let _ = tx.try_send(Message::Notice(dest));
+                            }
                         }
                         Kind::Rename(file) => ssh.rename(&file, &sftp::join(&path, &value)).await?,
                         Kind::Remove(file) => ssh.remove(&file).await?,
@@ -1639,7 +1668,7 @@ impl Client {
             content = content.child(self.btn(
                 "history",
                 "download",
-                "Сохранить историю терминала",
+                ui("gpui.saveHistory"),
                 cx,
                 |v, w, cx| v.dialog(Kind::History, w, cx),
             ))
@@ -1699,9 +1728,13 @@ impl Client {
             }
             let group = name.clone();
             footer = footer
-                .child(self.btn("ungroup", "trash", "Убрать", cx, move |v, w, cx| {
-                    v.dialog(Kind::Ungroup(group.clone()), w, cx)
-                }))
+                .child(self.btn(
+                    "ungroup",
+                    "trash",
+                    ui("gpui.remove"),
+                    cx,
+                    move |v, w, cx| v.dialog(Kind::Ungroup(group.clone()), w, cx),
+                ))
                 .child(div().flex_1());
         }
         if let Some(time) = self.countdown(m) {
@@ -1723,9 +1756,9 @@ impl Client {
             } else if matches!(m.kind, Kind::WhatsNew(_)) {
                 self.tr("Закрыть", "Close")
             } else if m.button().is_empty() {
-                "Закрыть"
+                ui("window.close")
             } else {
-                "Отмена"
+                ui("common.cancel")
             },
             cx,
             |v, w, cx| v.dismiss(w, cx),

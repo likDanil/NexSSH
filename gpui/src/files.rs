@@ -1,5 +1,8 @@
+mod editing;
 use super::*;
+use crate::i18n::ui;
 use dialogs::Kind;
+pub(crate) use editing::EditRequest;
 use gpui::prelude::*;
 use gpui_component::Sizable;
 use layout::{icon, row};
@@ -37,27 +40,6 @@ fn timestamp(t: Option<u64>, english: bool) -> String {
     )
 }
 impl Client {
-    pub(super) fn edit_remote(&mut self, path: String) {
-        let Some(id) = self.active else { return };
-        let edits = self.edits.clone();
-        let tx = self.tx.clone();
-        let options = self.options.value.clone();
-        self.runtime.spawn(async move {
-            let result = async {
-                let info = edits.open(id, &path).await.map_err(|e| format!("{e:?}"))?;
-                tokio::task::spawn_blocking(move || {
-                    editor::launch(&options, std::path::Path::new(&info.local_path))
-                })
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())
-            }
-            .await;
-            if let Err(e) = result {
-                let _ = tx.try_send(Message::Notice(e));
-            }
-        });
-    }
     fn file_entries<'a>(&self, files: &'a Files) -> Vec<&'a sftp::Entry> {
         let mut entries: Vec<_> = files
             .entries
@@ -303,36 +285,7 @@ impl Client {
             .into_iter()
             .filter(|e| Some(e.session_id) == self.active)
         {
-            use nexssh_core::edit::EditState;
-            let name = match edit.state {
-                EditState::Synced => "opened",
-                EditState::Uploading => "uploading",
-                EditState::Conflict => "conflict",
-                EditState::Denied => "denied",
-                EditState::Waiting => "waiting",
-                EditState::Failed => "failed",
-            };
-            let state = edit.error.unwrap_or_else(|| {
-                i18n::tr(
-                    &format!("edit.{name}"),
-                    if self.english { "en" } else { "ru" },
-                )
-            });
-            let id = edit.id;
-            let line = row().px_2().flex_shrink_0().child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(format!("{} · {state}", edit.name)),
-            );
-            panel = panel.child(if edit.state == EditState::Synced {
-                line.child(self.btn(format!("stop-{id}"), "x", "", cx, move |v, _, _| {
-                    v.edits.stop(id)
-                }))
-            } else {
-                line
-            });
+            panel = panel.child(self.edit_line(edit, cx));
         }
         panel = panel.child(header);
         let mut list = div()
@@ -502,7 +455,7 @@ pub(super) async fn upload_dropped(
             .and_then(|n| n.to_str())
             .ok_or_else(|| anyhow::anyhow!("SFTP: {}", path.display()))?;
         let target = sftp::join(dir, name);
-        if !names.insert(name) || ssh.stat(&target).await.is_ok() {
+        if !names.insert(name) || ssh.target_exists(&target).await? {
             existing.push(target);
         }
     }
@@ -511,7 +464,8 @@ pub(super) async fn upload_dropped(
             rfd::MessageDialog::new()
                 .set_title("NexSSH · SFTP")
                 .set_description(format!(
-                    "Заменить существующие файлы? / Replace existing files?\n{}",
+                    "{}\n{}",
+                    ui("gpui.replaceFiles"),
                     existing.join("\n")
                 ))
                 .set_buttons(rfd::MessageButtons::YesNo)

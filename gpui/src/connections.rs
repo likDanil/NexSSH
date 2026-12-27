@@ -381,6 +381,9 @@ impl Client {
                 self.hub.dirty = true;
                 cx.notify();
             }
+            if !t.remote && t.pending_target.is_some() && self.launch_dirs.is_some() {
+                continue;
+            }
             if t.link.queued || t.link.next.is_some_and(|at| now >= at) {
                 let rule = policy(&self.options.value, t);
                 if t.link.next.is_some() && (!rule.enabled || t.link.start_expired(now, &rule)) {
@@ -641,7 +644,7 @@ impl Client {
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[::core::prelude::v1::test]
     fn retry_bounds() {
@@ -689,7 +692,7 @@ mod tests {
         transition(&mut t, SessionStatus::Disconnected, true, &p);
         assert!(t.link.next.is_none());
     }
-    fn tab() -> Tab {
+    pub(crate) fn tab() -> Tab {
         Tab {
             link: Link {
                 had_session: true,

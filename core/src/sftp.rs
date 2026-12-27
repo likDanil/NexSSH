@@ -475,7 +475,7 @@ impl Sftp {
             self.download_dir(&job, remote, &target, on_progress).await
         } else {
             let size = meta.size.unwrap_or(0);
-            let one = std::iter::once(self.fetch(&job, remote, &target, size));
+            let one = std::iter::once(self.fetch(&job, remote, &target, size, u64::MAX));
             job.run(size, 1, one, on_progress).await
         };
         match result {
@@ -516,19 +516,44 @@ impl Sftp {
         // Owned paths: a closure taking references here would keep the future from being
         // `Send` (a limitation of the compiler).
         let fetches = files.into_iter().map(|(remote, local, size)| async move {
-            self.fetch(job, &remote, &local, size).await
+            self.fetch(job, &remote, &local, size, u64::MAX).await
         });
         job.run(total, self.parallel, fetches, on_progress).await
     }
 
-    /// Downloads one file into `local`.
-    async fn fetch(&self, job: &Job<'_>, remote: &str, local: &Path, size: u64) -> Result<()> {
+    /// Never traverse a directory if the path changes after the editor's stat.
+    pub(crate) async fn download_for_edit(
+        &self,
+        remote: &str,
+        local: &Path,
+        size: u64,
+    ) -> Result<()> {
+        let cancel = AtomicBool::new(false);
+        self.fetch(
+            &Job::new(&cancel),
+            remote,
+            local,
+            size,
+            crate::edit::MAX_SIZE,
+        )
+        .await
+    }
+
+    /// Downloads one file into the given local path.
+    async fn fetch(
+        &self,
+        job: &Job<'_>,
+        remote: &str,
+        local: &Path,
+        size: u64,
+        limit: u64,
+    ) -> Result<()> {
         job.check()?;
         let mut out = tokio::fs::File::create(local)
             .await
             .map_err(|e| local_fail(local, e))?;
         let received = self
-            .receive(job, remote, size, &mut out, |e| local_fail(local, e))
+            .receive(job, remote, size, limit, &mut out, |e| local_fail(local, e))
             .await;
         // The last write finishes either way: a failed download is removed, and Windows
         // cannot remove a file that is still open.
@@ -544,6 +569,7 @@ impl Sftp {
         job: &Job<'_>,
         remote: &str,
         size: u64,
+        limit: u64,
         out: &mut W,
         write_fail: impl Fn(std::io::Error) -> Error,
     ) -> Result<()> {
@@ -588,6 +614,9 @@ impl Sftp {
             };
             // More than asked for would overlap the next read.
             data.truncate(asked as usize);
+            if offset.saturating_add(data.len() as u64) > limit {
+                return Err(Error::invalid(i18n::edit_too_large(limit / 1024 / 1024)));
+            }
             out.write_all(&data).await.map_err(&write_fail)?;
             let got = data.len() as u64;
             job.flow.moved(got);
@@ -654,7 +683,7 @@ impl Sftp {
         cancel: &AtomicBool,
     ) -> Result<()> {
         let job = Job::new(cancel);
-        self.receive(&job, remote, size, out, |_| Error::Cancelled)
+        self.receive(&job, remote, size, u64::MAX, out, |_| Error::Cancelled)
             .await?;
         out.flush().await.map_err(|_| Error::Cancelled)
     }
@@ -1042,6 +1071,16 @@ impl Sftp {
     }
 
     // ---- requests ---------------------------------------------------------------------
+
+    /// Only an explicit not-found reply means an upload target is new.
+    /// Include dangling symlinks. Never treat access errors as permission to overwrite.
+    pub async fn target_exists(&self, path: &str) -> Result<bool> {
+        match self.raw.lstat(path).await {
+            Ok(_) => Ok(true),
+            Err(SftpError::Status(s)) if s.status_code == StatusCode::NoSuchFile => Ok(false),
+            Err(e) => Err(fail(path, e)),
+        }
+    }
 
     /// Whether `path` is known to exist (if the server cannot say, the operation itself will).
     async fn exists(&self, path: &str) -> bool {

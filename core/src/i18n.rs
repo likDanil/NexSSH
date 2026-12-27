@@ -616,6 +616,14 @@ messages! {
         en: "the local copy is gone: {path}",
         ru: "локальная копия пропала: {path}",
     }
+    fn edit_reauthorize() {
+        en: "The SSH connection changed. Authorize sudo again for this file.",
+        ru: "Соединение SSH изменилось. Разрешите sudo для этого файла заново.",
+    }
+    fn edit_changed_locally() {
+        en: "The local file changed during the transfer. Your changes have been kept.",
+        ru: "Во время передачи локальный файл изменился. Ваши правки сохранены.",
+    }
     fn edit_not_found() {
         en: "this file is not being edited any more",
         ru: "этот файл больше не редактируется",

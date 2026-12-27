@@ -158,7 +158,19 @@ pub(crate) async fn run_channel(
     handle: &Handle<ClientHandler>,
     command: &str,
     options: ExecOptions,
+    sudo: Option<&mut SudoInput<'_>>,
+    on_output: impl FnMut(ExecStream, &[u8]),
+) -> Result<ExecOutput> {
+    run_channel_limited(handle, command, options, sudo, u64::MAX, on_output).await
+}
+
+/// Unlike the capture buffer, this limit stops the remote command on overflow.
+pub(crate) async fn run_channel_limited(
+    handle: &Handle<ClientHandler>,
+    command: &str,
+    options: ExecOptions,
     mut sudo: Option<&mut SudoInput<'_>>,
+    stdout_limit: u64,
     mut on_output: impl FnMut(ExecStream, &[u8]),
 ) -> Result<ExecOutput> {
     let channel = handle.channel_open_session().await?;
@@ -207,6 +219,9 @@ pub(crate) async fn run_channel(
                         filtered.as_slice()
                     } else { &data };
                     if !data.is_empty() {
+                        if output.stdout.total().saturating_add(data.len() as u64) > stdout_limit {
+                            return Err(Error::invalid(i18n::edit_too_large(stdout_limit / 1024 / 1024)));
+                        }
                         output.stdout.push(data);
                         on_output(ExecStream::Stdout, data);
                     }

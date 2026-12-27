@@ -2,6 +2,7 @@
     all(windows, not(debug_assertions), not(test)),
     windows_subsystem = "windows"
 )]
+use crate::i18n::ui;
 use async_channel::Sender;
 use gpui::*;
 use gpui_component::{
@@ -93,6 +94,8 @@ enum Message {
     Fonts(Vec<String>),
     Editors(Vec<(String, String)>),
     EditsChanged,
+    EditReady(files::EditRequest, nexssh_core::edit::EditId),
+    EditPrompt(files::EditRequest),
     Shells(Vec<ShellProfile>),
 }
 struct Sink {
@@ -131,6 +134,13 @@ impl EventSink for Sink {
         }
     }
 }
+/// Identity is independent of the display title, language and profile ordering.
+/// Never serialize the running command (it can include arguments and environment variables).
+#[derive(Clone)]
+struct LocalShell {
+    profile: String,
+    command: nexssh_core::LocalCommand,
+}
 struct Tab {
     interactive_agent: bool,
     slot: u64,
@@ -138,7 +148,7 @@ struct Tab {
     link: connections::Link,
     panel: transcript::Panel,
     bucket: Option<Box<dialogs::s3::State>>,
-    local_shell: Option<nexssh_core::LocalCommand>,
+    local_shell: Option<LocalShell>,
     pending_target: Option<serde_json::Value>,
     id: SessionId,
     token: usize,
@@ -156,6 +166,7 @@ struct Files {
     selected: Option<String>,
     path: String,
     entries: Vec<sftp::Entry>,
+    last_error: Option<String>,
     busy: bool,
 }
 struct Client {
@@ -196,6 +207,7 @@ struct Client {
     fonts: Vec<String>,
     editors: Vec<(String, String)>,
     edits: Arc<nexssh_core::edit::Edits>,
+    edit_prompts: VecDeque<files::EditRequest>,
     copy_select: bool,
     quick_folded: std::collections::HashSet<String>,
     shell_click: u64,
@@ -294,7 +306,7 @@ impl Client {
         .detach();
         let focus = cx.focus_handle();
         w.focus(&focus);
-        let filter = cx.new(|cx| InputState::new(w, cx).placeholder("Поиск серверов"));
+        let filter = cx.new(|cx| InputState::new(w, cx).placeholder(ui("sidebar.search")));
         cx.subscribe_in(&filter, w, |v, _, e: &InputEvent, w, cx| {
             if matches!(e, InputEvent::PressEnter { .. }) && v.modal.is_none() {
                 let q = v.filter.read(cx).value().to_lowercase();
@@ -408,6 +420,7 @@ impl Client {
             fonts: Vec::new(),
             editors: Vec::new(),
             edits,
+            edit_prompts: VecDeque::new(),
             copy_select: prefs["copySelect"]
                 .as_bool()
                 .unwrap_or(options.boolean("copyOnSelect")),
@@ -615,7 +628,18 @@ impl Client {
                 env: vec![],
                 cwd: Some(v.core.data_dir.clone()),
             };
-            v.start(None, Some(("Smoke".into(), cmd)), w, cx);
+            v.start(
+                None,
+                Some((
+                    "Smoke".into(),
+                    LocalShell {
+                        profile: "custom".into(),
+                        command: cmd,
+                    },
+                )),
+                w,
+                cx,
+            );
             cx.spawn_in(w, async move |this, cx| {
                 Timer::after(Duration::from_secs(15)).await;
                 let _ = this.update_in(cx, |v, _, _| {
@@ -872,6 +896,7 @@ impl Client {
             .any(|t| t.id == id && t.pending_target.is_none() && t.bucket.is_none())
         {
             self.agent_tab_closed(id);
+            self.edit_prompts.retain(|r| r.session != id);
             self.edits.stop_session(id);
             self.core.sessions.close(id);
         }
@@ -910,7 +935,13 @@ impl Client {
                 {
                     Ok(cmd) => self.start(
                         None,
-                        Some((self.tr("Терминал", "Terminal").to_string(), cmd)),
+                        Some((
+                            self.tr("Терминал", "Terminal").to_string(),
+                            LocalShell {
+                                profile: "custom".into(),
+                                command: cmd,
+                            },
+                        )),
                         w,
                         cx,
                     ),
@@ -927,11 +958,17 @@ impl Client {
                 .or_else(|| self.shells.iter().find(|s| s.default))
                 .or(self.shells.first())
             else {
-                self.notice = "Оболочки пока недоступны".into();
+                self.notice = ui("gpui.noShells").into();
                 cx.notify();
                 return;
             };
-            Some((s.name.clone(), s.command(cwd)))
+            Some((
+                s.name.clone(),
+                LocalShell {
+                    profile: s.id.clone(),
+                    command: s.command(cwd),
+                },
+            ))
         } else {
             None
         };
@@ -940,7 +977,7 @@ impl Client {
     fn start(
         &mut self,
         server: Option<Server>,
-        local: Option<(String, nexssh_core::LocalCommand)>,
+        local: Option<(String, LocalShell)>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -970,7 +1007,11 @@ impl Client {
             };
             (self.core.sessions.open(s, size, sink), title, true)
         } else if let Some((name, cmd)) = local {
-            (self.core.sessions.open_local(cmd, size, sink), name, false)
+            (
+                self.core.sessions.open_local(cmd.command, size, sink),
+                name,
+                false,
+            )
         } else {
             return;
         };
@@ -1237,6 +1278,11 @@ impl Client {
             }
             Message::Editors(editors) => self.editors = editors,
             Message::EditsChanged => cx.notify(),
+            Message::EditReady(req, id) => self.launch_file_editor(req, id),
+            Message::EditPrompt(req) => {
+                self.edit_prompts.push_back(req);
+                self.next_edit_prompt(w, cx);
+            }
             Message::Fonts(fonts) => {
                 self.terminal_font = fonts::resolve(Some(&fonts), &self.terminal_font).to_owned();
                 self.fonts = fonts
@@ -1270,6 +1316,9 @@ impl Client {
                     f.busy = false;
                     match result {
                         Ok((p, entries)) => {
+                            if f.last_error.take().as_deref() == Some(self.notice.as_str()) {
+                                self.notice.clear();
+                            }
                             self.location
                                 .update(cx, |field, cx| field.set_value(p.clone(), w, cx));
                             if f.path != p {
@@ -1283,7 +1332,10 @@ impl Client {
                             f.path = p;
                             f.entries = entries
                         }
-                        Err(e) => self.notice = e.to_string(),
+                        Err(e) => {
+                            self.notice = e.to_string();
+                            f.last_error = Some(self.notice.clone());
+                        }
                     }
                 }
             }
@@ -1336,6 +1388,8 @@ impl Client {
                             self.notice.clear();
                         }
                         if matches!(status, SessionStatus::Closed | SessionStatus::Disconnected) {
+                            self.edits.disconnected(t.id);
+                            self.edit_prompts.retain(|r| r.session != t.id);
                             self.integration.failed(
                                 t.id,
                                 message.clone().unwrap_or_else(|| "Disconnected".into()),
@@ -1424,13 +1478,17 @@ fn main() -> anyhow::Result<()> {
     if matches!(args.first().map(String::as_str), Some("mcp" | "--mcp")) {
         std::process::exit(agents::run_bridge())
     }
+    // Use the system locale until the saved UI language becomes available.
+    if let Some(lang) = nexssh_core::i18n::Lang::from_tag(i18n::resolve("system")) {
+        nexssh_core::i18n::set_language(lang);
+    }
     let smoke = args.iter().any(|a| a == "--smoke");
     let temp = smoke.then(tempfile::tempdir).transpose()?;
     let dir = temp
         .as_ref()
         .map(|d| d.path().to_owned())
         .or_else(nexssh_core::default_data_dir)
-        .ok_or_else(|| anyhow::anyhow!("Папка NexSSH недоступна"))?;
+        .ok_or_else(|| anyhow::anyhow!(ui("gpui.noData")))?;
     let launch = launch::Request::parse(args)?;
     let runtime = tokio::runtime::Runtime::new()?;
     #[cfg(windows)]
@@ -1446,7 +1504,6 @@ fn main() -> anyhow::Result<()> {
         logger::init();
         log::info!("NexSSH GPUI {}", env!("CARGO_PKG_VERSION"));
     }
-    nexssh_core::i18n::set_language(nexssh_core::i18n::Lang::Ru);
     let core = Arc::new(if smoke {
         Core::with_secrets(dir, nexssh_core::secrets::Secrets::in_memory())?
     } else {

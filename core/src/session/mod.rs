@@ -387,14 +387,45 @@ impl SessionManager {
         options: ExecOptions,
         on_output: impl FnMut(ExecStream, &[u8]),
     ) -> Result<ExecOutput> {
-        let handle = {
-            let live = lock(&self.shared.live);
-            let entry = live
-                .get(&id)
-                .ok_or_else(|| Error::Disconnected(i18n::not_connected()))?;
-            Arc::clone(&entry.handle)
-        };
+        let handle = self.ssh_handle(id, None)?;
         exec::run(&handle, command, options, on_output).await
+    }
+
+    /// The tab ID survives reconnects. A file permission dialog must only authorize
+    /// the transport it was shown for.
+    pub fn ssh_instance(&self, id: SessionId) -> Option<u64> {
+        lock(&self.shared.live).get(&id).map(|live| live.instance)
+    }
+
+    fn ssh_handle(
+        &self,
+        id: SessionId,
+        instance: Option<u64>,
+    ) -> Result<Arc<Handle<ClientHandler>>> {
+        lock(&self.shared.live)
+            .get(&id)
+            .filter(|live| instance.is_none_or(|n| n == live.instance))
+            .map(|live| Arc::clone(&live.handle))
+            .ok_or_else(|| Error::Disconnected(i18n::not_connected()))
+    }
+
+    pub(crate) async fn exec_for_edit(
+        &self,
+        id: SessionId,
+        instance: u64,
+        command: &str,
+        options: ExecOptions,
+    ) -> Result<ExecOutput> {
+        let handle = self.ssh_handle(id, Some(instance))?;
+        exec::run_channel_limited(
+            &handle,
+            command,
+            options,
+            None,
+            crate::edit::MAX_SIZE,
+            |_, _| {},
+        )
+        .await
     }
 
     /// Runs a command in its own interactive shell channel on the existing connection.
@@ -496,6 +527,7 @@ impl SessionManager {
 
 /// A connected session's SSH connection.
 pub(crate) struct Live {
+    instance: u64,
     /// The saved server it is (empty for quick connections).
     server_id: String,
     server_name: String,
@@ -518,9 +550,11 @@ impl Shared {
         server: &Server,
         handle: Arc<Handle<ClientHandler>>,
     ) {
+        static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
         lock(&self.live).insert(
             ctx.id,
             Live {
+                instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
                 server_id: server.id.clone(),
                 server_name: server.name.clone(),
                 server_address: crate::util::host_port(&server.host, server.port),

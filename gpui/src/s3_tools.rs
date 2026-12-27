@@ -229,19 +229,18 @@ pub(super) async fn call(app: &Host, caller: &Caller, name: &str, args: &Value) 
     }
 }
 fn local_file_path(path: &str) -> bool {
-    if path.chars().any(char::is_control) || !std::path::Path::new(path).is_absolute() {
-        return false;
-    }
+    let file = std::path::Path::new(path);
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
-        if !matches!(std::path::Path::new(path).components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
-            || path[2..].contains(':')
-        {
+        let Some(Component::Prefix(prefix)) = file.components().next() else {
+            return false;
+        };
+        if !matches!(prefix.kind(), Prefix::Disk(_)) || path[2..].contains(':') {
             return false;
         }
     }
-    true
+    file.is_absolute() && !path.chars().any(char::is_control)
 }
 async fn search(
     store: &dyn ObjectStore,
@@ -395,6 +394,22 @@ async fn perform(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn upload_requires_an_absolute_local_path() {
+        for path in ["", "relative/file", "/tmp/bad\nname", "C:\\bad\rname"] {
+            assert!(!local_file_path(path));
+        }
+        #[cfg(windows)]
+        {
+            assert!(local_file_path(r"C:\folder\one.txt"));
+            for path in [r"C:relative", r"C:\one.txt:other", r"\\host\share\file"] {
+                assert!(!local_file_path(path));
+            }
+        }
+        #[cfg(unix)]
+        assert!(local_file_path("/tmp/one.txt"));
+    }
+
     #[test]
     fn permissions() {
         let mut p = Profile {
