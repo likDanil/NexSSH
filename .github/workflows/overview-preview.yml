@@ -1,0 +1,35 @@
+name: GPUI overview screenshots
+
+on:
+  pull_request:
+    paths:
+      - 'gpui/src/overview.rs'
+      - 'gpui/tests/overview.py'
+      - '.github/workflows/overview-preview.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: gpui-release
+          workspaces: |
+            . -> target
+            gpui -> target
+      - run: cargo build --release --locked --manifest-path gpui/Cargo.toml
+      - run: python -m pip install Pillow paramiko
+      - run: python gpui/tests/overview.py gpui/target/release/nexssh-gpui.exe target/overview
+      - uses: actions/upload-artifact@v4
+        with:
+          name: overview-screenshots
+          path: target/overview/*.png
+          if-no-files-found: error

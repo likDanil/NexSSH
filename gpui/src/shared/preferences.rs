@@ -4,6 +4,9 @@ pub fn defaults() -> Value {
         "/settings_defaults.json"
     )))
     .expect("generated defaults");
+    defaults["overviewView"] = "cards".into();
+    defaults["overviewPins"] = serde_json::json!([]);
+    defaults["overviewPaused"] = false.into();
     defaults["startupMode"] = "normal".into();
     defaults["tunnelAutoStart"] = false.into();
     defaults["gpuAcceleration"] = false.into();

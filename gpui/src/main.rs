@@ -50,6 +50,7 @@ mod launch;
 mod layout;
 mod logger;
 mod monitor;
+mod overview;
 mod navigation;
 mod pane;
 mod preferences;
@@ -86,8 +87,9 @@ enum Message {
     #[cfg(windows)]
     Upload(SessionId, usize, String, Vec<std::path::PathBuf>),
     Agents(agents::Event),
-    Metrics(usize, Box<nexssh_core::metrics::Metrics>),
-    Probe(usize, monitor::Probe),
+    Metrics(usize, SessionId, Box<nexssh_core::metrics::Metrics>),
+    Probe(usize, SessionId, monitor::Probe),
+    Reachability(overview::Check),
     Event(usize, SessionEvent),
     Frame(usize),
     CheckUi,
@@ -247,7 +249,8 @@ struct Client {
     smoke: bool,
     checking: bool,
     cursor_visible: bool,
-    monitor: Option<tokio::task::JoinHandle<()>>,
+    monitors: Vec<tokio::task::JoinHandle<()>>,
+    overview: overview::Overview,
     epoch: usize,
     metrics: monitor::History,
     metric_hover: Option<usize>,
@@ -258,6 +261,9 @@ struct Client {
 }
 impl Drop for Client {
     fn drop(&mut self) {
+        for task in self.monitors.drain(..) {
+            task.abort();
+        }
         self.integration.shutdown();
         self.edits.stop_all();
         self.core.sessions.close_all();
@@ -467,7 +473,8 @@ impl Client {
                 .or_else(|| old["lineHeight"].as_f64())
                 .unwrap_or(1.25)
                 .clamp(1., 2.) as f32,
-            monitor: None,
+            monitors: Vec::new(),
+            overview: Default::default(),
             epoch: 0,
             links: Default::default(),
             metrics: Default::default(),
@@ -576,6 +583,7 @@ impl Client {
                 if view
                     .update_in(cx, |v, w, cx| {
                         v.tick_links(w, cx);
+                        v.overview_tick(w, cx);
                         v.activity_tick(w, cx);
                         if v.modal.is_none()
                             && w.is_window_active()
@@ -929,6 +937,8 @@ impl Client {
         self.metrics.retain(|other| other != id);
         if self.active == Some(id) {
             self.select(self.tabs.last().map(|t| t.id), w, cx)
+        } else if self.active.is_none() {
+            self.monitor_active();
         }
         cx.notify()
     }
@@ -1082,18 +1092,28 @@ impl Client {
         self.metric_hover = None;
         self.metrics
             .retain(|id| self.tabs.iter().any(|t| t.id == id));
-        if let Some(task) = self.monitor.take() {
-            task.abort()
+        for task in self.monitors.drain(..) {
+            task.abort();
         }
-        if !self.show_status {
+        let home = self.active.is_none();
+        if home && !self.overview_running() || !home && !self.show_status {
             return;
         }
-        let Some(tab) = self
-            .current()
-            .filter(|t| t.remote && t.status == SessionStatus::Connected)
-        else {
-            return;
+        // One worker per saved server on the overview. A terminal still monitors
+        // only its own session, including ad hoc connections.
+        let slots = if home {
+            self.servers.servers.iter().filter_map(|s| self.live_slot(s)).collect()
+        } else {
+            self.tabs.iter().position(|t| Some(t.id) == self.active
+                && t.remote && t.status == SessionStatus::Connected).into_iter().collect::<Vec<_>>()
         };
+        let permits = Arc::new(tokio::sync::Semaphore::new(4));
+        for index in slots {
+            self.monitors.push(self.watch_metrics(&self.tabs[index], permits.clone(), home));
+        }
+    }
+
+    fn watch_metrics(&self, tab: &Tab, permits: Arc<tokio::sync::Semaphore>, home: bool) -> tokio::task::JoinHandle<()> {
         let id = tab.id;
         let mode = tab
             .server
@@ -1106,7 +1126,7 @@ impl Client {
         let epoch = self.epoch;
         let tx = self.tx.clone();
         let core = self.core.clone();
-        self.monitor = Some(self.runtime.spawn(async move {
+        self.runtime.spawn(async move {
             use nexssh_core::model::ResourceMonitoring;
             // Do not probe a network CLI to identify it. Wait for the main shell's
             // greeting, unless the profile or the requested command already decides.
@@ -1117,14 +1137,18 @@ impl Client {
                 String::new()
             };
             let probe = monitor::Probe::decide(mode, profile_pty, agent_pty, &screen);
-            if tx.send(Message::Probe(epoch, probe)).await.is_err()
+            if tx.send(Message::Probe(epoch, id, probe)).await.is_err()
                 || probe != monitor::Probe::Linux
             {
                 return;
             }
             let mut first = true;
             loop {
-                let delay = match nexssh_core::metrics::read(&core.sessions, id).await {
+                let result = {
+                    let Ok(_permit) = permits.acquire().await else { return };
+                    nexssh_core::metrics::read(&core.sessions, id).await
+                };
+                let delay = match result {
                     Ok(m) => {
                         if mode == ResourceMonitoring::Auto && m.is_empty() {
                             // Avoid repeatedly sending unsupported commands.
@@ -1132,16 +1156,21 @@ impl Client {
                         }
                         let delay = monitor::interval(&m, first);
                         first = m.cpu.is_none();
-                        if tx.send(Message::Metrics(epoch, Box::new(m))).await.is_err() {
+                        if tx.send(Message::Metrics(epoch, id, Box::new(m))).await.is_err() {
                             break;
                         }
                         delay
                     }
                     Err(_) => monitor::retry(),
                 };
+                let delay = if home && !first {
+                    delay.max(Duration::from_secs(4))
+                } else {
+                    delay
+                };
                 tokio::time::sleep(delay).await;
             }
-        }));
+        })
     }
     fn receive(&mut self, m: Message, w: &mut Window, cx: &mut Context<Self>) {
         match m {
@@ -1272,9 +1301,10 @@ impl Client {
                 .detach();
             }
 
-            Message::Probe(epoch, probe) => {
+            Message::Reachability(check) => self.overview.receive(check),
+            Message::Probe(epoch, id, probe) => {
                 if epoch == self.epoch
-                    && let Some(t) = self.tabs.iter_mut().find(|t| Some(t.id) == self.active)
+                    && let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
                 {
                     if probe != monitor::Probe::Linux {
                         self.metrics.retain(|id| id != t.id);
@@ -1285,14 +1315,9 @@ impl Client {
                     }
                 }
             }
-            Message::Metrics(epoch, data) => {
-                if epoch != self.epoch {
-                    return;
-                }
-                if let Some(id) = self.active
-                    && self
-                        .current()
-                        .is_some_and(|t| t.status == SessionStatus::Connected)
+            Message::Metrics(epoch, id, data) => {
+                if epoch == self.epoch
+                    && self.tabs.iter().any(|t| t.id == id && t.status == SessionStatus::Connected)
                 {
                     self.metrics.update(id, *data);
                 }
@@ -1437,6 +1462,8 @@ impl Client {
                                 self.show_files()
                             }
                             self.monitor_active()
+                        } else if self.active.is_none() {
+                            self.monitor_active();
                         }
                     }
                     SessionEvent::Log { message, .. } => {

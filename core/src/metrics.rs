@@ -19,7 +19,7 @@ use crate::session::{SessionId, SessionManager};
 /// fish, csh): `;`, `echo` and `env` only, and `env` keeps `df`'s numbers unlocalized.
 const COMMAND: &str = "echo @stat; head -n 1 /proc/stat; echo @mem; cat /proc/meminfo; \
                        echo @load; cat /proc/loadavg; echo @uptime; cat /proc/uptime; \
-                       echo @df; env LC_ALL=C df -kP /";
+                       echo @net; cat /proc/net/dev; echo @df; env LC_ALL=C df -kP /";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +34,9 @@ pub struct Metrics {
     pub load: Option<[f64; 3]>,
     /// Seconds since the server started.
     pub uptime: Option<u64>,
+    /// Received and transmitted bytes across non-loopback interfaces.
+    #[serde(skip)]
+    pub network: Option<[u64; 2]>,
 }
 
 impl Metrics {
@@ -99,6 +102,13 @@ pub fn parse(text: &str) -> Metrics {
                     (secs >= 0.0).then_some(secs as u64)
                 });
             }
+            "net" => {
+                if let Some([rx, tx]) = interface_bytes(line) {
+                    let totals = metrics.network.get_or_insert([0, 0]);
+                    totals[0] = totals[0].saturating_add(rx);
+                    totals[1] = totals[1].saturating_add(tx);
+                }
+            }
             "df" => {
                 // The first line is the header (in the server's language when `env` is not
                 // there).
@@ -129,6 +139,15 @@ fn cpu(line: &str) -> Option<CpuTimes> {
         total: values.iter().sum(),
         idle: values[3] + values.get(4).copied().unwrap_or(0),
     })
+}
+
+fn interface_bytes(line: &str) -> Option<[u64; 2]> {
+    let (name, counters) = line.rsplit_once(':')?;
+    if name.trim() == "lo" {
+        return None;
+    }
+    let mut fields = counters.split_whitespace();
+    Some([fields.next()?.parse().ok()?, fields.nth(7)?.parse().ok()?])
 }
 
 fn load(line: &str) -> Option<[f64; 3]> {
@@ -244,6 +263,15 @@ SwapFree:        1572860 kB
 Filesystem     1024-blocks     Used Available Capacity Mounted on
 /dev/sda1         51290592 23547880  25104996      49% /
 ";
+
+    #[test]
+    fn network_ignores_loopback_and_malformed_rows() {
+        let m = parse(
+            "@net\nlo: 99 0 0 0 0 0 0 0 88\neth0: 12 0 0 0 0 0 0 0 6\neth1: 3 0 0 0 0 0 0 0 5\nwlan: 4",
+        );
+        assert_eq!(m.network, Some([15, 11]));
+        assert_eq!(parse("@net\nlo: 2 0 0 0 0 0 0 0 4").network, None);
+    }
 
     #[test]
     fn reads_a_linux_server() {

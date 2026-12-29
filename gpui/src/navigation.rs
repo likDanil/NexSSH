@@ -103,7 +103,7 @@ impl Client {
             v.save()
         })
     }
-    fn server_list(&self, side: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn server_list(&self, side: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut list = div()
             .id(if side { "side-list" } else { "home-list" })
             .overflow_y_scroll()
@@ -918,68 +918,12 @@ impl Client {
                     ),
             )
     }
-    pub fn home(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+    pub fn home(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let narrow = width < 740.;
         let add = self.tr("Добавить сервер", "Add Server");
         let primary = self.c("primary");
         if !self.servers.servers.is_empty() || !self.buckets.is_empty() {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .px(px(27.))
-                .pt(px(25.))
-                .pb(px(11.))
-                .child(
-                    row()
-                        .items_start()
-                        .h(px(58.))
-                        .flex_shrink_0()
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .text_size(px(20.))
-                                        .line_height(px(28.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(self.tr("Серверы", "Servers")),
-                                )
-                                .child(div().text_color(self.c("text-2")).child(format!(
-                                    "{} {}",
-                                    self.tr("Сохранено серверов", "Saved servers"),
-                                    self.servers.servers.len() + self.buckets.len()
-                                ))),
-                        )
-                        .child(
-                            self.btn(
-                                "home-s3",
-                                "globe",
-                                if narrow {
-                                    "S3"
-                                } else {
-                                    self.tr("Добавить S3-бакет", "Add S3 bucket")
-                                },
-                                cx,
-                                |v, w, cx| v.show_s3(w, cx),
-                            )
-                            .mr(px(6.))
-                            .bg(self.c("elevated"))
-                            .border_1()
-                            .border_color(self.c("control-border")),
-                        )
-                        .child(
-                            self.btn("home-add", "plus", add, cx, |v, w, cx| {
-                                v.dialog(Kind::Edit(Box::default()), w, cx)
-                            })
-                            .w(px(149.))
-                            .bg(self.c("elevated"))
-                            .border_1()
-                            .border_color(self.c("control-border")),
-                        ),
-                )
-                .child(self.server_list(false, cx));
+            return self.overview_page(width, cx);
         }
         let first = row()
             .child(self.btn("welcome-s3", "globe", "S3", cx, |v, w, cx| v.show_s3(w, cx)))

@@ -1118,7 +1118,7 @@ impl Client {
                             refresh |= self.active == Some(tab.id);
                         }
                     }
-                    if refresh {
+                    if refresh || self.active.is_none() {
                         self.monitor_active();
                     }
                     if m.connect_after {

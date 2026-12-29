@@ -335,7 +335,7 @@ impl Client {
                                         == nexssh_core::model::ResourceMonitoring::Auto
                                 }) {
                                     self.metrics.retain(|key| key != id);
-                                    if self.active == Some(id) {
+                                    if self.active.is_none() || self.active == Some(id) {
                                         self.monitor_active();
                                     }
                                 }
