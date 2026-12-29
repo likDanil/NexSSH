@@ -8,69 +8,63 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use serde::Deserialize;
-use std::{convert::Infallible, fs, io::BufReader, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use std::{convert::Infallible, net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket}, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinSet, time::timeout};
-use tokio_rustls::{TlsAcceptor, rustls::ServerConfig};
+const PORT: u16 = 7423;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy)]
 struct Lan {
-    bind: SocketAddr,
-    origin: String,
+    ip: Ipv4Addr,
+    mask: Ipv4Addr,
 }
 
 impl Lan {
-    fn validate(&self) -> Result<()> {
-        let url = url::Url::parse(&self.origin)?;
-        ensure!(url.scheme() == "https" && url.origin().ascii_serialization() == self.origin
-            && url.port_or_known_default() == Some(self.bind.port()) && self.bind.port() != 0,
-            "Expected an HTTPS origin with the listener port");
-        let private = match self.bind.ip() {
-            std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_loopback()
-                || ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]),
-            std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_loopback(),
-        };
-        ensure!(private, "Choose a specific LAN or VPN address");
-        Ok(())
+    fn available(self) -> bool {
+        let mask = u32::from(self.mask);
+        self.ip.is_private() && mask.leading_ones() == mask.count_ones()
+            && (8..=31).contains(&mask.count_ones())
+    }
+
+    fn permits(self, peer: IpAddr) -> bool {
+        let IpAddr::V4(ip) = peer else { return false; };
+        ip.is_private() && ((u32::from(ip) ^ u32::from(self.ip)) & u32::from(self.mask)) == 0
+    }
+
+    fn detect() -> Result<Self> {
+        // Ask the OS for its default source address. No datagram is sent.
+        let preferred = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok().and_then(|s| {
+            s.connect((Ipv4Addr::new(192, 0, 2, 1), 80)).ok()?;
+            Some(s.local_addr().ok()?.ip())
+        });
+        if_addrs::get_if_addrs()?.into_iter()
+            .filter(|i| i.is_oper_up() && !i.is_p2p())
+            .filter_map(|iface| {
+                let if_addrs::IfAddr::V4(v4) = iface.addr else { return None; };
+                let net = Self { ip: v4.ip, mask: v4.netmask };
+                net.available().then_some(net)
+            })
+            .max_by_key(|net| Some(IpAddr::V4(net.ip)) == preferred)
+            .context("No active private IPv4 network")
     }
 }
 
 pub(super) struct Listener {
     pub origin: String,
     socket: TcpListener,
-    tls: Option<TlsAcceptor>,
-}
-
-// Rotate persistent connections without interrupting a request in progress.
-macro_rules! serve {
-    ($server:expr, $stream:expr, $service:expr) => {{
-        let connection = $server.serve_connection(TokioIo::new($stream), $service);
-        tokio::pin!(connection);
-        if timeout(Duration::from_secs(75), &mut connection).await.is_err() {
-            connection.as_mut().graceful_shutdown();
-            let _ = timeout(Duration::from_secs(75), connection).await;
-        }
-    }};
+    network: Lan,
 }
 
 impl Listener {
-    pub fn bind(dir: &Path) -> Result<Self> {
-        let file = dir.join("remote.json");
-        let (addr, origin, tls) = if file.try_exists()? {
-            let lan: Lan = serde_json::from_slice(&fs::read(file)?)?;
-            lan.validate()?;
-            let pem = |name: &str| fs::File::open(dir.join(name)).map(BufReader::new);
-            let certs = rustls_pemfile::certs(&mut pem("remote.pem")?).collect::<std::io::Result<Vec<_>>>()?;
-            let key = rustls_pemfile::private_key(&mut pem("remote-key.pem")?)?.context("Missing TLS key")?;
-            let config = ServerConfig::builder().with_no_client_auth().with_single_cert(certs, key)?;
-            (lan.bind, lan.origin, Some(TlsAcceptor::from(Arc::new(config))))
-        } else {
-            ("127.0.0.1:7423".parse()?, "http://127.0.0.1:7423".to_owned(), None)
-        };
+    pub fn bind() -> Result<Self> {
+        let network = Lan::detect()?;
+        let addr = SocketAddr::from((network.ip, PORT));
         let socket = std::net::TcpListener::bind(addr)?;
         socket.set_nonblocking(true)?;
-        Ok(Self { socket: TcpListener::from_std(socket)?, origin, tls })
+        Ok(Self {
+            origin: format!("http://{addr}"),
+            socket: TcpListener::from_std(socket)?,
+            network,
+        })
     }
 
     pub async fn run(self, tx: Sender<Message>, generation: u64) {
@@ -85,7 +79,8 @@ impl Listener {
                         tokio::time::sleep(Duration::from_millis(500)).await;
                         continue;
                     };
-                    let (origin, tls, tx) = (origin.clone(), self.tls.clone(), tx.clone());
+                    if !self.network.permits(peer.ip()) { continue; }
+                    let (origin, tx) = (origin.clone(), tx.clone());
                     let transfers = transfers.clone();
                     tasks.spawn(async move {
                         // Reuse a browser connection across refreshes; bound idle connections.
@@ -99,12 +94,11 @@ impl Listener {
                         let mut server = http1::Builder::new();
                         server.max_buf_size(32768).timer(TokioTimer::new())
                             .header_read_timeout(Duration::from_secs(15));
-                        if let Some(tls) = tls {
-                            if let Ok(Ok(socket)) = timeout(Duration::from_secs(8), tls.accept(stream)).await {
-                                serve!(server, socket, service);
-                            }
-                        } else {
-                            serve!(server, stream, service);
+                        let connection = server.serve_connection(TokioIo::new(stream), service);
+                        tokio::pin!(connection);
+                        if timeout(Duration::from_secs(75), &mut connection).await.is_err() {
+                            connection.as_mut().graceful_shutdown();
+                            let _ = timeout(Duration::from_secs(75), connection).await;
                         }
                     });
                 }
@@ -207,10 +201,20 @@ mod tests {
         assert!(!allowed(&request("127.0.0.1:7423", origin, ""), origin));
     }
     #[test]
-    fn no_plaintext_lan_or_wildcard() {
-        let lan = |ip: &str, origin: &str| Lan { bind: ip.parse().unwrap(), origin: origin.into() };
-        assert!(lan("192.168.0.8:7423", "https://pc.example:7423").validate().is_ok());
-        assert!(lan("192.168.0.8:7423", "http://pc.example:7423").validate().is_err());
-        assert!(lan("0.0.0.0:7423", "https://pc.example:7423").validate().is_err());
+    fn only_peers_in_the_selected_lan_can_connect() {
+        let lan = Lan { ip: Ipv4Addr::new(192, 168, 0, 8), mask: Ipv4Addr::new(255, 255, 254, 0) };
+        assert!(lan.available());
+        for addr in ["192.168.0.8", "192.168.0.72", "192.168.1.100"] {
+            assert!(lan.permits(addr.parse().unwrap()));
+        }
+        for addr in ["192.168.2.1", "10.0.0.1", "127.0.0.1", "203.0.113.1", "::1"] {
+            assert!(!lan.permits(addr.parse().unwrap()));
+        }
+        for addr in ["0.0.0.0", "127.0.0.1", "169.254.1.1", "203.0.113.1"] {
+            assert!(!Lan { ip: addr.parse().unwrap(), ..lan }.available());
+        }
+        for mask in ["0.0.0.0", "255.0.255.0", "255.255.255.255"] {
+            assert!(!Lan { mask: mask.parse().unwrap(), ..lan }.available());
+        }
     }
 }

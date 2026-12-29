@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright
 assets = Path(__file__).resolve().parents[1] / 'src/remote/web'
 out = Path('target/remote')
 out.mkdir(exist_ok=True, parents=True)
-base = 'http://127.0.0.1:7423'
+base = 'http://192.168.1.20:7423'
 graph = [[[i*2, v] for i, v in enumerate(
     [13,12,12,10,11,10,4,9,8,12,11,10,12,10,10,9,11,6,9,8,9,8,9,4,6,3,6,6,8,7,8])]]
 def server(uid, name, cpu, ram, disk, rate):
@@ -63,6 +63,9 @@ with sync_playwright() as p:
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.route('**/*', route)
     page.goto(base)
+    assert not page.evaluate('window.isSecureContext')
+    shot_path = out / 'pair.png'
+    page.screenshot(path=shot_path, animations='disabled')
     def click(action):
         page.locator('[data-a="'+action+'"]').first.click()
     def shot(name):

@@ -12,13 +12,15 @@ impl Client {
             panel.stop();
         } else {
             let _guard = self.runtime.enter();
-            match Listener::bind(&self.core.data_dir) {
-                Err(error) => panel.error = format!("NexSSH Remote · {error}"),
+            match Listener::bind() {
+                Err(error) => panel.error = if self.english {
+                    format!("Check your Wi-Fi or Ethernet connection and port 7423. {error}")
+                } else {
+                    format!("Проверьте подключение к Wi-Fi или Ethernet и доступность порта 7423. {error}")
+                },
                 Ok(listener) => {
                     panel.origin = listener.origin.clone();
-                    if panel.origin.starts_with("https://") {
-                        panel.qr = QrCode::encode_text(&panel.origin, QrCodeEcc::Medium).ok().map(Arc::new);
-                    }
+                    panel.qr = QrCode::encode_text(&panel.origin, QrCodeEcc::Medium).ok().map(Arc::new);
                     panel.task = Some(self.runtime.spawn(listener.run(self.tx.clone(), panel.generation)));
                 }
             }
@@ -30,25 +32,20 @@ impl Client {
         let panel = &self.remote_panel;
         let on = panel.task.is_some();
         let label = if on { self.tr("Остановить", "Stop") } else { self.tr("Запустить", "Start") };
-        let hint = self.tr("Работает до выхода из NexSSH. Запуск вручную.", "Stops when you quit NexSSH. Manual start.");
+        let hint = self.tr("Локальная сеть · HTTP без шифрования", "Local network · Unencrypted HTTP");
         let mut body = div().flex().flex_col().gap(px(10.)).child(self.setting("NexSSH Remote", hint,
             self.btn("remote-toggle", "", label, cx, |v, _, cx| v.toggle_remote(cx))
                 .bg(self.c(if on { "elevated" } else { "active" }))));
         if !panel.error.is_empty() {
             body = body.child(div().text_color(self.c("red")).child(panel.error.clone()));
         }
-        if panel.qr.is_none() {
-            body = body.child(div().text_size(px(13.)).text_color(self.c("text-2"))
-                .child(self.tr("По умолчанию доступ только с этого ПК. Для телефона настройте HTTPS в папке данных и перезапустите Remote.",
-                    "Local PC only by default. For a phone, configure HTTPS in the data folder and restart Remote.")))
-                .child(crate::layout::row().gap(px(8.))
-                    .child(self.btn("remote-folder", "folder", self.tr("Папка данных", "Data folder"), cx,
-                        |v, _, _| { let _ = open::that_detached(&v.core.data_dir); }).bg(self.c("elevated")))
-                    .child(self.btn("remote-guide", "external", self.tr("Настройка HTTPS", "HTTPS setup"), cx,
-                        |_, _, _| { let _ = open::that_detached("https://github.com/likDanil/NexSSH/blob/feature/nexssh-remote/gpui/docs/remote.md"); })));
+        if !on {
+            return body.child(div().text_size(px(13.)).text_color(self.c("text-2"))
+                .child(self.tr(
+                    "Подключите телефон к домашней сети. Нажмите «Запустить» и отсканируйте QR-код. Используйте только доверенную сеть. Трафик можно перехватить.",
+                    "Connect your phone to the home network. Click Start and scan the QR code. Use only a trusted network. Traffic can be intercepted.")));
         }
-        if !on { return body; }
-        body = body.child(self.setting(&panel.origin, self.tr("Адрес панели", "Panel address"),
+        body = body.child(self.setting(&panel.origin, self.tr("Адрес в домашней сети", "Home network address"),
             self.btn("remote-open", "external", self.tr("Открыть", "Open"), cx,
             |v, _, _| { let _ = open::that_detached(&v.remote_panel.origin); }).bg(self.c("elevated"))));
         if let Some(device) = panel.device.as_ref().filter(|d| !d.expired(Instant::now())) {
@@ -108,7 +105,8 @@ impl Client {
                             }
                         }
                     }
-                }).size_full()));
+                }).size_full()))
+                .child(self.tr("Сканируйте код на телефоне в той же сети", "Scan on your phone on the same network"));
         } else {
             body = body.child(self.tr("Откройте панель и нажмите «Подключить устройство».", "Open the panel and select Pair device."));
         }

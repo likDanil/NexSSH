@@ -1,5 +1,4 @@
-"""Exercise the embedded HTTPS listener against a disposable Windows profile."""
-from datetime import datetime, timedelta, timezone
+"""Exercise the automatic LAN HTTP listener against a disposable Windows profile."""
 from pathlib import Path
 import base64
 import ctypes
@@ -8,40 +7,25 @@ import psutil
 import ipaddress
 import json
 import socket
-import ssl
 import sys
 import tempfile
 import time
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
 from profile_ui import client
 from visual import capture, click, profile, user, wait_for
 from ssh_fixture import Server
 
-host = '127.0.0.1'
-with socket.socket() as sock:
-    sock.bind((host, 0))
-    port = sock.getsockname()[1]
-origin = f'https://{host}:{port}'
-
-
-def tls(path):
-    # Trust only the temporary test certificate in this client.
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, 'Remote fixture')])
-    now = datetime.now(timezone.utc)
-    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
-            .public_key(key.public_key()).serial_number(x509.random_serial_number())
-            .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(hours=1))
-            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(host))]), False)
-            .sign(key, hashes.SHA256()))
-    (path / 'remote.pem').write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    (path / 'remote-key.pem').write_bytes(key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-    (path / 'remote.json').write_text(json.dumps({'origin':origin, 'bind':f'{host}:{port}'}))
-    return ssl.create_default_context(cafile=str(path / 'remote.pem'))
+def lan_address(hwnd):
+    pid = ctypes.c_ulong()
+    user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    sockets = psutil.Process(pid.value).net_connections(kind='tcp4')
+    matches = [s.laddr.ip for s in sockets if s.status == psutil.CONN_LISTEN and s.laddr.port == 7423]
+    if not matches:
+        return None
+    assert len(matches) == 1
+    ip = ipaddress.IPv4Address(matches[0])
+    assert ip.is_private and not (ip.is_loopback or ip.is_unspecified or ip.is_link_local)
+    return str(ip)
 
 
 def sample(hwnd, phase):
@@ -59,11 +43,11 @@ def run(binary, path, out, fixture):
     prefs = json.loads(settings.read_text())
     prefs.update(sidebarAutoHide=False)
     settings.write_text(json.dumps(prefs))
-    ctx = tls(path)
-    def call(op, token='', code=200, source=origin, data=None, **fields):
-        conn = http.client.HTTPSConnection(host, port, context=ctx, timeout=5)
+    port = 7423
+    def call(op, token='', code=200, source=None, data=None, **fields):
+        conn = http.client.HTTPConnection(host, port, timeout=5)
         meta = json.dumps(dict(op=op, **fields)).encode()
-        headers = {'Origin':source, 'X-NexSSH':'1', 'Content-Type':'application/json',
+        headers = {'Origin':source or origin, 'X-NexSSH':'1', 'Content-Type':'application/json',
                    'Authorization':'Bearer '+token}
         if data is not None:
             headers['X-File'] = base64.b64encode(meta).decode()
@@ -83,8 +67,17 @@ def run(binary, path, out, fixture):
         click(hwnd, 100, 538)
         width = capture(hwnd).width
         toggle = min(width - 82, (width + 246) // 2 + 346)
+        assert not lan_address(hwnd)
         sample(hwnd, 'off')
         click(hwnd, toggle, 178)
+        host = wait_for(lambda: lan_address(hwnd), 'No LAN listener')
+        origin = f'http://{host}:{port}'
+        assert not (path / 'remote.json').exists()
+        conn = http.client.HTTPConnection(host, port, timeout=5)
+        conn.request('GET', '/')
+        home = conn.getresponse()
+        assert home.status == 200 and b'NexSSH Remote' in home.read()
+        conn.close()
         sample(hwnd, 'listening')
         capture(hwnd).save(out / 'remote-settings.png')
         call('pair', code=403, source='https://different.invalid')

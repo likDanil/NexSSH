@@ -82,7 +82,7 @@ function showPair(code=''){
   set(page,'<section class="welcome card">'+tile(code?'shield':'phone')+'<h1>'+
     (code?t('Сверьте код','Check your code'):t('Подключение к ПК','Connect to your PC'))+'</h1>'+
     (code?'<div class="code">'+esc(code)+'</div><p>'+t('Сверьте цифры и подтвердите устройство в настройках NexSSH Remote на ПК. Код действует 90 секунд.','Match these digits and allow the device in NexSSH Remote settings on your PC within 90 seconds.')+'</p>'+btn('logout',t('Отменить','Cancel'),'secondary wide'):
-      '<p>'+t('Откройте настройки NexSSH Remote на компьютере. После запроса вы сможете выбрать, к чему дать доступ.','Open NexSSH Remote settings on your PC. Choose which features this device can access after pairing.')+'</p>'+btn('pair',t('Подключить устройство','Pair device'),'primary wide'))+'</section>')
+      '<p>'+t('Подтвердите подключение на ПК в настройках NexSSH Remote. Данные передаются по HTTP без шифрования.','Confirm the device in NexSSH Remote settings on your PC. HTTP traffic is unencrypted.')+'</p>'+btn('pair',t('Подключить устройство','Pair device'),'primary wide'))+'</section>')
 }
 function badge(label){return '<span class="badge"><i class="dot"></i>'+label+'</span>'}
 function graph(lines){
@@ -238,13 +238,13 @@ function dialog(label,body){
   if(!sheet.open)sheet.showModal()
 }
 function device(){
-  dialog(t('Доступ устройства','Device access'),'<p>'+esc(location.host)+'</p>'+
+  dialog(t('Доступ устройства','Device access'),'<p>'+esc(location.origin)+'</p>'+
     Object.keys(state.access).map(a=>'<div class="item"><div class="flex">'+accessName(a)+'</div>'+(state.access[a]?badge(t('Разрешено','Allowed')):'—')+'</div>').join('')+
     '<p>'+t('Права меняются при новом подключении на ПК.','Pair again to change permissions on your PC.')+'</p>'+btn('logout',t('Завершить сеанс','Sign out'),'danger wide'))
 }
 function events(){
   dialog(t('Уведомления','Notifications'),'<p>'+t('Новые события приходят, пока панель открыта на экране.','New events arrive while this page is visible.')+'</p>'+
-    ('Notification' in window&&Notification.permission==='default'?btn('notify',t('Разрешить уведомления','Enable notifications'),'secondary wide'):'')+
+    (window.isSecureContext&&'serviceWorker' in navigator&&'Notification' in window&&Notification.permission==='default'?btn('notify',t('Разрешить уведомления','Enable notifications'),'secondary wide'):'')+
     (alerts.map(a=>'<div class="item"><span class="flex">'+esc(a.message)+'</span><small>'+clock(a.at)+'</small></div>').join('')||empty('bell',t('Новых событий нет','No new events'))))
   seen=true;render()
 }
@@ -396,6 +396,6 @@ document.addEventListener('submit',e=>{
 })
 document.addEventListener('visibilitychange',()=>{nextState=0;schedule(0)})
 window.addEventListener('online',()=>schedule(0))
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{})
+if(window.isSecureContext&&'serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{})
 if(key) sync()
 else showPair()
