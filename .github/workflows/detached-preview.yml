@@ -41,21 +41,12 @@ jobs:
             . -> target
             gpui -> target
       - run: cargo build --release --locked --manifest-path gpui/Cargo.toml
-      - run: python -m pip install Pillow paramiko
+      - run: python -m pip install Pillow paramiko psutil
       - run: python gpui/tests/detached.py gpui/target/release/nexssh-gpui.exe target/detached
       - run: python gpui/tests/detached_s3.py gpui/target/release/nexssh-gpui.exe target/detached
         if: success() || failure()
       - run: python gpui/tests/remote_native.py gpui/target/release/nexssh-gpui.exe target/detached
         if: success() || failure()
-      - name: Inspect test profile layout
-        if: always()
-        shell: bash
-        run: |
-          for file in target/detached/remote-*.png; do
-            if test -f "$file"; then
-              base64 -w 4000 "$file" | sed "s/^/image-$(basename "$file")=/"
-            fi
-          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
