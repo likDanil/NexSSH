@@ -202,6 +202,20 @@ pub(super) struct Summary {
 }
 
 impl History {
+    // Invalidate the status cache once when a server stops sending readings.
+    // Preserve the hour trend until the session itself is closed.
+    pub fn expire(&mut self) -> bool {
+        let mut expired = false;
+        for (id, reading) in &mut self.readings {
+            if reading.as_ref().and_then(|r| r.history.back()).is_some_and(|s| s.at.elapsed() > STALE) {
+                *reading = None;
+                self.formatted.insert(*id, Default::default());
+                expired = true;
+            }
+        }
+        expired
+    }
+
     pub fn summary(&self, id: SessionId, english: bool, hour: bool) -> Option<Summary> {
         let r = self.readings.get(&id)?.as_ref()?;
         let now = Instant::now();

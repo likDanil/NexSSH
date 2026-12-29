@@ -11,8 +11,9 @@ use std::time::Instant;
 #[derive(Default)]
 pub(super) struct Overview {
     checks: HashMap<String, Check>,
-    batch: Option<tokio::task::JoinHandle<()>>,
+    pub(super) batch: Option<tokio::task::JoinHandle<()>>,
     hidden: bool,
+    narrow_list: bool,
     hour: bool,
     pinned_only: bool,
 }
@@ -52,7 +53,9 @@ impl Client {
     }
 
     pub(super) fn overview_running(&self) -> bool {
-        !self.overview.hidden && !self.options.boolean("overviewPaused")
+        !self.overview.hidden
+            && !self.overview.narrow_list
+            && !self.options.boolean("overviewPaused")
             && self.options.text("overviewView") != "list"
     }
 
@@ -61,9 +64,13 @@ impl Client {
             return;
         }
         let hidden = window_frame::is_hidden(w);
-        if self.overview.hidden != hidden {
+        let width = self.viewport_width - if self.sidebar { self.sidebar_width } else { 0. } - 12.;
+        let narrow_list = width < 410.;
+        if self.overview.hidden != hidden || self.overview.narrow_list != narrow_list {
             self.overview.hidden = hidden;
+            self.overview.narrow_list = narrow_list;
             self.monitor_active();
+            cx.notify();
         }
         let before = self.overview.checks.len();
         self.overview.checks.retain(|_, c| c.at.elapsed().as_secs() < 60);
@@ -71,7 +78,7 @@ impl Client {
             self.overview.batch = None;
             cx.notify();
         }
-        if !hidden && (before != self.overview.checks.len() || !self.monitors.is_empty()) {
+        if !hidden && (before != self.overview.checks.len() || self.metrics.expire()) {
             cx.notify();
         }
     }
@@ -229,10 +236,12 @@ impl Client {
     fn overview_card(&self, s: &Server, cx: &mut Context<Self>) -> Div {
         let (label, color) = self.dashboard_status(s);
         let live = self.live_slot(s);
-        let info = live.and_then(|i| self.metrics.summary(self.tabs[i].id, self.english, self.overview.hour));
+        let info = live
+            .filter(|_| self.overview_running())
+            .and_then(|i| self.metrics.summary(self.tabs[i].id, self.english, self.overview.hour));
         let mut card = div().flex_1().min_w_0().rounded(px(11.)).border_1()
             .border_color(self.c("border")).bg(self.c("elevated"))
-            .child(row().p(px(14.)).gap(px(7.)).child(self.overview_identity(s))
+            .child(row().px(px(14.)).py(px(10.)).gap(px(7.)).child(self.overview_identity(s))
                 .child(div().rounded_full().size(px(6.)).bg(color))
                 .child(div().text_size(px(12.)).text_color(color).child(label)));
         if let Some(d) = info {
@@ -241,14 +250,14 @@ impl Client {
             } else {
                 self.tr("За минуту", "Last minute")
             };
-            card = card.child(div().px(px(14.)).h(px(137.))
+            card = card.child(div().px(px(14.)).h(px(129.))
                 .child(row().justify_between().text_size(px(12.))
                     .child(format!("CPU   {}", d.cpu))
                     .child(div().text_color(self.c("text-3")).child(range)))
                 .child(spark(d.graph, self.c("green")))
                 .child(row().gap(px(14.)).child(self.usage_bar("RAM", d.memory))
                     .child(self.usage_bar(self.tr("Диск", "Disk"), d.disk)))
-                .child(row().mt(px(10.)).gap(px(6.)).text_size(px(11.)).text_color(self.c("text-2"))
+                .child(row().mt(px(7.)).gap(px(6.)).text_size(px(11.)).text_color(self.c("text-2"))
                     .child(div().flex_1().truncate().child(d.network))
                     .child(div().truncate().child(d.uptime))));
         } else {
@@ -263,7 +272,7 @@ impl Client {
             } else {
                 self.tr("Откройте SSH для просмотра нагрузки", "Open SSH to view resource usage")
             };
-            card = card.child(div().h(px(137.)).px(px(12.)).flex().flex_col()
+            card = card.child(div().h(px(129.)).px(px(12.)).flex().flex_col()
                 .justify_center().items_center().gap(px(9.)).text_size(px(12.)).text_color(self.c("text-2"))
                 .child(icon("activity").size(px(24.)).text_color(self.c("text-3")))
                 .child(div().text_center().child(hint))
@@ -275,7 +284,9 @@ impl Client {
 
     fn overview_table_row(&self, s: &Server, width: f32, cx: &mut Context<Self>) -> Div {
         let (label, color) = self.dashboard_status(s);
-        let info = self.live_slot(s).and_then(|i| self.metrics.summary(self.tabs[i].id, self.english, false));
+        let info = self.live_slot(s)
+            .filter(|_| self.overview_running())
+            .and_then(|i| self.metrics.summary(self.tabs[i].id, self.english, false));
         let dash = || "—".to_owned();
         let mut content = row().h(px(58.)).gap(px(10.)).px(px(10.)).border_b_1()
             .border_color(self.c("border")).child(self.overview_identity(s))
@@ -286,8 +297,8 @@ impl Client {
             (2, info.as_ref().and_then(|d| d.disk.as_ref().map(|m| m.0.clone()))),
             (3, info.as_ref().map(|d| d.uptime.clone())),
         ] {
-            if width >= [560., 690., 810., 950.][k] {
-                content = content.child(div().w(px(if k == 0 { 52. } else { 112. }))
+            if width >= [560., 670., 770., 895.][k] {
+                content = content.child(div().w(px(if k == 0 { 45. } else { 99. }))
                     .text_size(px(12.)).truncate().child(val.unwrap_or_else(dash)));
             }
         }
@@ -295,7 +306,7 @@ impl Client {
     }
 
     pub(super) fn overview_page(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let narrow = width < 640.;
+        let narrow = width < 700.;
         let view = self.options.text("overviewView");
         let list = view == "list" || width < 410.;
         let table = view == "table" && width >= 560.;
@@ -363,8 +374,8 @@ impl Client {
                 .text_size(px(12.)).child(div().flex_1().child(self.tr("Сервер", "Server")))
                 .child(div().w(px(100.)).child(self.tr("Состояние", "Status")));
             for (k, name) in ["CPU", "RAM", self.tr("Диск", "Disk"), self.tr("Аптайм", "Uptime")].into_iter().enumerate() {
-                if width >= [560., 690., 810., 950.][k] {
-                    header = header.child(div().w(px(if k == 0 { 52. } else { 112. })).child(name));
+                if width >= [560., 670., 770., 895.][k] {
+                    header = header.child(div().w(px(if k == 0 { 45. } else { 99. })).child(name));
                 }
             }
             scroll = scroll.child(header.child(div().w(px(120.))));
@@ -389,7 +400,7 @@ impl Client {
                 .child(self.tr("Нет закреплённых серверов", "No pinned servers")));
         }
         let query = self.filter.read(cx).value().to_lowercase();
-        for p in self.buckets.iter().filter(|p| p.matches(&query)) {
+        for p in self.buckets.iter().filter(|p| !self.overview.pinned_only && p.matches(&query)) {
             let open = p.clone();
             let edit = p.clone();
             scroll = scroll.child(row().gap(px(8.)).py(px(6.))
@@ -404,7 +415,7 @@ impl Client {
 }
 
 fn spark(runs: Vec<Vec<(f64, f64)>>, color: Rgba) -> Div {
-    div().h(px(51.)).w_full().py(px(6.)).overflow_hidden().child(canvas(
+    div().h(px(48.)).w_full().py(px(6.)).overflow_hidden().child(canvas(
         |_, _, _| {},
         move |bounds, _, w, _| {
             let pos = |x: f64, y: f64| bounds.origin + point(
@@ -423,7 +434,8 @@ fn spark(runs: Vec<Vec<(f64, f64)>>, color: Rgba) -> Div {
                 let mut line = PathBuilder::stroke(px(1.5));
                 fill.move_to(pos(run[0].0, 16.));
                 line.move_to(pos(run[0].0, run[0].1));
-                for &(x, y) in &run {
+                fill.line_to(pos(run[0].0, run[0].1));
+                for &(x, y) in &run[1..] {
                     fill.line_to(pos(x, y));
                     line.line_to(pos(x, y));
                 }
@@ -442,7 +454,7 @@ fn spark(runs: Vec<Vec<(f64, f64)>>, color: Rgba) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Check, Duration, Instant, Overview, ResourceMonitoring, Server, direct};
 
     #[test]
     fn tcp_checks_respect_disabled_monitoring_and_jump_hosts() {

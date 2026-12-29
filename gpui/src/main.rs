@@ -1096,7 +1096,12 @@ impl Client {
             task.abort();
         }
         let home = self.active.is_none();
-        if home && !self.overview_running() || !home && !self.show_status {
+        if (!home || !self.overview_running())
+            && let Some(batch) = self.overview.batch.take()
+        {
+            batch.abort();
+        }
+        if (home && !self.overview_running()) || (!home && !self.show_status) {
             return;
         }
         // One worker per saved server on the overview. A terminal still monitors
@@ -1109,11 +1114,17 @@ impl Client {
         };
         let permits = Arc::new(tokio::sync::Semaphore::new(4));
         for index in slots {
-            self.monitors.push(self.watch_metrics(&self.tabs[index], permits.clone(), home));
+            let task = self.watch_metrics(&self.tabs[index], permits.clone(), home);
+            self.monitors.push(task);
         }
     }
 
-    fn watch_metrics(&self, tab: &Tab, permits: Arc<tokio::sync::Semaphore>, home: bool) -> tokio::task::JoinHandle<()> {
+    fn watch_metrics(
+        &self,
+        tab: &Tab,
+        permits: Arc<tokio::sync::Semaphore>,
+        home: bool,
+    ) -> tokio::task::JoinHandle<()> {
         let id = tab.id;
         let mode = tab
             .server

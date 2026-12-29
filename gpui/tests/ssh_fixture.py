@@ -45,7 +45,8 @@ def payload():
 
 
 class Fixture:
-    def __init__(self, shell_output=b"METRICS_FIXTURE_TERMINAL\r\n"):
+    def __init__(self, shell_output=b"METRICS_FIXTURE_TERMINAL\r\n", metrics=None):
+        self.metrics = metrics
         self.shell_output = shell_output
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
@@ -116,6 +117,8 @@ class Fixture:
                 def reply():
                     if self.user == "unsupported":
                         payload = b"not a Linux server\n"
+                    elif fixture.metrics:
+                        payload = fixture.metrics(self.user, number)
                     else:
                         busy, memory, disk, free = (20, 3, 20, 40) if self.user == "first" else (95, 6, 36, 4)
                         payload = (f"@stat\ncpu {number * busy} 0 0 {number * (100-busy)} 0 0 0 0\n"
