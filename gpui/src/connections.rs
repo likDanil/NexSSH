@@ -10,7 +10,6 @@ pub struct Controls {
     pub color: String,
     pub editing: Policy,
     pub expanded: bool,
-    pub folds: u8,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]

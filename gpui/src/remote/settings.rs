@@ -96,11 +96,6 @@ impl Client {
                 cx, |v, _, cx| { v.save_vpn(true, cx); }).bg(self.c("elevated")))))
     }
 
-    fn remote_card(&self) -> Div {
-        div().w_full().flex().flex_col().flex_shrink_0().px(px(16.)).rounded(px(12.))
-            .border_1().border_color(self.c("border")).bg(self.c("surface"))
-    }
-
     pub(crate) fn remote_qr_overlay(&self, cx: &mut Context<Self>) -> Div {
         let backdrop = div().absolute().inset_0().occlude().bg(rgba(0x000000a6))
             .flex().items_center().justify_center()
@@ -147,7 +142,7 @@ impl Client {
         let on = panel.task.is_some();
         let label = if on { self.tr("Остановить", "Stop") } else { self.tr("Запустить", "Start") };
         let color = self.c(if on { "green" } else { "text-2" });
-        let mut connection = self.remote_card().child(row().h(px(62.)).gap(px(12.))
+        let mut connection = self.settings_card().child(row().h(px(62.)).gap(px(12.))
             .child(row().size(px(34.)).justify_center().rounded(px(10.)).bg(Hsla::from(color).opacity(0.12))
                 .child(icon("globe").text_color(color)))
             .child(div().flex_1().min_w_0()
@@ -233,7 +228,7 @@ impl Client {
             }
         }
         let body = self.trusted_devices(body, cx);
-        let options = self.remote_options(self.remote_card(), cx);
+        let options = self.remote_options(self.settings_card(), cx);
         body.child(div().mt(px(12.)).font_weight(FontWeight::SEMIBOLD)
             .child(self.tr("Запуск и доступ", "Startup and access"))).child(options)
     }
@@ -262,7 +257,7 @@ impl Client {
                 .rounded(px(6.)).px(px(7.)).child((devices.len()+usize::from(temporary.is_some())).to_string())));
         if let Some(d) = temporary {
             let code = d.code.clone();
-            body = body.child(self.remote_card().child(self.setting(
+            body = body.child(self.settings_card().child(self.setting(
                 &format!("{}  ·  {}", d.name, d.peer), &self.remote_scopes(d.access.unwrap()),
                 self.btn("remote-end-session", "", self.tr("Отключить", "Disconnect"), cx,
                     move |v, _, _| v.remote_panel.decide(&code, false)).bg(self.c("elevated")))));

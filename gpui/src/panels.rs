@@ -98,6 +98,11 @@ impl Client {
         }
         tabs
     }
+    pub(crate) fn settings_card(&self) -> Div {
+        div().w_full().flex().flex_col().flex_shrink_0().px(px(16.)).rounded(px(12.))
+            .border_1().border_color(self.c("border")).bg(self.c("surface"))
+    }
+
     pub(crate) fn setting(&self, label: &str, detail: &str, control: impl IntoElement) -> Div {
         let prefs = self
             .modal
