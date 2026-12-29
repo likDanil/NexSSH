@@ -5,7 +5,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[cfg(windows)]
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::Gdi::ScreenToClient,
+    Graphics::Gdi::{ClientToScreen, CreateRoundRectRgn, DeleteObject, ScreenToClient, SetWindowRgn},
     UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
 };
 
@@ -36,12 +36,52 @@ pub fn install(_w: &Window) -> bool {
 #[cfg(windows)]
 const CAPTION_ONLY: usize = 2;
 
-/// File windows share the main frame's native dragging and resize borders only.
+pub(crate) const FILE_RADIUS: i32 = 12;
+
+/// Match the visible GPUI border even when the OS reserves invisible resize margins.
+#[cfg(windows)]
+fn shape_file_window(hwnd: HWND) {
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            return;
+        }
+        if IsZoomed(hwnd).as_bool() {
+            SetWindowRgn(hwnd, None, true);
+            return;
+        }
+
+        let mut frame = RECT::default();
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        if GetWindowRect(hwnd, &mut frame).is_err()
+            || GetClientRect(hwnd, &mut client).is_err()
+            || !ClientToScreen(hwnd, &mut origin).as_bool()
+            || client.right <= 0 || client.bottom <= 0
+        {
+            return;
+        }
+        let x = origin.x - frame.left;
+        let y = origin.y - frame.top;
+        let diameter = (2 * FILE_RADIUS * GetDpiForWindow(hwnd) as i32 + 48) / 96;
+        // GDI excludes the final row and column of a round rect.
+        let region = CreateRoundRectRgn(
+            x, y, x + client.right + 1, y + client.bottom + 1, diameter, diameter,
+        );
+        // Ownership transfers to Windows only on success.
+        if !region.is_invalid() && SetWindowRgn(hwnd, Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
+        }
+    }
+}
+
+/// File windows share native dragging and resize borders but have no tray icon.
 #[cfg(windows)]
 pub(crate) fn install_caption(hwnd: HWND) {
     // The subclass has no associated Rust data and is removed at WM_NCDESTROY.
     unsafe {
-        let _ = SetWindowSubclass(hwnd, Some(events), CAPTION_ONLY, 0);
+        if SetWindowSubclass(hwnd, Some(events), CAPTION_ONLY, 0).as_bool() {
+            shape_file_window(hwnd);
+        }
     }
 }
 
@@ -151,7 +191,9 @@ unsafe extern "system" fn events(
             }
         }
         if id == CAPTION_ONLY {
-            if msg == WM_NCDESTROY {
+            if matches!(msg, WM_SIZE | WM_DPICHANGED) {
+                shape_file_window(hwnd);
+            } else if msg == WM_NCDESTROY {
                 let _ = RemoveWindowSubclass(hwnd, Some(events), id);
             }
             return DefSubclassProc(hwnd, msg, wp, lp);

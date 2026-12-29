@@ -389,6 +389,7 @@ impl Browser {
             let hover = if close { rgb(0xc42b1c) } else { self.colors["hover"] };
             buttons = buttons.child(
                 row().id(symbol).w(px(46.)).h_full().justify_center().cursor_pointer()
+                    .when(close && !w.is_maximized(), |d| d.rounded_tr(px(window_frame::FILE_RADIUS as f32 - 1.)))
                     .hover(move |s| s.bg(hover))
                     .child(icon(symbol).text_color(self.colors["text-2"]))
                     .on_click(cx.listener(move |v, _, w, cx| {
@@ -490,7 +491,10 @@ impl Render for Browser {
                 .child(if bucket { "S3" } else { "SFTP" }));
         #[cfg(windows)]
         let identity = Client::caption_area(identity);
+        let rounded = cfg!(windows) && !w.is_maximized();
+        let radius = window_frame::FILE_RADIUS as f32;
         let mut header = row().h(px(46.)).flex_shrink_0().bg(c["frame"])
+            .when(rounded, |d| d.rounded_t(px(radius - 1.)))
             .border_b_1().border_color(c["border"]).child(identity);
         #[cfg(windows)]
         {
@@ -568,7 +572,7 @@ impl Render for Browser {
             } else { self.tr("Папка пуста", "Empty folder") }));
         }
         let mut root = div().size_full().flex().flex_col().bg(c["surface"]).text_color(c["text"])
-            .when(cfg!(windows) && !w.is_maximized(), |d| d.border_1().border_color(c["control-border"]))
+            .when(rounded, |d| d.rounded(px(radius)).border_1().border_color(c["control-border"]))
             .when(self.hovering, |d| d.border_2().border_color(if self.endpoint.writable() { green } else { c["red"] }))
             .font_family("Segoe UI Variable").text_size(px(13.)).child(header).child(nav).child(head).child(body);
         if let Some(file) = &self.pending {

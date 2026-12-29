@@ -44,6 +44,7 @@ def detach(main, out, name):
     image = capture(hwnd)
     image.save(out / f"{name}-browser.png")
     check_caption_icons(image)
+    check_corners(hwnd)
     return hwnd
 
 
@@ -53,6 +54,34 @@ def check_caption_icons(image):
         x = image.width - offset
         low, high = image.crop((x - 10, 13, x + 10, 33)).convert("L").getextrema()
         assert high - low >= 32, f"Missing {button} icon in file window"
+
+
+def check_corners(hwnd, maximized=False):
+    # Inspect the native window shape, including any invisible frame offsets.
+    gdi = c.windll.gdi32
+    gdi.CreateRectRgn.restype = c.c_void_p
+    region = c.c_void_p(gdi.CreateRectRgn(0, 0, 0, 0))
+    assert region
+    try:
+        kind = user.GetWindowRgn(hwnd, region)
+        if maximized:
+            assert kind == 0, "Maximized window is still clipped"
+            return
+        assert kind == 3, "Missing rounded file window region"
+        frame, client, origin = wt.RECT(), wt.RECT(), wt.POINT()
+        assert user.GetWindowRect(hwnd, c.byref(frame))
+        assert user.GetClientRect(hwnd, c.byref(client))
+        assert user.ClientToScreen(hwnd, c.byref(origin))
+        left, top = origin.x - frame.left, origin.y - frame.top
+        right, bottom = left + client.right - 1, top + client.bottom - 1
+        for x in (left, right):
+            for y in (top, bottom):
+                assert not gdi.PtInRegion(region, x, y), "Square corner"
+            assert gdi.PtInRegion(region, x, (top + bottom) // 2), "Clipped side"
+        for y in (top, bottom):
+            assert gdi.PtInRegion(region, (left + right) // 2, y), "Clipped edge"
+    finally:
+        gdi.DeleteObject(region)
 
 
 def frame_controls(hwnd):
@@ -71,15 +100,18 @@ def frame_controls(hwnd):
 
     # Caption, resize handles and the interactive area must remain distinct.
     rect = bounds()
-    hit(1, 1, 13)
-    hit(rect.right - 2, rect.bottom - 2, 17)
+    check_corners(hwnd)
+    hit(3, 3, 13)
+    hit(rect.right - 4, rect.bottom - 4, 17)
     hit(234, 22, 2)
     hit(rect.right - 23, 22, 1)
     click(hwnd, rect.right - 69, 22)
     wait_for(lambda: user.IsZoomed(hwnd), "Could not maximize file window")
+    check_corners(hwnd, maximized=True)
     click(hwnd, bounds().right - 69, 22)
     wait_for(lambda: not user.IsZoomed(hwnd), "Could not restore file window")
     wait_for(lambda: bounds().right == rect.right, "Frame size not restored")
+    check_corners(hwnd)
     click(hwnd, rect.right - 115, 22)
     wait_for(lambda: user.IsIconic(hwnd), "Could not minimize file window")
     user.ShowWindow(hwnd, 9)
