@@ -393,7 +393,7 @@ impl Client {
             buckets: buckets::load(&core).unwrap_or_default(),
             s3: Default::default(),
             hub: dialogs::activity::Hub::load(&options),
-            remote_panel: Default::default(),
+            remote_panel: remote::Panel::load(&core.data_dir),
             integration: agent_host::Integration::new(&core, &runtime, &tx, &options.value),
             servers,
             core,

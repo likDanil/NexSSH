@@ -44,19 +44,27 @@ def run(binary, path, out, fixture):
     prefs.update(sidebarAutoHide=False)
     settings.write_text(json.dumps(prefs))
     port = 7423
-    def call(op, token='', code=200, source=None, data=None, **fields):
+    cookies = []
+    def call(op, token='', code=200, source=None, data=None, cookie=None,
+             agent='Android Chrome/140', **fields):
         conn = http.client.HTTPConnection(host, port, timeout=5)
         meta = json.dumps(dict(op=op, **fields)).encode()
         headers = {'Origin':source or origin, 'X-NexSSH':'1', 'Content-Type':'application/json',
                    'Authorization':'Bearer '+token}
+        headers['User-Agent'] = agent
+        if cookie:
+            headers['Cookie'] = cookie
         if data is not None:
             headers['X-File'] = base64.b64encode(meta).decode()
             conn.request('POST', '/upload', data, headers)
         else:
-            conn.request('POST', '/api', meta, headers)
+            conn.request('POST', '/nexssh/resume' if op == 'resume' else '/api', meta, headers)
         response = conn.getresponse()
         assert response.status == code, (op,response.status,code)
         assert response.getheader('Cache-Control') == 'no-store'
+        if header := response.getheader('Set-Cookie'):
+            assert 'HttpOnly' in header and 'SameSite=Strict' in header and 'Path=/nexssh/resume' in header
+            cookies.append(header.split(';')[0])
         raw = response.read()
         conn.close()
         return raw if op == 'download' else json.loads(raw) if raw else None
@@ -82,7 +90,7 @@ def run(binary, path, out, fixture):
         capture(hwnd).save(out / 'remote-settings.png')
         call('pair', code=403, source='https://different.invalid')
         call('state', code=401)
-        pair = call('pair')
+        pair = call('pair', agent='Windows Edg/140')
         token = pair['token']
         assert call('state', token)['pending'] == pair['code']
         call('pair', code=409)
@@ -97,25 +105,35 @@ def run(binary, path, out, fixture):
             return len(set(line)) == 1 and max(line[0]) > 70
         hits = [y for y in range(410, image.height - 8) if primary(y)]
         assert len(hits) >= 20, 'No pairing confirmation button'
+        check = min(width - 60, (width + 246) // 2 + 369)
+        click(hwnd, check, 615)
         click(hwnd, left + 40, hits[len(hits)//2])
         state = call('state', token)
+        assert state['remembered'] and len(cookies) == 1
+        first_cookie = cookies[0]
         assert not any(state['access'].values()), 'Overview only by default'
         assert state['tabs'][0]['online']
         sample(hwnd, 'paired')
         for op in ('terminal','write','list','upload','allow','deny'):
             call(op, token, 400 if op == 'upload' else 403)
-        call('logout', token)
+        click(hwnd, toggle, 326)
         call('state', token, 401)
 
         # Pair again with explicitly selected SSH and file access.
         second = call('pair')['token']
         time.sleep(.5)
-        check = min(width - 60, (width + 246) // 2 + 369)
         click(hwnd, check, 401)
         click(hwnd, check, 473)
+        click(hwnd, check, 615)
         click(hwnd, left + 40, hits[len(hits)//2])
         state = call('state', second)
         assert state['access'] == dict(terminal=True, files=True, approvals=False)
+        assert state['remembered'] and len(cookies) == 2
+        saved = cookies[-1]
+        call('resume', cookie=first_cookie, code=409)
+        call('resume', cookie='nexssh_device='+'x'*43, code=401)
+        time.sleep(.4)
+        capture(hwnd).save(out / 'remote-devices.png')
         tab = state['tabs'][0]['id']
         assert 'METRICS_FIXTURE_TERMINAL' in call('terminal', second, tab=tab)['text']
         call('write', second, tab=tab, text='pwd')
@@ -130,6 +148,22 @@ def run(binary, path, out, fixture):
         assert len(fixture.shells) == 1
         click(hwnd, toggle, 326)
         call('state', second, 401)
+        restored = call('resume', cookie=saved)['token']
+        assert second != restored
+        assert call('state', restored)['access'] == state['access']
+        call('logout', restored)
+        call('resume', cookie=saved, code=401)
+        restored = call('resume', cookie=first_cookie)['token']
+        assert not any(call('state', restored)['access'].values())
+        time.sleep(.4)
+        # Find the red 'Forget' label within the first device card.
+        shot = capture(hwnd).convert('RGB')
+        red = [(x,y) for x in range(toggle-72, min(width, toggle+45)) for y in range(390,560)
+               if (rgb := shot.getpixel((x,y)))[0] > 140 and rgb[0] > rgb[1]+40]
+        assert red, 'Missing device revocation control'
+        click(hwnd, *red[len(red)//2])
+        call('state', restored, 401)
+        call('resume', cookie=first_cookie, code=401)
         click(hwnd, toggle, 178)
         with socket.socket() as s:
             s.settimeout(.5)

@@ -116,6 +116,13 @@ fn response(reply: Reply) -> Response<Full<Bytes>> {
         .header("X-Frame-Options", "DENY")
         .header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'");
     let (kind, body) = match reply {
+        Reply::Cookie(value, key) => {
+            let age = if key.is_empty() { 0 } else { super::trusted::AGE };
+            b = b.header("Set-Cookie", format!(
+                "nexssh_device={key}; Max-Age={age}; Path=/nexssh/resume; HttpOnly; SameSite=Strict"
+            ));
+            ("application/json", Bytes::from(value.to_string()))
+        }
         Reply::Json(value) => ("application/json", Bytes::from(value.to_string())),
         Reply::Static(kind, data) => (kind, Bytes::from_static(data)),
         Reply::File(data) => {
@@ -140,6 +147,18 @@ fn allowed(req: &Request<impl Sized>, origin: &str) -> bool {
             && h.get("x-nexssh").is_some_and(|x| x == "1")))
 }
 
+// Only display fixed labels. The user agent is never used for authentication.
+fn device_name(ua: &str) -> String {
+    let os = [("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"),
+        ("Windows", "Windows"), ("Macintosh", "macOS"), ("Linux", "Linux")]
+        .into_iter().find(|(tag, _)| ua.contains(tag)).map_or("Web", |(_, name)| name);
+    let browser = [("YaBrowser/", "Yandex"), ("Edg", "Edge"), ("Firefox/", "Firefox"),
+        ("FxiOS/", "Firefox"), ("OPR/", "Opera"), ("SamsungBrowser/", "Samsung Internet"),
+        ("Chrome/", "Chrome"), ("CriOS/", "Chrome"), ("Safari/", "Safari")]
+        .into_iter().find(|(tag, _)| ua.contains(tag)).map(|(_, name)| name);
+    browser.map_or_else(|| os.to_owned(), |b| format!("{os} · {b}"))
+}
+
 async fn handle(req: Request<Incoming>, origin: &str, generation: u64,
                 peer: SocketAddr, tx: Sender<Message>, transfers: Arc<tokio::sync::Semaphore>) -> Result<Reply> {
     if !allowed(&req, origin) { return Ok(Reply::Error(403)); }
@@ -154,20 +173,31 @@ async fn handle(req: Request<Incoming>, origin: &str, generation: u64,
             _ => Reply::Error(404),
         });
     }
-    let token = req.headers().get("authorization").and_then(|v| v.to_str().ok())
+    let mut token = req.headers().get("authorization").and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer ")).unwrap_or("").to_owned();
     let upload = req.uri().path() == "/upload";
-    if !upload && req.uri().path() != "/api" { return Ok(Reply::Error(404)); }
+    let resume = req.uri().path() == "/nexssh/resume";
+    if !upload && !resume && req.uri().path() != "/api" { return Ok(Reply::Error(404)); }
     let (parts, body) = req.into_parts();
     let mut body = Some(body);
-    let command: Command = if upload {
+    let mut command: Command = if upload {
         let metadata = parts.headers.get("x-file").context("Missing metadata")?;
         serde_json::from_slice(&STANDARD.decode(metadata.as_bytes())?)?
     } else {
         let data = Limited::new(body.take().unwrap(), 16384).collect().await.map_err(|_| anyhow::anyhow!("body"))?;
         serde_json::from_slice(&data.to_bytes())?
     };
-    ensure!(upload == (command.op == "upload"), "Invalid route");
+    ensure!(upload == (command.op == "upload") && resume == (command.op == "resume"), "Invalid route");
+    if resume {
+        token = parts.headers.get_all("cookie").iter().filter_map(|s| s.to_str().ok())
+            .flat_map(|s| s.split(';')).find_map(|s| s.trim().strip_prefix("nexssh_device="))
+            .unwrap_or_default().to_owned();
+        if token.len() != 43 { return Ok(Reply::Error(401)); }
+    }
+    if command.op == "pair" {
+        command.name = device_name(parts.headers.get("user-agent")
+            .and_then(|s| s.to_str().ok()).unwrap_or_default());
+    }
     let (send, recv) = oneshot::channel();
     tx.try_send(Message::Remote(Box::new(Call {
         generation, token, peer: peer.ip().to_string(), command, send,

@@ -2,6 +2,7 @@
 mod http;
 mod files;
 mod settings;
+mod trusted;
 
 use crate::{Client, SessionStatus, Tab, agents, transfers::Endpoint};
 use bytes::Bytes;
@@ -39,6 +40,7 @@ pub(crate) struct Call {
 enum Reply {
     Error(u16),
     Json(Value),
+    Cookie(Value, String),
     File(Bytes),
     Static(&'static str, &'static [u8]),
 }
@@ -47,7 +49,7 @@ enum Action {
     Files(Box<files::Job>),
 }
 
-#[derive(Default, Clone, Copy, serde::Serialize)]
+#[derive(Default, Clone, Copy, Deserialize, serde::Serialize)]
 struct Access {
     terminal: bool,
     files: bool,
@@ -55,6 +57,9 @@ struct Access {
 }
 
 struct Device {
+    name: String,
+    saved_id: Option<String>,
+    issue_key: Option<String>,
     token: String,
     code: String,
     peer: String,
@@ -72,6 +77,10 @@ impl Device {
 
 #[derive(Default)]
 pub(crate) struct Panel {
+    path: std::path::PathBuf,
+    saved: Vec<trusted::Saved>,
+    store_failed: bool,
+    remember: bool,
     task: Option<tokio::task::JoinHandle<()>>,
     generation: u64,
     origin: String,
@@ -88,41 +97,46 @@ impl Panel {
         self.generation = self.generation.wrapping_add(1);
         self.device = None;
         self.grant = Access::default();
+        self.remember = false;
         self.qr = None;
         self.last_pair = None;
     }
 
     fn pair(&mut self, peer: &str, now: Instant) -> Reply {
-        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
         if self.device.is_some() { return Reply::Error(409); }
         if self.last_pair.is_some_and(|t| now.duration_since(t) < Duration::from_secs(3)) {
             return Reply::Error(429);
         }
-        let mut secret = [0u8; 32];
+        let Some(token) = trusted::secret() else { return Reply::Error(503); };
         let Ok(random) = getrandom::u64() else { return Reply::Error(503); };
-        if getrandom::fill(&mut secret).is_err() { return Reply::Error(503); }
-        let token = URL_SAFE_NO_PAD.encode(secret);
         let code = format!("{:06}", random % 1_000_000);
         let reply = Reply::Json(json!({"code":code,"token":token}));
         self.last_pair = Some(now);
         self.grant = Access::default();
+        self.remember = false;
         self.device = Some(Device {
+            name: String::new(), saved_id: None, issue_key: None,
             token, code, peer: peer.to_owned(), created: now, last: now, access: None, lease: Arc::new(()),
         });
         reply
     }
 
     fn decide(&mut self, code: &str, allow: bool) {
-        let Some(device) = self.device.as_mut().filter(|d| d.code == code) else { return };
+        let Some(device) = self.device.as_ref().filter(|d| d.code == code) else { return };
         if !allow || device.expired(Instant::now()) {
             self.device = None;
         } else if device.access.is_none() {
+            if self.remember && let Err(e) = self.remember_current() {
+                self.error = e.to_string();
+                return;
+            }
+            let Some(device) = &mut self.device else { return; };
             device.access = Some(self.grant);
             device.last = Instant::now();
         }
     }
 
-    fn authenticate(&mut self, token: &str, peer: &str, now: Instant) -> Option<&Device> {
+    fn authenticate(&mut self, token: &str, peer: &str, now: Instant) -> Option<&mut Device> {
         let device = self.device.as_mut()?;
         if device.expired(now) || device.token != token || device.peer != peer { return None; }
         device.last = now;
@@ -148,17 +162,38 @@ impl Client {
         let command = call.command;
         let reply = if command.op == "pair" {
             let result = panel.pair(&call.peer, now);
-            if matches!(result, Reply::Json(_)) { cx.notify(); }
+            if matches!(result, Reply::Json(_)) {
+                if let Some(d) = &mut panel.device { d.name = command.name; }
+                cx.notify();
+            }
+            result
+        } else if command.op == "resume" {
+            let result = panel.resume(&call.token, &call.peer, now);
+            if !matches!(result, Reply::Error(401 | 409)) { cx.notify(); }
             result
         } else if let Some(device) = panel.authenticate(&call.token, &call.peer, now) {
             let lease = Arc::downgrade(&device.lease);
             if command.op == "logout" {
-                panel.device = None;
+                let saved = device.saved_id.clone();
+                let ok = saved.as_deref().is_none_or(|id| panel.forget(id));
                 cx.notify();
-                Reply::Json(json!({}))
+                if ok {
+                    panel.device = None;
+                    if saved.is_some() { Reply::Cookie(json!({}), String::new()) }
+                    else { Reply::Json(json!({})) }
+                } else { Reply::Error(503) }
             } else if let Some(access) = device.access {
                 match command.op.as_str() {
-                    "state" => Reply::Json(self.remote_state(access)),
+                    "state" => {
+                        let remembered = device.saved_id.is_some();
+                        let cookie = device.issue_key.take();
+                        let mut data = self.remote_state(access);
+                        data["remembered"] = remembered.into();
+                        match cookie {
+                            Some(key) => Reply::Cookie(data, key),
+                            None => Reply::Json(data),
+                        }
+                    }
                     "terminal" | "write" if access.terminal => self.remote_terminal(&command),
                     "allow" | "deny" if access.approvals => {
                         if self.integration.controller.answer_remote(command.id, command.op == "allow") {

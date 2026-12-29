@@ -28,6 +28,11 @@ data = dict(english=False, access=dict(terminal=True, files=True, approvals=True
 calls = []
 def route(req):
     path = req.request.url.removeprefix(base)
+    if path == '/nexssh/resume':
+        assert req.request.post_data_json == {'op':'resume'}
+        if data.get('remembered'):
+            return req.fulfill(json={'token':'fixture'})
+        return req.fulfill(status=401)
     if path == '/api':
         payload = req.request.post_data_json
         op = payload['op']
@@ -64,6 +69,7 @@ with sync_playwright() as p:
     page.route('**/*', route)
     page.goto(base)
     assert not page.evaluate('window.isSecureContext')
+    page.wait_for_selector('[data-a=pair]')
     shot_path = out / 'pair.png'
     page.screenshot(path=shot_path, animations='disabled')
     def click(action):
@@ -108,6 +114,14 @@ with sync_playwright() as p:
     page.get_by_text('<img src=x>', exact=True).wait_for()
     assert page.locator('main img').count() == 0
     click('device')
+    click('logout')
+    page.wait_for_selector('[data-a=pair]')
+    data['remembered'] = True
+    page.reload()
+    page.wait_for_selector('.server')
+    assert sum(c['op']=='pair' for c in calls)==1
+    click('device')
+    assert 'забыть' in page.locator('[data-a=logout]').inner_text()
     click('logout')
     page.wait_for_selector('[data-a=pair]')
     assert not errors, errors

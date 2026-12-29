@@ -64,18 +64,41 @@ async function api(op, fields={}, file=null) {
   const meta=JSON.stringify({op,...fields})
   if(file) headers['x-file']=btoa(Array.from(new TextEncoder().encode(meta),b=>String.fromCharCode(b)).join(''))
   else headers['Content-Type']='application/json'
-  const r=await fetch(file?'/upload':'/api',{method:'POST',headers,body:file||meta,redirect:'error',credentials:'omit',signal:AbortSignal.timeout(file||op==='download'?76000:14000)})
+  const path=op==='resume'?'/nexssh/resume':file?'/upload':'/api'
+  const r=await fetch(path,{method:'POST',headers,body:file||meta,redirect:'error',credentials:'same-origin',signal:AbortSignal.timeout(file||op==='download'?76000:14000)})
   if(token!==key) throw new Error('session changed')
-  if(!r.ok){ if(r.status===401) reset(); throw r }
+  if(!r.ok){
+    if(r.status===401&&token){
+      const stale=op==='state'&&(!state||state.remembered&&lastOffline)
+      reset(stale)
+      if(stale)void resume()
+    }
+    throw r
+  }
   return op==='download'?r.blob():r.json()
 }
-function reset(){
+function reset(restoring=false){
   epoch++; listEpoch++; clearTimeout(timer); sheet.close(); sheet.innerHTML=''
   document.body.classList.remove('offline')
   key=''; sessionStorage.removeItem('nexssh'); state=null; view='home'; seen=false
   terminal=storage=dir=fileError=''; list=pendingFile=null; listed=false; category='all'
   localTransfers=[]; alerts=[]; retry=0; lastOffline=false; $('upload').value=''
-  showPair()
+  if(restoring){nav.hidden=true; set($('tools'),'');set(page,'')}
+  else showPair()
+}
+async function resume(){
+  const start=epoch
+  try{
+    const login=await api('resume')
+    if(start!==epoch)return
+    key=login.token;sessionStorage.setItem('nexssh',key);epoch++
+    schedule(0)
+  }catch(e){
+    if(start!==epoch)return
+    showPair()
+    if(e.status===409)toast(t('На ПК уже активен другой сеанс.','Another session is active on the PC.'))
+    else if(e.status!==401)toast(errorMessage(e))
+  }
 }
 function showPair(code=''){
   nav.hidden=true; set($('tools'),'')
@@ -240,7 +263,9 @@ function dialog(label,body){
 function device(){
   dialog(t('Доступ устройства','Device access'),'<p>'+esc(location.origin)+'</p>'+
     Object.keys(state.access).map(a=>'<div class="item"><div class="flex">'+accessName(a)+'</div>'+(state.access[a]?badge(t('Разрешено','Allowed')):'—')+'</div>').join('')+
-    '<p>'+t('Права меняются при новом подключении на ПК.','Pair again to change permissions on your PC.')+'</p>'+btn('logout',t('Завершить сеанс','Sign out'),'danger wide'))
+    (state.remembered?
+      '<p>'+t('Автовход разрешён на этом устройстве. Выход удалит браузер из доверенных устройств на ПК.','Automatic sign-in is enabled. Signing out removes this browser from trusted devices on the PC.')+'</p>'+btn('logout',t('Выйти и забыть устройство','Sign out and forget device'),'danger wide'):
+      '<p>'+t('Разовый сеанс. Для автовхода включите «Запомнить устройство» при следующем подключении на ПК.','One-time session. Enable Remember device on the PC next time to sign in automatically.')+'</p>'+btn('logout',t('Завершить сеанс','Sign out'),'danger wide')))
 }
 function events(){
   dialog(t('Уведомления','Notifications'),'<p>'+t('Новые события приходят, пока панель открыта на экране.','New events arrive while this page is visible.')+'</p>'+
@@ -330,7 +355,7 @@ async function action(b){
     }
     return
   }
-  if(d.a==='logout'){try{await api('logout')}finally{reset()}return}
+  if(d.a==='logout'){await api('logout');reset();return}
   if(d.a==='close'){sheet.close();return}
   if(!state)return
   if(lastOffline&&['allow','deny','transfer'].includes(d.a))return toast(t('Дождитесь восстановления связи','Wait for reconnection'))
@@ -398,4 +423,4 @@ document.addEventListener('visibilitychange',()=>{nextState=0;schedule(0)})
 window.addEventListener('online',()=>schedule(0))
 if(window.isSecureContext&&'serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{})
 if(key) sync()
-else showPair()
+else void resume()
