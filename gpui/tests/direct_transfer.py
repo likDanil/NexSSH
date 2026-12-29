@@ -81,5 +81,6 @@ UsePAM no
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as temp:
+    # OpenSSH checks every parent up to the home directory. Keep StrictModes enabled.
+    with tempfile.TemporaryDirectory(dir=Path.home()) as temp:
         exercise(Path(temp))
