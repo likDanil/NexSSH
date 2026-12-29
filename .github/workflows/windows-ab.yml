@@ -1,0 +1,49 @@
+name: Windows release resource comparison
+on:
+  push:
+    branches: ['bench/windows-v202-vs-pr37']
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: gpui-release
+          workspaces: |
+            . -> target
+            gpui -> target
+      - name: Verify and unpack the published v2.0.2 installer
+        shell: pwsh
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP 'release-202.exe'
+          Invoke-WebRequest -Uri 'https://github.com/likDanil/NexSSH/releases/download/v2.0.2/NexSSH_2.0.2_x64-setup.exe' -OutFile $file
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne 'e3f0c680af75271e5fc29e34c88995d36f456a29003d0a8b7358a2a23e53a366') { throw 'Installer hash mismatch' }
+          Write-Host 'Verified SHA-256 of release v2.0.2'
+          $dir = Join-Path $env:RUNNER_TEMP 'baseline-202'
+          & 7z x $file "-o$dir" -y | Out-Null
+          $exe = Get-ChildItem $dir -Recurse -File -Filter 'NexSSH.exe' | Select-Object -First 1
+          if (!$exe -or $LASTEXITCODE) {
+            $p = Start-Process -FilePath $file -ArgumentList '/S' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw 'NSIS install failed' }
+            $exe = Get-Item (Join-Path $env:LOCALAPPDATA 'NexSSH\NexSSH.exe')
+          }
+          Write-Host $exe.FullName $exe.VersionInfo.FileVersion
+          "BASELINE=$($exe.FullName)" >> $env:GITHUB_ENV
+      - name: Build PR 37 in release mode
+        run: cargo build --release --locked --manifest-path gpui/Cargo.toml
+      - run: python -m pip install Pillow paramiko psutil
+      - name: Run matched trials
+        run: python -u gpui/tests/measure_release_ab.py "$env:BASELINE" gpui/target/release/nexssh-gpui.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-ab
+          path: target/ab-results/
+          if-no-files-found: warn
