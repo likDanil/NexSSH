@@ -1251,3 +1251,31 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod remote_decisions {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_live_nonlocal_requests_can_be_approved_once() {
+        let agents = Agents::default();
+        for (id, tool, expired) in [(1, "run_command", false), (2, local::TOOL, false), (3, "upload", true)] {
+            let (tx, mut rx) = oneshot::channel();
+            let mut expires = std::time::Instant::now();
+            if !expired { expires += std::time::Duration::from_secs(30); }
+            lock(&agents.inner).requests.push((Request {
+                id, expires, tool:tool.into(), tab:None, agent:"fixture".into(),
+                server_id:"server".into(), server_name:"Example".into(), detail:"sample".into(),
+                preview:None, can_remember:true, remembers_by_name:false,
+            }, tx));
+            assert_eq!(agents.answer_remote(id, true), id == 1);
+            if id == 1 {
+                let result = rx.try_recv().unwrap();
+                assert!(result.allow && !result.remember && !result.all);
+                assert!(!agents.answer_remote(id, true));
+            } else {
+                assert!(rx.try_recv().is_err());
+            }
+        }
+    }
+}
