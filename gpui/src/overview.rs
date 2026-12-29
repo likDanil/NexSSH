@@ -139,7 +139,7 @@ impl Client {
     }
 
     fn overview_summary(&self, servers: &[&Server], width: f32) -> Div {
-        let (mut online, mut down, mut total, mut count) = (0, 0, 0, 0);
+        let (mut online, mut down, mut total, mut count) = (0, 0, 0u64, 0);
         for s in servers {
             let check = self.overview.result(s);
             if let Some(ms) = check.and_then(|r| r.ms) {
@@ -152,8 +152,8 @@ impl Client {
                 down += 1;
             }
         }
-        let avg = if count > 0 {
-            format!("{} {}", total / count, self.tr("мс", "ms"))
+        let avg = if let Some(ms) = total.checked_div(count) {
+            format!("{} {}", ms, self.tr("мс", "ms"))
         } else {
             "—".into()
         };
