@@ -168,6 +168,7 @@ impl Client {
             cx.notify();
         }
         let command = call.command;
+        let pairing = matches!(command.op.as_str(), "pair" | "resume");
         let reply = if command.op == "pair" {
             let result = panel.pair(&call.peer, now);
             if matches!(result, Reply::Json(_)) {
@@ -229,6 +230,9 @@ impl Client {
                 Reply::Json(json!({"pending":device.code}))
             } else { Reply::Error(403) }
         } else { Reply::Error(401) };
+        if pairing && matches!(reply, Reply::Json(_)) && let Some(m) = &mut self.modal {
+            m.remote_qr = false;
+        }
         let _ = call.send.send(Action::Reply(reply));
     }
 

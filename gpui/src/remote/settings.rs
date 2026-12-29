@@ -68,9 +68,9 @@ impl Client {
         let auto = self.options.boolean("remoteAutoStart");
         let vpn = self.options.boolean("remoteVpnEnabled");
         let mut body = body.child(self.setting(
-            self.tr("Запускать Remote вместе с NexSSH", "Start Remote with NexSSH"),
-            self.tr("При каждом запуске, в том числе в трее. Используйте только в доверенной сети.",
-                "Includes launches to the tray. Use only on trusted networks."),
+            self.tr("Запускать вместе с NexSSH", "Start Remote with NexSSH"),
+            self.tr("Включая запуск в трее. Только для доверенных сетей.",
+                "Includes tray launches. Trusted networks only."),
             self.switch("remote-auto", auto, cx, move |v| {
                 v.options.value["remoteAutoStart"] = (!auto).into();
                 v.save();
@@ -81,69 +81,113 @@ impl Client {
                 else { self.tr("Выключен", "Off") };
             return body.child(self.setting(title,
                 self.tr("Чтобы изменить доступ, остановите Remote.", "Stop Remote to change access."),
-                div().max_w(px(210.)).truncate().child(status.to_owned())));
+                div().max_w(px(210.)).truncate().rounded(px(6.)).px(px(9.)).py(px(4.)).bg(self.c("hover")).text_color(self.c(if vpn { "green" } else { "text-2" })).child(status.to_owned())));
         }
         body = body.child(self.setting(title,
-            self.tr("Введите IP телефона в WireGuard или подсети через запятую. Доступ проверяется по IP.",
+            self.tr("IP телефона в WireGuard или подсети через запятую.",
                 "Enter the phone’s WireGuard IP or comma-separated networks. Access is checked by source IP."),
             self.btn("remote-vpn", "", if vpn { self.tr("Отключить", "Disable") }
                 else { self.tr("Разрешить", "Allow") }, cx, move |v, _, cx| {
                     v.save_vpn(!vpn, cx);
                 }).bg(self.c(if vpn { "active" } else { "elevated" }))));
-        body.child(row().w_full().gap(px(8.))
+        body.child(row().w_full().gap(px(8.)).py(px(12.))
             .child(div().w(px(440.)).min_w_0().child(Input::new(&self.remote_networks).small().w_full()))
             .when(vpn, |r| r.child(self.btn("remote-save-vpn", "", self.tr("Сохранить", "Save"),
                 cx, |v, _, cx| { v.save_vpn(true, cx); }).bg(self.c("elevated")))))
+    }
+
+    fn remote_card(&self) -> Div {
+        div().w_full().flex().flex_col().flex_shrink_0().px(px(16.)).rounded(px(12.))
+            .border_1().border_color(self.c("border")).bg(self.c("surface"))
+    }
+
+    pub(crate) fn remote_qr_overlay(&self, cx: &mut Context<Self>) -> Div {
+        let backdrop = div().absolute().inset_0().occlude().bg(rgba(0x000000a6))
+            .flex().items_center().justify_center()
+            .child(div().absolute().inset_0().on_mouse_down(MouseButton::Left,
+                cx.listener(|v, _, _, cx| {
+                    if let Some(m) = &mut v.modal { m.remote_qr = false; }
+                    cx.stop_propagation();
+                    cx.notify();
+                })));
+        let Some(qr) = self.remote_panel.qr.clone() else { return backdrop; };
+        let step = (240 / (qr.size() + 8)).max(1) as f32;
+        let width = step * (qr.size() + 8) as f32;
+        let code = div().bg(rgb(0xffffff)).rounded(px(10.)).size(px(width)).child(canvas(
+            |_, _, _| {},
+            move |bounds, _, w, _| {
+                for y in 0..qr.size() {
+                    for x in 0..qr.size() {
+                        if qr.get_module(x, y) {
+                            let pos = point(bounds.left() + px((x + 4) as f32 * step),
+                                            bounds.top() + px((y + 4) as f32 * step));
+                            w.paint_quad(fill(Bounds::new(pos, size(px(step), px(step))), rgb(0)));
+                        }
+                    }
+                }
+            }).size_full());
+        backdrop.child(div().occlude().flex().flex_col().items_center().w(px(360.))
+            .bg(self.c("bg")).rounded(px(16.)).border_1().border_color(self.c("border"))
+            .shadow_lg().px(px(20.)).pt(px(14.)).pb(px(20.)).gap(px(14.))
+            .child(row().w_full().justify_between()
+                .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD)
+                    .child(self.tr("Вход с телефона", "Connect your phone")))
+                .child(self.btn("close-remote-qr", "x", "", cx, |v, _, _| {
+                    if let Some(m) = &mut v.modal { m.remote_qr = false; }
+                })))
+            .child(code)
+            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(self.remote_panel.origin.clone()))
+            .child(div().text_center().text_color(self.c("text-2")).child(self.tr(
+                "Наведите камеру телефона на QR-код и откройте ссылку в браузере.",
+                "Scan the QR code with your phone and open the link in your browser."))))
     }
 
     pub(crate) fn remote_settings(&self, cx: &mut Context<Self>) -> Div {
         let panel = &self.remote_panel;
         let on = panel.task.is_some();
         let label = if on { self.tr("Остановить", "Stop") } else { self.tr("Запустить", "Start") };
-        let hint = self.tr("Локальная сеть · HTTP без шифрования", "Local network · Unencrypted HTTP");
-        let mut body = div().w_full().flex().flex_col().gap(px(10.)).child(self.setting("NexSSH Remote", hint,
-            self.btn("remote-toggle", "", label, cx, |v, _, cx| v.toggle_remote(cx))
+        let color = self.c(if on { "green" } else { "text-2" });
+        let mut connection = self.remote_card().child(row().h(px(62.)).gap(px(12.))
+            .child(row().size(px(34.)).justify_center().rounded(px(10.)).bg(Hsla::from(color).opacity(0.12))
+                .child(icon("globe").text_color(color)))
+            .child(div().flex_1().min_w_0()
+                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD)
+                    .child(if on { self.tr("Remote запущен", "Remote is running") }
+                        else { self.tr("Remote выключен", "Remote is off") }))
+                .child(div().text_size(px(12.)).text_color(self.c("text-2"))
+                    .child(self.tr("Локальная сеть · HTTP без шифрования", "Local network · Unencrypted HTTP"))))
+            .child(self.btn("remote-toggle", "power", label, cx, |v, _, cx| v.toggle_remote(cx))
                 .bg(self.c(if on { "elevated" } else { "active" }))));
+        if on {
+            let actions = row().gap(px(8.))
+                .child(self.btn("remote-open", "external", self.tr("Открыть", "Open"), cx,
+                    |v, _, _| { let _ = open::that_detached(&v.remote_panel.origin); })
+                    .border_1().border_color(self.c("control-border")))
+                .when(panel.qr.is_some(), |r| r.child(self.btn("remote-qr", "", self.tr("QR-код", "QR code"), cx,
+                    |v, w, _| {
+                        if let Some(m) = &mut v.modal { m.remote_qr = true; }
+                        w.focus(&v.focus);
+                    }).bg(self.c("primary")).text_color(self.c("primary-text")).px(px(14.))));
+            connection = connection.child(row().border_t_1().border_color(self.c("border")).py(px(14.)).gap(px(10.))
+                .when(self.viewport_width < 820., |r| r.flex_col().items_start())
+                .child(div().flex_1().min_w_0()
+                    .child(div().text_size(px(12.)).text_color(self.c("text-2")).child(self.tr("Адрес для входа", "Sign-in address")))
+                    .child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(panel.origin.clone())))
+                .child(actions));
+        }
+        let mut body = div().w_full().flex().flex_col().gap(px(10.)).child(connection);
         if !panel.error.is_empty() {
             body = body.child(div().text_color(self.c("red")).child(panel.error.clone()));
         }
-        if !on {
-            body = body.child(div().text_size(px(13.)).text_color(self.c("text-2"))
-                .child(self.tr(
-                    "Подключитесь к домашней сети или VPN. Нажмите «Запустить» и отсканируйте QR-код. HTTP-трафик можно перехватить.",
-                    "Connect to your home network or VPN. Click Start and scan the QR code. HTTP traffic can be intercepted.")));
-            let body = self.remote_options(body, cx);
-            return self.trusted_devices(body, cx);
-        }
-        body = body.child(self.setting(&panel.origin, self.tr("Адрес в домашней сети", "Home network address"),
-            self.btn("remote-open", "external", self.tr("Открыть", "Open"), cx,
-            |v, _, _| { let _ = open::that_detached(&v.remote_panel.origin); }).bg(self.c("elevated"))));
-        if let Some(device) = panel.device.as_ref().filter(|d| !d.expired(Instant::now())) {
+        if let Some(device) = panel.device.as_ref().filter(|d| !d.expired(Instant::now()) && d.access.is_none()) {
             let code = device.code.clone();
-            let pending = device.access.is_none();
-            let decline = if pending { self.tr("Отклонить", "Deny") } else { self.tr("Отключить", "Disconnect") };
-            let title = if pending { format!("{code}  ·  {}  ·  {}", device.name, device.peer) } else { format!("{}  ·  {}", device.name, device.peer) };
-            let message = if pending {
-                self.tr("Сверьте код в браузере. По умолчанию доступен только обзор.", "Match the browser code. Overview only by default.")
-            } else if device.saved_id.is_some() {
-                self.tr("Автовход включён. Отключение завершит только текущий сеанс.", "Automatic sign-in enabled. Disconnect ends this session only.")
-            } else {
-                self.tr("Разовый сеанс. При следующем входе потребуется подтверждение.", "One-time session. The next sign-in requires approval.")
-            };
             let key = code.clone();
-            body = body.child(self.setting(&title, message,
-                self.btn("remote-deny", "", decline, cx, move |v, _, cx| {
+            body = body.child(self.setting(&format!("{code}  ·  {}  ·  {}", device.name, device.peer),
+                self.tr("Сверьте код в браузере. По умолчанию доступен только обзор.", "Match the browser code. Overview only by default."),
+                self.btn("remote-deny", "", self.tr("Отклонить", "Deny"), cx, move |v, _, cx| {
                     v.remote_panel.decide(&key, false);
                     cx.notify();
                 }).bg(self.c("elevated"))));
-            if let Some(access) = device.access {
-                if device.saved_id.is_none() {
-                    body = body.child(div().text_size(px(13.)).text_color(self.c("text-2"))
-                        .child(self.remote_scopes(access)));
-                }
-                let body = self.trusted_devices(body, cx);
-                return self.remote_options(body, cx);
-            }
             let access = panel.grant;
             for (index, (enabled, label, hint)) in [
                 (access.terminal, self.tr("Терминал", "Terminal"), self.tr("Чтение и ввод во всех открытых SSH-вкладках", "Read and write all open SSH terminals")),
@@ -187,33 +231,11 @@ impl Client {
                         cx.notify();
                     }).bg(self.c("primary")).text_color(self.c("primary-text")).h(px(38.)).justify_center());
             }
-        } else if let Some(qr) = panel.qr.clone() {
-            let step = (190 / (qr.size() + 8)).max(1) as f32;
-            let width = step * (qr.size() + 8) as f32;
-            body = body.child(div().bg(rgb(0xffffff)).size(px(width)).child(canvas(
-                |_, _, _| {},
-                move |bounds, _, w, _| {
-                    for y in 0..qr.size() {
-                        for x in 0..qr.size() {
-                            if qr.get_module(x, y) {
-                                let pos = point(bounds.left() + px((x + 4) as f32 * step),
-                                                bounds.top() + px((y + 4) as f32 * step));
-                                w.paint_quad(fill(Bounds::new(pos, size(px(step), px(step))), rgb(0)));
-                            }
-                        }
-                    }
-                }).size_full()))
-                .child(self.tr("Откройте адрес на телефоне или отсканируйте код", "Open the address on your phone or scan the code"));
-        } else {
-            body = body.child(self.tr("Откройте панель и нажмите «Подключить устройство».", "Open the panel and select Pair device."));
         }
-        if panel.device.is_some() {
-            let body = self.trusted_devices(body, cx);
-            self.remote_options(body, cx)
-        } else {
-            let body = self.remote_options(body, cx);
-            self.trusted_devices(body, cx)
-        }
+        let body = self.trusted_devices(body, cx);
+        let options = self.remote_options(self.remote_card(), cx);
+        body.child(div().mt(px(12.)).font_weight(FontWeight::SEMIBOLD)
+            .child(self.tr("Запуск и доступ", "Startup and access"))).child(options)
     }
 
     fn remote_scopes(&self, access: super::Access) -> String {
@@ -229,18 +251,27 @@ impl Client {
     fn trusted_devices(&self, mut body: Div, cx: &mut Context<Self>) -> Div {
         let panel = &self.remote_panel;
         let now = chrono::Utc::now().timestamp();
-        let current = panel.device.as_ref().filter(|d| !d.expired(Instant::now()))
-            .and_then(|d| d.saved_id.as_ref());
+        let live = panel.device.as_ref().filter(|d| !d.expired(Instant::now()) && d.access.is_some());
+        let current = live.and_then(|d| d.saved_id.as_ref());
         let mut devices: Vec<_> = panel.saved.iter().filter(|d| d.expires > now).collect();
         devices.sort_by_key(|d| std::cmp::Reverse((Some(&d.digest) == current, d.last_login)));
+        let temporary = live.filter(|_| !devices.iter().any(|d| Some(&d.digest) == current));
         body = body.child(row().mt(px(12.)).gap(px(9.))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(self.tr("Доверенные устройства", "Trusted devices")))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(self.tr("Устройства", "Devices")))
             .child(div().text_size(px(12.)).text_color(self.c("text-2")).bg(self.c("elevated"))
-                .rounded(px(6.)).px(px(7.)).child(devices.len().to_string())));
+                .rounded(px(6.)).px(px(7.)).child((devices.len()+usize::from(temporary.is_some())).to_string())));
+        if let Some(d) = temporary {
+            let code = d.code.clone();
+            body = body.child(self.remote_card().child(self.setting(
+                &format!("{}  ·  {}", d.name, d.peer), &self.remote_scopes(d.access.unwrap()),
+                self.btn("remote-end-session", "", self.tr("Отключить", "Disconnect"), cx,
+                    move |v, _, _| v.remote_panel.decide(&code, false)).bg(self.c("elevated")))));
+        }
         if panel.store_failed {
             return body.child(div().text_color(self.c("red")).child(self.tr(
                 "Не удалось прочитать список. Автовход отключён.", "Cannot read saved devices. Automatic sign-in is disabled.")));
         }
+        if devices.is_empty() && temporary.is_some() { return body; }
         if devices.is_empty() {
             return body.child(div().text_size(px(13.)).text_color(self.c("text-2")).child(self.tr(
                 "При подключении включите «Запомнить устройство» для входа без кода.",
@@ -262,20 +293,28 @@ impl Client {
                         .child(div().size(px(6.)).rounded_full().bg(color)).child(status)))
                 .child(div().truncate().text_size(px(12.)).text_color(self.c("text-2"))
                     .child(format!("{}   ·   {} {time}", d.peer, self.tr("Вход", "Login"))))
-                .child(div().truncate().text_size(px(12.)).child(self.remote_scopes(d.access)));
-            body = body.child(row().gap(px(14.)).p(px(14.)).rounded(px(12.))
+                .child(div().text_size(px(12.)).child(self.remote_scopes(d.access)));
+            let mut actions = row().gap(px(6.));
+            if let Some(d) = live.filter(|_| active) {
+                let code = d.code.clone();
+                actions = actions.child(self.btn("remote-end-session", "", self.tr("Отключить", "Disconnect"), cx,
+                    move |v, _, _| v.remote_panel.decide(&code, false)).bg(self.c("elevated")));
+            }
+            actions = actions.child(self.btn(format!("forget-device-{index}"), "", self.tr("Забыть", "Forget"), cx,
+                move |v, _, _| { v.remote_panel.forget(&id); }).text_color(self.c("red")));
+            body = body.child(row().w_full().gap(px(14.)).p(px(14.)).rounded(px(12.))
+                .when(self.viewport_width < 990., |r| r.flex_col().items_start())
                 .border_1().border_color(self.c("border")).bg(self.c("surface"))
-                .child(row().justify_center().flex_shrink_0().size(px(36.)).rounded(px(10.)).bg(self.c("elevated"))
-                    .child(icon("globe").size(px(18.)).text_color(color)))
-                .child(details)
-                .child(self.btn(format!("forget-device-{index}"), "", self.tr("Забыть", "Forget"), cx,
-                    move |v, _, cx| {
-                        v.remote_panel.forget(&id);
-                        cx.notify();
-                    }).text_color(self.c("red")).bg(self.c("elevated"))));
+                .child(row().gap(px(14.)).min_w_0()
+                    .when(self.viewport_width < 990., |r| r.w_full())
+                    .when(self.viewport_width >= 990., |r| r.flex_1())
+                    .child(row().justify_center().flex_shrink_0().size(px(36.)).rounded(px(10.)).bg(self.c("elevated"))
+                        .child(icon("globe").size(px(18.)).text_color(color)))
+                    .child(details))
+                .child(actions));
         }
         body.child(div().text_size(px(12.)).text_color(self.c("text-2")).child(self.tr(
-            "«Забыть» завершит сеанс и отключит автовход для этого браузера.",
-            "Forget ends the session and removes automatic sign-in for this browser.")))
+            "«Отключить» завершает сеанс. «Забыть» также отключает автовход.",
+            "Disconnect ends the session. Forget also removes automatic sign-in.")))
     }
 }

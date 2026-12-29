@@ -24,6 +24,7 @@ pub(crate) fn handle(w: &Window) -> Option<HWND> {
 pub fn install(_w: &Window) -> bool {
     #[cfg(windows)]
     if let Some(hwnd) = handle(_w) {
+        set_window_icons(hwnd);
         // The subclass owns no Rust data and is removed with its HWND.
         unsafe {
             let restart = RegisterWindowMessageW(windows::core::w!("TaskbarCreated"));
@@ -31,6 +32,23 @@ pub fn install(_w: &Window) -> bool {
         }
     }
     false
+}
+
+#[cfg(windows)]
+fn set_window_icons(hwnd: HWND) {
+    use windows::Win32::Foundation::HINSTANCE;
+    unsafe {
+        let module = HINSTANCE(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE) as *mut _);
+        let dpi = GetDpiForWindow(hwnd);
+        // tauri-winres embeds icon.ico as resource 32512 (IDI_APPLICATION).
+        // LR_SHARED keeps the handles valid for all windows for the module lifetime.
+        for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let size = GetSystemMetricsForDpi(metric, dpi);
+            if let Ok(icon) = LoadImageW(Some(module), IDI_APPLICATION, IMAGE_ICON, size, size, LR_SHARED) {
+                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(kind as usize)), Some(LPARAM(icon.0 as isize)));
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -77,6 +95,7 @@ fn shape_file_window(hwnd: HWND) {
 /// File windows share native dragging and resize borders but have no tray icon.
 #[cfg(windows)]
 pub(crate) fn install_caption(hwnd: HWND) {
+    set_window_icons(hwnd);
     // The subclass has no associated Rust data and is removed at WM_NCDESTROY.
     unsafe {
         if SetWindowSubclass(hwnd, Some(events), CAPTION_ONLY, 0).as_bool() {
@@ -189,6 +208,9 @@ unsafe extern "system" fn events(
                     return LRESULT(hit as isize);
                 }
             }
+        }
+        if msg == WM_DPICHANGED {
+            set_window_icons(hwnd);
         }
         if id == CAPTION_ONLY {
             if matches!(msg, WM_SIZE | WM_DPICHANGED) {

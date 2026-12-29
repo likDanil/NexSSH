@@ -57,6 +57,7 @@ pub enum Kind {
     RestoreTabs,
 }
 pub struct Modal {
+    pub(crate) remote_qr: bool,
     pub kind: Kind,
     title: String,
     body: String,
@@ -909,6 +910,7 @@ impl Client {
         }
         let remember = matches!(kind, Kind::Quit) && self.options.text("restoreTabs") != "never";
         self.modal = Some(Modal {
+            remote_qr: false,
             kind,
             title: title.into(),
             body,

@@ -122,9 +122,31 @@ def run(binary, path, out, fixture, bucket_port):
         conn.close()
         sample(hwnd, 'listening')
         capture(hwnd).save(out / 'remote-settings.png')
+        # The QR overlay is modal, dismissible, and goes away when a device pairs.
+        def qr_visible():
+            image = capture(hwnd)
+            center = image.width // 2, image.height // 2
+            x, y = center
+            square = image.crop((x-100, y-120, x+100, y+80))
+            return sum(square.convert('L').histogram()[246:]) > 12000
+        for close in ('escape', 'backdrop', 'button', 'pair'):
+            click(hwnd, toggle-10, 252)
+            wait_for(qr_visible, 'QR not shown')
+            if close == 'pair':
+                capture(hwnd).save(out / 'remote-qr.png')
+                break
+            if close == 'escape':
+                user.PostMessageW(hwnd, 0x100, 27, 1)
+                user.PostMessageW(hwnd, 0x101, 27, 0xC0000001)
+            elif close == 'backdrop':
+                click(hwnd, 95, 190)
+            else:
+                click(hwnd, width//2+145, capture(hwnd).height//2-172)
+            wait_for(lambda: not qr_visible(), 'QR not dismissed')
         call('pair', code=403, source='https://different.invalid')
         call('state', code=401)
         pair = call('pair', agent='Windows Edg/140')
+        wait_for(lambda: not qr_visible(), 'QR hid the pairing request')
         token = pair['token']
         assert call('state', token)['pending'] == pair['code']
         call('pair', code=409)
@@ -134,14 +156,17 @@ def run(binary, path, out, fixture, bucket_port):
         image.save(out / 'remote-permissions.png')
         # Locate the wide confirmation button using its solid background.
         left = (width + 246) // 2 - 240
-        def primary(y):
+        def primary(image, y):
             line = [image.getpixel((left + dx, y)) for dx in range(0, 165, 12)]
             return len(set(line)) == 1 and max(line[0]) > 70
-        hits = [y for y in range(410, image.height - 8) if primary(y)]
-        assert len(hits) >= 20, 'No pairing confirmation button'
+        def confirm_y(image):
+            hits = [y for y in range(410, image.height - 8) if primary(image, y)]
+            assert len(hits) >= 20, 'No pairing confirmation button'
+            return hits[len(hits)//2]
+        confirm = confirm_y(image)
         check = min(width - 60, (width + 246) // 2 + 369)
         click(hwnd, check, 615)
-        click(hwnd, left + 40, hits[len(hits)//2])
+        click(hwnd, left + 40, confirm)
         state = call('state', token)
         assert state['remembered'] and len(cookies) == 1
         first_cookie = cookies[0]
@@ -151,7 +176,7 @@ def run(binary, path, out, fixture, bucket_port):
         assert state['tunnel'] is None and len(state['tabs']) == 1
         for op in ('terminal','write','list','upload','allow','deny','connect','forward','tunnel'):
             call(op, token, 400 if op == 'upload' else 403)
-        click(hwnd, toggle, 326)
+        click(hwnd, toggle-83, 393)
         call('state', token, 401)
 
         # Pair again with explicitly selected SSH and file access.
@@ -160,11 +185,12 @@ def run(binary, path, out, fixture, bucket_port):
         click(hwnd, check, 401)
         click(hwnd, check, 473)
         click(hwnd, check, 615)
-        click(hwnd, (width + 246)//2 - 22, 668)
-        click(hwnd, check, 668)
+        confirm = confirm_y(capture(hwnd))
+        click(hwnd, (width + 246)//2 - 22, confirm-39)
+        click(hwnd, check, confirm-39)
         time.sleep(.3)
         capture(hwnd).save(out / 'remote-grants.png')
-        click(hwnd, left + 40, hits[len(hits)//2])
+        click(hwnd, left + 40, confirm)
         time.sleep(.3)
         state = call('state', second)
         assert state['access'] == dict(terminal=True, files=True, approvals=False, connect=True, tunnels=True), state['access']
@@ -212,7 +238,7 @@ def run(binary, path, out, fixture, bucket_port):
         call('forward',second,tab=extra()['tab'],id=f['id'],text='port',port=new_port,rule=f['spec'])
         wait_for(lambda: [r['spec']['bindPort'] for r in extra()['active']] == [new_port],
                  'Cannot change the local listening port')
-        click(hwnd, toggle, 326)
+        click(hwnd, toggle-83, 393)
         call('state', second, 401)
         restored = call('resume', cookie=saved)['token']
         assert second != restored

@@ -158,7 +158,7 @@ impl Client {
         act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let id: SharedString = id.into();
-        let primary = matches!(id.as_str(), "submit" | "welcome-add");
+        let primary = matches!(id.as_str(), "submit" | "welcome-add" | "remote-qr" | "remote-confirm");
         let hover = if primary {
             self.c("primary")
         } else {
@@ -786,6 +786,15 @@ impl Render for Client {
             .track_focus(&self.focus)
             .on_modifiers_changed(cx.listener(|v, _, w, cx| v.sync_keyboard(w, cx)))
             .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+                if let Some(m) = v.modal.as_mut().filter(|m| m.remote_qr) {
+                    if e.keystroke.key == "escape" {
+                        m.remote_qr = false;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    return;
+                }
                 v.hide_secret(w, cx);
                 v.sync_keyboard(w, cx);
                 if e.keystroke.key == "escape"
@@ -867,6 +876,9 @@ impl Render for Client {
             root = root.child(self.overlay(m, cx));
             if let Some(popup) = &m.pick {
                 root = root.child(self.popup(popup, w, cx))
+            }
+            if m.remote_qr {
+                root = root.child(self.remote_qr_overlay(cx));
             }
         }
         root
