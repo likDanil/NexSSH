@@ -443,7 +443,7 @@ impl Sftp {
         Ok(())
     }
 
-    async fn remove_file(&self, path: &str) -> Result<()> {
+    pub async fn remove_file(&self, path: &str) -> Result<()> {
         self.raw
             .remove(path)
             .await

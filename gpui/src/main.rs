@@ -41,6 +41,8 @@ mod drag;
 mod editor;
 mod explorer;
 mod files;
+mod detached;
+mod transfers;
 mod fonts;
 mod highlight;
 #[path = "shared/translations.rs"]

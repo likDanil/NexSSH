@@ -9,7 +9,7 @@ use layout::{icon, row};
 pub(super) fn directory(e: &sftp::Entry) -> bool {
     e.link_to_dir || e.kind == sftp::EntryKind::Dir
 }
-fn timestamp(t: Option<u64>, english: bool) -> String {
+pub(super) fn timestamp(t: Option<u64>, english: bool) -> String {
     use chrono::{DateTime, Datelike, Local};
     let Some(dt) = t.and_then(|ts| DateTime::from_timestamp(ts as i64, 0)) else {
         return String::new();
@@ -172,6 +172,13 @@ impl Client {
                             .text_size(px(12.))
                             .text_color(muted)
                             .child(title),
+                    )
+                    .child(
+                        self.btn("detach-files", "external", "", cx, |v, w, cx| {
+                            v.detach_files(w, cx)
+                        })
+                        .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Открыть в отдельном окне / Open in new window").build(w, cx))
+                        .w(px(24.)),
                     )
                     .child(
                         self.btn("up-file", "upload", "", cx, |v, w, cx| {
