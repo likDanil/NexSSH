@@ -14,6 +14,7 @@ import time
 from profile_ui import client
 from visual import capture, click, profile, user, wait_for
 from ssh_fixture import Server
+from detached_s3 import Bucket, ThreadingHTTPServer, Thread
 
 def lan_address(hwnd):
     pid = ctypes.c_ulong()
@@ -59,8 +60,19 @@ def check_autostart(binary, path):
                 conn.close()
 
 
-def run(binary, path, out, fixture):
+def run(binary, path, out, fixture, bucket_port):
     profile(path, fixture, 'term')
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        local_port = probe.getsockname()[1]
+    servers = path / 'servers.json'
+    config = json.loads(servers.read_text())
+    config['servers'][1] = dict(config['servers'][0], id='extra', name='Another SSH',
+        forwards=[dict(kind='dynamic',bindHost='127.0.0.1',bindPort=local_port)])
+    servers.write_text(json.dumps(config))
+    (path/'s3.json').write_text(json.dumps([dict(id='bucket',name='Test S3',bucket='builds',
+        endpoint=f'http://127.0.0.1:{bucket_port}',region='us-east-1',prefix='',
+        virtual_host=False,public=True,readonly=True,http=True)]))
     settings = path / 'settings.json'
     prefs = json.loads(settings.read_text())
     prefs.update(sidebarAutoHide=False)
@@ -136,7 +148,8 @@ def run(binary, path, out, fixture):
         assert not any(state['access'].values()), 'Overview only by default'
         assert state['tabs'][0]['online']
         sample(hwnd, 'paired')
-        for op in ('terminal','write','list','upload','allow','deny'):
+        assert state['tunnel'] is None and len(state['tabs']) == 1
+        for op in ('terminal','write','list','upload','allow','deny','connect','forward','tunnel'):
             call(op, token, 400 if op == 'upload' else 403)
         click(hwnd, toggle, 326)
         call('state', token, 401)
@@ -147,9 +160,14 @@ def run(binary, path, out, fixture):
         click(hwnd, check, 401)
         click(hwnd, check, 473)
         click(hwnd, check, 615)
+        click(hwnd, (width + 246)//2 - 22, 668)
+        click(hwnd, check, 668)
+        time.sleep(.3)
+        capture(hwnd).save(out / 'remote-grants.png')
         click(hwnd, left + 40, hits[len(hits)//2])
+        time.sleep(.3)
         state = call('state', second)
-        assert state['access'] == dict(terminal=True, files=True, approvals=False)
+        assert state['access'] == dict(terminal=True, files=True, approvals=False, connect=True, tunnels=True), state['access']
         assert state['remembered'] and len(cookies) == 2
         saved = cookies[-1]
         call('resume', cookie=first_cookie, code=409)
@@ -168,6 +186,32 @@ def run(binary, path, out, fixture):
         call('upload', second, 409, data=b'conflict', **name)
         assert call('download', second, **name) == b'from browser'
         assert len(fixture.shells) == 1
+        for key in ('ssh:extra','s3:bucket'):
+            assert any(row.get('saved') and row['profile']==key for row in state['tabs'])
+            call('connect',second,profile=key,tab=key)
+            wait_for(lambda: any(t.get('profile')==key and t['online'] for t in call('state',second)['tabs']),
+                     f'Failed to open {key}', 12)
+        assert len(fixture.shells)==2 and Bucket.requested.is_set()
+        call('connect',second,403,profile='local',tab='local')
+        call('tunnel',second,409,text='start')
+        call('tunnel',second,text='autoOn')
+        assert call('state',second)['tunnel']['auto']
+        def extra():
+            return next(s for s in call('state',second)['tunnel']['sessions'] if s['name']=='Another SSH')
+        f = wait_for(lambda: extra()['active'], 'No active forward')[0]
+        call('forward',second,409,tab=extra()['tab'],id=f['id'],text='restart',rule=dict(f['spec'], bindPort=1))
+        call('forward',second,tab=extra()['tab'],id=f['id'],text='restart',rule=f['spec'])
+        f = wait_for(lambda: [r for r in extra()['active'] if r['id']!=f['id']], 'Restart failed')[0]
+        call('forward',second,tab=extra()['tab'],id=f['id'],text='stop',rule=f['spec'])
+        wait_for(lambda: extra()['inactive'], 'Stopped rule missing')
+        call('forward',second,tab=extra()['tab'],text='start',rule=f['spec'])
+        f = wait_for(lambda: extra()['active'], 'Cannot start saved rule')[0]
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            new_port = probe.getsockname()[1]
+        call('forward',second,tab=extra()['tab'],id=f['id'],text='port',port=new_port,rule=f['spec'])
+        wait_for(lambda: [r['spec']['bindPort'] for r in extra()['active']] == [new_port],
+                 'Cannot change the local listening port')
         click(hwnd, toggle, 326)
         call('state', second, 401)
         restored = call('resume', cookie=saved)['token']
@@ -199,6 +243,11 @@ if __name__ == '__main__':
         (root / 'home/test/docs').mkdir(parents=True)
         fixture = Server(root)
         try:
-            run(Path(sys.argv[1]).resolve(), Path(directory) / 'profile', Path(sys.argv[2]), fixture)
+            with ThreadingHTTPServer(('127.0.0.1',0), Bucket) as server:
+                Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    run(Path(sys.argv[1]).resolve(), Path(directory) / 'profile', Path(sys.argv[2]), fixture, server.server_port)
+                finally:
+                    server.shutdown()
         finally:
             fixture.close()

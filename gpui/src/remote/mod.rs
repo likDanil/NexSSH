@@ -3,6 +3,7 @@ mod http;
 mod files;
 mod settings;
 mod trusted;
+mod controls;
 
 use crate::{Client, SessionStatus, Tab, agents, transfers::Endpoint};
 use bytes::Bytes;
@@ -27,6 +28,9 @@ struct Command {
     name: String,
     id: u64,
     offset: usize,
+    profile: String,
+    rule: Option<crate::ForwardSpec>,
+    port: Option<u16>,
 }
 
 pub(crate) struct Call {
@@ -50,10 +54,13 @@ enum Action {
 }
 
 #[derive(Default, Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(default)]
 struct Access {
     terminal: bool,
     files: bool,
     approvals: bool,
+    connect: bool,
+    tunnels: bool,
 }
 
 struct Device {
@@ -151,7 +158,7 @@ fn ssh(tab: &Tab) -> bool {
 }
 
 impl Client {
-    pub(crate) fn remote_call(&mut self, call: Call, cx: &mut Context<Self>) {
+    pub(crate) fn remote_call(&mut self, call: Call, w: &mut gpui::Window, cx: &mut Context<Self>) {
         if call.send.is_closed() || self.remote_panel.task.is_none()
             || self.remote_panel.generation != call.generation { return; }
         let now = Instant::now();
@@ -195,6 +202,12 @@ impl Client {
                             None => Reply::Json(data),
                         }
                     }
+                    "connect" if access.connect => self.remote_connect(&command, access, w, cx),
+                    "tunnel" if access.tunnels => self.remote_tunnel(&command, cx),
+                    "forward" if access.tunnels => {
+                        self.remote_forward(command, call.send, lease);
+                        return;
+                    }
                     "terminal" | "write" if access.terminal => self.remote_terminal(&command),
                     "allow" | "deny" if access.approvals => {
                         if self.integration.controller.answer_remote(command.id, command.op == "allow") {
@@ -223,9 +236,11 @@ impl Client {
         let mut tabs = Vec::new();
         for tab in &self.tabs {
             if let Some(s) = &tab.bucket {
-                if access.files && s.store.is_some() {
+                if access.files && (s.store.is_some() || access.connect) {
                     tabs.push(json!({"id":tab.slot.to_string(),"name":tab.title,"type":"S3",
-                        "root":s.profile.prefix,"online":true,"writable":s.profile.writable()}));
+                        "profile":access.connect.then(|| format!("s3:{}",s.profile.id)),
+                        "connecting":s.connecting(),"buckets":access.connect.then(|| s.remote_catalog()),
+                        "root":s.profile.prefix,"online":s.store.is_some(),"writable":s.profile.writable()}));
                 }
             } else if tab.server.is_some() && tab.remote && tab.local_shell.is_none() {
                 let online = ssh(tab);
@@ -233,9 +248,12 @@ impl Client {
                     json!({"cpu":m.cpu,"memory":m.memory,"disk":m.disk,"network":m.network,
                            "uptime":m.uptime,"graph":m.graph}));
                 tabs.push(json!({"id":tab.slot.to_string(),"name":tab.title,"type":"SSH",
+                    "profile":(access.connect && (access.terminal || access.files)).then(|| format!("ssh:{}",tab.server.as_ref().unwrap().id)),
+                    "connecting":tab.status == SessionStatus::Connecting && tab.pending_target.is_none(),
                     "online":online,"metrics":metrics,"root":"","writable":true}));
             }
         }
+        self.remote_profiles(access, &mut tabs);
         let status = &self.integration.status;
         let requests: Vec<_> = status.requests.iter()
             .filter(|r| access.approvals && r.tool != agents::local::TOOL && r.expires > Instant::now())
@@ -246,6 +264,7 @@ impl Client {
             .take(24).map(|a| json!({"id":a.id,"at":a.at,"agent":a.agent,
                 "server":a.server_name,"tool":a.tool,"status":a.status})).collect();
         json!({"tabs":tabs, "access":access, "requests":requests, "activity":activity,
+            "tunnel":access.tunnels.then(|| self.tunnel_state()),
             "transfers":if access.files { crate::detached::remote_transfers() } else { vec![] },
             "english":self.english})
     }

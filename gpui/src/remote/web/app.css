@@ -101,6 +101,10 @@ pre{font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plai
 .path{font-size:13px;word-break:break-all;color:var(--muted);margin-bottom:8px}
 .end{margin-top:15px;justify-content:flex-end;flex-wrap:wrap}
 .end button{flex:auto}
+.rule{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
+.rule .end{margin-top:8px;gap:7px}
+.rule button{font-size:13px;padding:0 10px}
+.card>p{margin-top:10px;color:var(--muted)}
 dialog{background:var(--card);color:var(--ink);width:min(100%,480px);max-width:none;max-height:85dvh;overflow:auto;border:1px solid var(--line);border-radius:23px 23px 0 0;padding:19px 20px calc(22px + env(safe-area-inset-bottom));margin:auto auto 0}
 dialog::backdrop{background:#03060ac2}
 dialog p{margin:12px 0}

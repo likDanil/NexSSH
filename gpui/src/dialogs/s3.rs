@@ -38,6 +38,14 @@ pub(crate) struct State {
     local: HashMap<(String, Key), Local>,
 }
 impl State {
+    pub(crate) fn remote_catalog(&self) -> Option<Vec<String>> {
+        (self.profile.bucket.is_empty() && self.chosen.is_empty() && !self.busy && self.error.is_empty())
+            .then(|| self.rows.iter().map(|e| e.key.to_string()).collect())
+    }
+
+    pub(crate) fn connecting(&self) -> bool {
+        self.store.is_none() && self.busy
+    }
     #[cfg(windows)]
     pub(crate) fn drag_entry(&self, key: &str) -> Option<(Store, Entry)> {
         if self.busy {
@@ -460,7 +468,7 @@ impl Client {
         self.select(Some(id), w, cx);
         self.browse_path(chosen, Some(path), w, cx);
     }
-    fn s3_browse(&mut self, chosen: String, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn s3_browse(&mut self, chosen: String, w: &mut Window, cx: &mut Context<Self>) {
         self.browse_path(chosen, None, w, cx)
     }
     fn browse_path(

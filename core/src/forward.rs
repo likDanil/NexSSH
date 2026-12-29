@@ -135,6 +135,8 @@ impl Forwards {
     async fn shutdown(&self, active: Active) {
         if let Some(task) = active.listener {
             task.abort();
+            // Release the listening socket before a queued restart binds the same port.
+            let _ = task.await;
         }
         if let Some((address, port)) = active.remote {
             self.state.remove_remote_forward(&address, port);

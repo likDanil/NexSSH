@@ -14,9 +14,15 @@ def server(uid, name, cpu, ram, disk, rate):
                 metrics=dict(cpu=f'{cpu}%', memory=['4 GB', ram], disk=['50 GB', disk],
                              graph=graph if uid==1 else [[[x, 15-(15-y)*0.46] for x,y in graph[0][::-1]]], network=rate, uptime='12 дн. 4 ч.'))
 
-data = dict(english=False, access=dict(terminal=True, files=True, approvals=True),
+rule = dict(id=7, description='127.0.0.1:8080 → localhost:80',
+            spec=dict(kind='local',bindHost='127.0.0.1',bindPort=8080,targetHost='localhost',targetPort=80))
+data = dict(english=False, access=dict(terminal=True, files=True, approvals=True, connect=True, tunnels=True),
+            tunnel=dict(configured=True, running=True, phase='tunnel.ready', auto=False,
+                        sessions=[dict(tab='1',name='Frankfurt VPS',active=[rule],inactive=[])]),
             tabs=[server(1, 'Frankfurt VPS', 32, .62, .38, '↓ 2.4 MB/s  ↑ 810 KB/s'),
                   server(2, 'Backup Node', 14, .39, .72, '↓ 940 KB/s  ↑ 120 KB/s'),
+                  dict(id='ssh:test',profile='ssh:test',type='SSH',online=False,saved=True,name='Archive'),
+                  dict(id='s3:test',profile='s3:test',type='S3',online=False,saved=True,name='Photos'),
                   dict(id='18446744073709551614', name='Build Storage', type='S3', online=True,
                        writable=False, root='builds')],
             requests=[dict(id=55, server='Frankfurt VPS', agent='ChatGPT', tab='', tool='run_command',
@@ -83,6 +89,20 @@ with sync_playwright() as p:
     page.wait_for_selector('.code')
     page.wait_for_selector('.server')
     shot('overview')
+    for kind in ['ssh','s3']:
+        page.locator('[data-tab="'+kind+':test"]').click()
+        click('connect')
+        page.wait_for_timeout(150)
+        assert any(c['op']=='connect' and c['profile']==kind+':test' for c in calls)
+    click('settings')
+    shot('settings')
+    page.locator('[data-a=tunnel][data-op=restart]').click()
+    page.locator('[data-a=forward][data-op=port]').click()
+    page.fill('#forward-port','8888')
+    click('change-port')
+    page.wait_for_timeout(150)
+    assert any(c['op']=='tunnel' and c['text']=='restart' for c in calls)
+    assert any(c['op']=='forward' and c['port']==8888 and c['rule']==rule['spec'] for c in calls)
     go('folder')
     page.wait_for_selector('[data-a=item]')
     shot('files')
@@ -113,6 +133,7 @@ with sync_playwright() as p:
     page.locator('nav [data-view=home]').click()
     page.get_by_text('<img src=x>', exact=True).wait_for()
     assert page.locator('main img').count() == 0
+    click('settings')
     click('device')
     click('logout')
     page.wait_for_selector('[data-a=pair]')
@@ -120,6 +141,7 @@ with sync_playwright() as p:
     page.reload()
     page.wait_for_selector('.server')
     assert sum(c['op']=='pair' for c in calls)==1
+    click('settings')
     click('device')
     assert 'забыть' in page.locator('[data-a=logout]').inner_text()
     click('logout')

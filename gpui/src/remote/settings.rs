@@ -141,7 +141,8 @@ impl Client {
                     body = body.child(div().text_size(px(13.)).text_color(self.c("text-2"))
                         .child(self.remote_scopes(access)));
                 }
-                return self.trusted_devices(body, cx);
+                let body = self.trusted_devices(body, cx);
+                return self.remote_options(body, cx);
             }
             let access = panel.grant;
             for (index, (enabled, label, hint)) in [
@@ -165,6 +166,20 @@ impl Client {
                         cx.notify();
                     }).bg(self.c(if enabled { "active" } else { "elevated" }))));
             }
+            let mut controls = row().w_full().gap(px(10.)).flex_shrink_0();
+            for (id, label, enabled) in [
+                ("scope-connect", self.tr("Запуск SSH и S3", "Open SSH and S3"), access.connect),
+                ("scope-tunnels", self.tr("Управление туннелями", "Manage tunnels"), access.tunnels),
+            ] {
+                controls = controls.child(row().flex_1().min_w_0().gap(px(6.))
+                    .child(div().flex_1().min_w_0().child(label))
+                    .child(self.switch(id, enabled, cx, move |v| {
+                        if v.remote_panel.device.as_ref().is_none_or(|d| d.access.is_some()) { return; }
+                        if id == "scope-connect" { v.remote_panel.grant.connect = !enabled; }
+                        else { v.remote_panel.grant.tunnels = !enabled; }
+                    })));
+            }
+            body = body.child(controls);
             {
                 body = body.child(self.btn("remote-confirm", "", self.tr("Разрешить подключение", "Allow connection"),
                     cx, move |v, _, cx| {
@@ -206,6 +221,8 @@ impl Client {
         if access.terminal { labels.push(self.tr("Терминал", "Terminal")); }
         if access.files { labels.push(self.tr("Файлы", "Files")); }
         if access.approvals { labels.push(self.tr("Запросы ИИ", "AI requests")); }
+        if access.connect { labels.push(self.tr("Запуск SSH и S3", "Open SSH and S3")); }
+        if access.tunnels { labels.push(self.tr("Туннели", "Tunnels")); }
         labels.join("  ·  ")
     }
 

@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id)
 const page = $('page'), sheet = $('sheet'), nav = $('nav')
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';')
 const icons = {
+  settings:'M3 6h4m4 0h10M3 18h10m4 0h4M9 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4M15 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4M3 12h10m4 0h4M15 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4',
   home:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   server:'M4 3h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M4 14h16v7H4z M7 6.5h1 M7 17.5h1',
   terminal:'M5 5l7 7-7 7 M13 19h7',
@@ -41,7 +42,7 @@ let terminal='', storage='', dir='', list=null, listEpoch=0, listed=false, fileE
 let category='all', lastOffline=false, alerts=[], localTransfers=[]
 const tab = id => state?.tabs.find(t=>t.id===id)
 const available = type => state.tabs.filter(t=>t.online && (!type || t.type===type))
-const accessName = a => ({terminal:t('Терминал','Terminal'),files:t('Файлы','Files'),approvals:t('Запросы ИИ','AI requests')})[a]
+const accessName = a => ({terminal:t('Терминал','Terminal'),files:t('Файлы','Files'),approvals:t('Запросы ИИ','AI requests'),connect:t('Запуск SSH и S3','Open SSH and S3'),tunnels:t('Туннели','Tunnels')})[a]
 const names = () => ({home:t('Обзор','Overview'),terminal:t('Терминал','Terminal'),folder:t('Файлы','Files'),ai:t('Агенты','Agents'),transfer:t('Передачи','Transfers')})
 const status = a => ({done:t('Готово','Done'),running:t('В работе','Running'),failed:t('Ошибка','Failed'),denied:t('Отклонено','Denied'),waiting:t('Ожидает','Waiting')})[a] || '—'
 const textStatus = a => '<span class="'+({failed:'bad',denied:'bad',waiting:'warn',done:'good'}[a]||'muted')+'">'+status(a)+'</span>'
@@ -53,7 +54,8 @@ function toast(s) {
   toastTimer=setTimeout(()=>$('toast').hidden=true,3800)
 }
 function errorMessage(e) {
-  return ({401:t('Сеанс завершён','Session ended'),403:t('Доступ закрыт','Access denied'),
+  return ({423:t('Завершите действие в открытом окне на ПК','Finish the open dialog on the PC'),
+    401:t('Сеанс завершён','Session ended'),403:t('Доступ закрыт','Access denied'),
     404:t('Вкладка закрыта','Tab closed'),409:t('Запрос устарел или имя уже занято','Request expired or name taken'),
     413:t('Максимальный размер файла — 8 МиБ','File limit is 8 MiB'),429:t('Подождите несколько секунд','Wait a few seconds'),
     400:t('Проверьте путь, имя и права доступа','Check path, filename and permissions')})[e.status] || t('Нет ответа от NexSSH','NexSSH is unavailable')
@@ -121,7 +123,7 @@ function stats(m){
 }
 function server(s){
   const m=s.metrics
-  const subtitle=s.online?(s.type==='S3'?(s.writable?t('Чтение и запись','Read and write'):t('Только чтение','Read only')):t('Подключён','Connected')):t('Отключён','Offline')
+  const subtitle=s.connecting?t('Подключение…','Connecting…'):s.buckets?.length?t('Выбрать бакет','Select bucket'):s.saved?t('Подключить','Connect'):s.online?(s.type==='S3'?(s.writable?t('Чтение и запись','Read and write'):t('Только чтение','Read only')):t('Подключён','Connected')):t('Отключён','Offline')
   return btn('server','<div class="row">'+tile(s.type==='S3'?'cloud':'server',s.online?s.type==='S3'?'blue':'':'gray')+'<div class="flex"><h3 class="trim">'+esc(s.name)+'</h3><small><i class="dot '+(s.online?'good':'muted')+'"></i>'+s.type+' · '+subtitle+'</small></div>'+graph(m?.graph)+icon('right',16)+'</div>'+stats(m)+
     (m&&(m.uptime||m.network)?'<div class="foot between"><span class="row">'+icon('time',15)+esc(m.uptime)+'</span><span>'+esc(m.network)+'</span></div>':''),'card server','data-tab="'+esc(s.id)+'"')
 }
@@ -135,7 +137,41 @@ function home(){
   return title(t('Обзор','Overview'),lastOffline?'<span class="warn">'+t('Нет связи','Reconnecting')+'</span>':badge(t('ПК на связи','PC online')))+prompt+
     section(t('Подключения','Connections'),live+' / '+total)+
     (total?'<div class="tabs">'+filters.map(([id,n,count])=>btn('filter',n+' '+count,id===category?'active':'','data-filter="'+id+'"')).join('')+'</div>':'')+
-    (rows.length?'<div class="grid">'+rows.map(server).join('')+'</div>':empty('server',t('Нет подключений','No connections'),total?t('Попробуйте другой фильтр','Try another filter'):t('Откройте SSH или S3 на компьютере','Open an SSH or S3 tab on your PC')))
+    (rows.length?'<div class="grid">'+rows.map(server).join('')+'</div>':empty('server',t('Нет подключений','No connections'),total?t('Попробуйте другой фильтр','Try another filter'):t('Сохраните профиль на ПК и разрешите запуск SSH и S3 при привязке телефона.','Save a profile on the PC and allow opening SSH and S3 when pairing.')))
+}
+function settings(){
+  const x=state.tunnel
+  const top=title(t('Настройки','Settings'),ib('go-home','close',t('Закрыть','Close')))+
+    btn('device',icon('shield')+t('Права устройства и выход','Device access and sign out'),'secondary wide')
+  if(!x)return top+section(t('Туннели','Tunnels'))+denied('tunnels')
+  const labels={'tunnel.ready':t('Подключён','Connected'),'tunnel.waiting':t('Ожидание сети','Waiting for network'),
+    'tunnel.firstPoll':t('Ожидание запроса','Awaiting first request'),'tunnel.starting':t('Запуск…','Starting…'),'tunnel.working':t('Выполняется…','Working…')}
+  const label=labels[x.phase]||(x.failed?t('Ошибка подключения','Connection failed'):t('Остановлен','Stopped'))
+  const control=(op,label,cls='secondary')=>btn('tunnel',label,cls,'data-op="'+op+'"')
+  const agent='<article class="card"><div class="row">'+tile('link',x.phase==='tunnel.ready'?'':'gray')+
+    '<div class="flex"><h3>OpenAI</h3><small>'+label+'</small></div></div>'+
+    (!x.configured?'<p>'+t('Сначала настройте туннель на ПК в разделе «ИИ-агенты».','Configure the tunnel in AI agents on the PC first.')+'</p>':
+      '<div class="between section">'+t('Автозапуск туннеля','Start tunnel automatically')+
+      control(x.auto?'autoOff':'autoOn',x.auto?t('Вкл','On'):t('Выкл','Off'),x.auto?'primary':'secondary')+'</div>'+
+      (!x.running?'<p>'+t('Включите ИИ-агенты на ПК.','Enable AI agents on the PC.')+'</p>':
+       x.phase==='tunnel.working'?'':'<div class="end">'+(x.phase?control('stop',t('Остановить','Stop'),'danger')+control('restart',t('Перезапустить','Restart')):control('start',t('Подключить','Connect'),'primary'))+'</div>'))+'</article>'
+  const sessions=x.sessions.map(s=>{
+    const rule=(f,i,active)=>{
+      const action=(op,name)=>btn('forward',name,'secondary','data-tab="'+esc(s.tab)+'" data-op="'+op+'" data-i="'+i+'"')
+      return '<div class="rule"><small>'+esc(f.description)+'</small><div class="end">'+
+        (active?action('stop',t('Остановить','Stop'))+action('restart',t('Перезапустить','Restart'))+
+          (['127.0.0.1','::1','localhost'].includes(f.spec.bindHost)?action('port',t('Изменить порт','Change port')):''):action('start',t('Запустить','Start')))+'</div></div>'
+    }
+    return '<article class="card"><h3>'+esc(s.name)+'</h3>'+
+      (s.active.map((f,i)=>rule(f,i,true)).join('')+s.inactive.map((f,i)=>rule(f,i,false)).join('')||
+      '<small>'+t('Нет правил проброса','No forwarding rules')+'</small>')+'</article>'
+  }).join('')
+  return top+section(t('Туннель ИИ-агентов','AI agent tunnel'))+agent+section(t('Проброс портов SSH','SSH port forwarding'))+
+    (sessions?'<div class="stack">'+sessions+'</div>':btn('go-home',t('К подключениям','Go to connections'),'secondary wide'))
+}
+function offlineProfiles(type){
+  const items=state.tabs.filter(s=>s.profile&&!s.online&&(!type||s.type===type))
+  return items.length?'<div class="grid">'+items.map(server).join('')+'</div>':state.access.connect?empty('server',t('Нет сохранённых профилей','No saved profiles')):denied('connect')
 }
 function denied(scope){
   return empty('shield',accessName(scope)+' · '+t('нет доступа','access restricted'),t('При подключении устройства разрешите этот раздел на ПК.','Enable this permission on the PC when pairing your device.'))
@@ -147,7 +183,7 @@ function term(){
   const top=title(t('Терминал','Terminal'),'<span class="tag">SSH</span>')
   if(!state.access.terminal)return top+denied('terminal')
   const targets=available('SSH')
-  if(!targets.length)return top+empty('terminal',t('Нет активных SSH-вкладок','No connected SSH tabs'))
+  if(!targets.length)return top+offlineProfiles('SSH')
   if(!terminal)terminal=targets[0].id
   if(!targets.some(x=>x.id===terminal))return top+empty('terminal',t('Вкладка закрыта','Tab closed'))+btn('select-term',t('Выбрать вкладку','Choose another tab'),'secondary wide')
   return top+picker(targets,terminal)+'<pre id="screen" tabindex="0" dir="ltr"></pre><form class="row" id="send">'+
@@ -175,7 +211,7 @@ function files(){
   const top=title(t('Файлы','Files'),ib('reload','refresh',t('Обновить','Refresh')))
   if(!state.access.files)return top+denied('files')
   const sources=available()
-  if(!sources.length)return top+empty('folder',t('Нет открытых вкладок','No open tabs'))
+  if(!sources.length)return top+offlineProfiles()
   if(!sources.some(s=>s.id===storage)) chooseStorage(sources[0].id)
   const s=tab(storage)
   const root=s.type==='S3'?s.root.replace(/\/+$/,''):'/'
@@ -296,14 +332,14 @@ function render(){
   document.body.classList.toggle('offline',lastOffline)
   document.documentElement.lang=english?'en':'ru'
   nav.hidden=false
-  set($('tools'),ib('events','bell',t('Уведомления','Notifications'),!seen&&alerts.length>0)+ib('device','shield',t('Доступ','Access')))
+  set($('tools'),ib('events','bell',t('Уведомления','Notifications'),!seen&&alerts.length>0)+ib('settings','settings',t('Настройки','Settings')))
   set(nav,Object.entries(names()).map(([id,label])=>btn('go',icon(id,22)+label+
     (id==='ai'&&state.requests.length?'<span class="count">'+state.requests.length+'</span>':''),id===view?'active':'','data-view="'+id+'"'+(id===view?' aria-current="page"':''))).join(''))
-  set(page,({home,terminal:term,folder:files,ai:agents,transfer:transfers})[view]())
+  set(page,({home,terminal:term,folder:files,ai:agents,transfer:transfers,settings})[view]())
   if(view==='folder'&&!listed&&storage&&state.access.files&&available().length)browse(dir)
 }
 function go(name){
-  if(!Object.hasOwn(names(),name))return
+  if(name!=='settings'&&!Object.hasOwn(names(),name))return
   view=name;window.scrollTo(0,0);render()
   if(view==='terminal')screen().catch(e=>toast(errorMessage(e)))
   schedule(250)
@@ -358,8 +394,45 @@ async function action(b){
   if(d.a==='logout'){await api('logout');reset();return}
   if(d.a==='close'){sheet.close();return}
   if(!state)return
-  if(lastOffline&&['allow','deny','transfer'].includes(d.a))return toast(t('Дождитесь восстановления связи','Wait for reconnection'))
+  if(lastOffline&&['allow','deny','transfer','connect','forward','tunnel'].includes(d.a))return toast(t('Дождитесь восстановления связи','Wait for reconnection'))
   switch(d.a){
+    case 'settings':go('settings');break
+    case 'go-home':go('home');break
+    case 'tunnel':
+      await api('tunnel',{text:d.op})
+      schedule(350);break
+    case 'change-port':{
+      const port=Number($('forward-port').value)
+      if(!Number.isInteger(port)||port<1024||port>65535)return $('forward-port').reportValidity()
+      const request=sheet.forward
+      sheet.close()
+      await api('forward',{...request,port})
+      schedule(250);break
+    }
+    case 'forward':{
+      const session=state.tunnel?.sessions.find(s=>s.tab===d.tab)
+      const f=session?.[d.op==='start'?'inactive':'active'][+d.i]
+      if(!f)return
+      const request={tab:d.tab,id:f.id||0,text:d.op,rule:f.spec}
+      if(d.op==='port'){
+        sheet.forward=request
+        dialog(t('Изменить порт','Change port'),'<p>'+esc(f.description)+'</p><p>'+
+          t('Только для текущего сеанса SSH. Сохранённое правило останется прежним.','This SSH session only. The saved rule stays unchanged.')+
+          '</p><input required type="number" inputmode="numeric" id="forward-port" min="1024" max="65535" value="'+Number(f.spec.bindPort)+'"><div class="end">'+btn('change-port',t('Применить','Apply'),'primary')+'</div>')
+        break
+      }
+      await api('forward',request)
+      schedule(250);break
+    }
+    case 'connect':{
+      const s=tab(d.tab)
+      if(!s?.profile)return
+      sheet.close()
+      await api('connect',{tab:s.id,profile:s.profile,text:d.bucket||''})
+      category='all';nextState=0
+      toast(t('Подключение… Если потребуется подтверждение, проверьте ПК.','Connecting… Check the PC for any prompts.'))
+      schedule(300);break
+    }
     case 'go': go(d.view);break
     case 'filter': category=d.filter;render();break
     case 'device':device();break
@@ -367,10 +440,14 @@ async function action(b){
     case 'notify':await Notification.requestPermission();events();break
     case 'server': {
       const s=tab(d.tab), m=s.metrics
+      const connect=(label,bucket='')=>btn('connect',esc(label),'secondary wide','data-tab="'+esc(s.id)+'" data-bucket="'+esc(bucket)+'"')
       dialog(esc(s.name),'<p>'+s.type+' · '+(s.online?t('В сети','Online'):t('Отключён','Offline'))+'</p>'+stats(m)+
         (m?'<p>RAM · '+esc(m.memory?.[0])+'<br>'+t('Диск','Disk')+' · '+esc(m.disk?.[0])+'<br>'+esc(m.network)+'</p>':'')+
         (s.online?'<div class="end">'+(s.type==='SSH'&&state.access.terminal?btn('open-terminal',names().terminal,'secondary','data-tab="'+s.id+'"'):'')+
-        (state.access.files?btn('open-files',names().folder,'primary','data-tab="'+s.id+'"'):'')+'</div>':''))
+        (state.access.files?btn('open-files',names().folder,'primary','data-tab="'+s.id+'"'):'')+'</div>':
+          s.connecting?t('Подключение…','Connecting…'):!s.profile?denied('connect'):
+          s.buckets?.length?'<div class="stack">'+s.buckets.map(n=>connect(n,n)).join('')+'</div>':
+          connect(s.saved?t('Подключить','Connect'):t('Подключить повторно','Reconnect'))))
       break
     }
     case 'open-terminal':sheet.close();terminal=d.tab;go('terminal');break

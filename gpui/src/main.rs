@@ -1207,7 +1207,7 @@ impl Client {
                 self.apply_launch(request, w, cx);
             }
             Message::Remote(call) => {
-                self.remote_call(*call, cx);
+                self.remote_call(*call, w, cx);
                 return;
             }
             Message::Agents(event) => self.agent_event(event, w, cx),
