@@ -4,7 +4,7 @@ exclude = ["vendor/vt100"]
 
 [package]
 name = "nexssh-gpui"
-version = "2.0.1"
+version = "2.0.2"
 edition = "2024"
 publish = false
 

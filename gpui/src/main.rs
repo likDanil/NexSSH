@@ -55,6 +55,8 @@ mod pane;
 mod preferences;
 mod reorder;
 mod restore;
+#[cfg(windows)]
+mod startup;
 mod terminal;
 mod transcript;
 mod updates;
@@ -218,6 +220,8 @@ struct Client {
     add_hover: bool,
     updater: updates::Updater,
     tray_available: bool,
+    #[cfg(windows)]
+    start_with_windows: Option<bool>,
     commands_collapsed: bool,
     commands_fraction: f32,
     resize_commands: Option<(f32, f32)>,
@@ -435,6 +439,8 @@ impl Client {
             nav: Default::default(),
             updater: updates::Updater::default(),
             tray_available: installed,
+            #[cfg(windows)]
+            start_with_windows: None,
             commands_collapsed: false,
             commands_fraction: 1. / 3.,
             resize_commands: None,
@@ -691,6 +697,21 @@ impl Client {
         o["filesSortDesc"] = self.file_sort.1.into();
     }
     fn patch(&mut self, key: &str, value: &str) {
+        #[cfg(windows)]
+        if key == "startWithWindows" {
+            if self.start_with_windows.is_none() {
+                return;
+            }
+            let enabled = value == "true";
+            let result = startup::set(enabled);
+            if result.is_ok() {
+                self.start_with_windows = Some(enabled);
+            }
+            if let Some(m) = self.modal.as_mut() {
+                m.error = result.err().map(|e| e.to_string()).unwrap_or_default();
+            }
+            return;
+        }
         let result = self.options.set(key, value);
         if let Some(m) = self.modal.as_mut() {
             m.pick = None;
@@ -1509,6 +1530,10 @@ fn main() -> anyhow::Result<()> {
     } else {
         Core::open(dir)?
     });
+    let background = cfg!(windows)
+        && launch.autostart
+        && settings::Settings::load(&core.data_dir)
+            .is_ok_and(|s| matches!(s.text("startupMode"), "minimized" | "tray"));
     Application::new().with_assets(Assets).run(move |cx| {
         gpui_component::init(cx);
         cx.text_system()
@@ -1519,6 +1544,8 @@ fn main() -> anyhow::Result<()> {
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         cx.open_window(
             WindowOptions {
+                show: !background,
+                focus: !background,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(720.), px(480.))),
                 titlebar: Some(TitlebarOptions {
@@ -1531,6 +1558,15 @@ fn main() -> anyhow::Result<()> {
             |w, cx| {
                 let view = cx.new(|cx| {
                     let client = Client::new(core, smoke, runtime, launch, w, cx);
+                    #[cfg(windows)]
+                    if background {
+                        let tray = client.options.text("startupMode") == "tray"
+                            && client.tray_available
+                            && window_frame::hide(w, client.english);
+                        if !tray {
+                            window_frame::show_minimized(w);
+                        }
+                    }
                     #[cfg(windows)]
                     if let Some(pipe) = listener {
                         client
@@ -1549,7 +1585,9 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
-        cx.activate(true);
+        if !background {
+            cx.activate(true);
+        }
     });
     Ok(())
 }

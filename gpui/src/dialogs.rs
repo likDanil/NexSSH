@@ -465,6 +465,19 @@ impl Client {
                 ui("gpui.searchTerminal")
             }
             Kind::Settings => {
+                #[cfg(windows)]
+                {
+                    // A Windows sign-in launch uses the default profile, not a temporary one.
+                    self.start_with_windows = None;
+                    if !self.smoke
+                        && std::env::var_os("NEXSSH_DATA_DIR").is_none_or(|v| v.is_empty())
+                    {
+                        match crate::startup::enabled() {
+                            Ok(enabled) => self.start_with_windows = Some(enabled),
+                            Err(e) => self.notice = e.to_string(),
+                        }
+                    }
+                }
                 self.sync_options();
                 for key in [
                     "localShellCommand",

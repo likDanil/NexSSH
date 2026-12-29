@@ -761,6 +761,13 @@ const en = {
   'settings.statusBar': 'Status bar',
   'settings.statusBarHint':
     "Under the terminal: the server's processor, memory and disk use, read every few seconds over the session's connection (Linux servers).",
+  'settings.startWithWindows': 'Start with Windows',
+  'settings.startWithWindowsHint': 'Launch NexSSH when you sign in to Windows.',
+  'settings.startUnavailable': 'Startup is unavailable for this profile.',
+  'settings.startupMode': 'Startup window',
+  'settings.startupModeHint': 'Launching from a shortcut opens the window normally.',
+  'settings.startNormal': 'Normal',
+  'settings.startMinimized': 'Minimized',
   'settings.closeAction': 'Closing the window',
   'settings.closeActionHint':
     'In the tray NexSSH keeps running: sessions stay connected, AI agents keep their access. The icon’s menu has your servers and Quit.',

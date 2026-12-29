@@ -15,7 +15,7 @@
 
 ## Getting started
 
-[**NexSSH 2.0.1**](https://github.com/likDanil/NexSSH/releases/tag/v2.0.1) is the latest stable release of the native Rust and GPUI client.
+[**NexSSH 2.0.2**](https://github.com/likDanil/NexSSH/releases/tag/v2.0.2) is the latest stable release of the native Rust and GPUI client.
 Download the Windows x64 installer from [Releases](https://github.com/likDanil/NexSSH/releases/latest) and run it.
 Each release includes a `SHA256SUMS.txt` file for verifying the download.
 
@@ -73,6 +73,6 @@ Set-Location NexSSH
 
 The script builds `gpui\target\release\nexssh-gpui.exe`, runs unit tests and opens a test window with a temporary profile. `-Run` launches the client after the checks pass. See the [GPUI guide](gpui/README.md) for isolated profiles, SSH loopback tests and screenshot checks.
 
-See the [2.0.1 release notes](docs/releases/2.0.1.md) for SFTP conflict resolution, editing protected files with `sudo`, shell profile restoration and English translation updates.
+[NexSSH 2.0.2](docs/releases/2.0.2.md) adds optional startup at Windows sign-in. In **Settings → General**, choose whether to open the window, minimize it to the taskbar or start in the system tray.
 
 [Legacy 1.x documentation](https://github.com/likDanil/NexSSH/blob/v1.5.1/README.md) · [Report an issue](https://github.com/likDanil/NexSSH/issues/new) · [MIT license](LICENSE)

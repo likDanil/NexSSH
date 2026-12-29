@@ -118,6 +118,21 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn only_the_window_mode_is_portable() {
+        for (raw, expected) in [
+            ("normal", "normal"),
+            ("minimized", "minimized"),
+            ("tray", "tray"),
+            ("unknown", "normal"),
+        ] {
+            let prefs = json!({"options": {"startupMode": raw, "startWithWindows": true}});
+            let settings = Settings::from_profiles(Value::Null, Value::Null, &prefs);
+            assert_eq!(settings.text("startupMode"), expected);
+            assert!(settings.get("startWithWindows").is_none());
+        }
+    }
+
+    #[test]
     fn sidebar_options_are_independent_of_opening_new_servers() {
         let load = |options| {
             Settings::from_profiles(Value::Null, Value::Null, &json!({"options":options}))
@@ -198,7 +213,24 @@ mod tests {
             servers: &[],
             update_status: "",
             keychain_status: "",
+            #[cfg(windows)]
+            start_with_windows: Some(false),
         };
+        #[cfg(windows)]
+        for state in [None, Some(false), Some(true)] {
+            let current = catalog::Context {
+                start_with_windows: state,
+                ..context
+            };
+            let rows = catalog::rows(&settings, "general", &current);
+            let switch = rows.iter().find(|r| r.key == "startWithWindows").unwrap();
+            let mode = rows.iter().find(|r| r.key == "startupMode").unwrap();
+            assert_eq!(switch.enabled, state.is_some());
+            assert_eq!(switch.checked, state == Some(true));
+            assert_eq!(mode.enabled, switch.checked);
+            assert_eq!(mode.choices.len(), 3);
+            assert_eq!(mode.value, "normal");
+        }
         for lang in ["ru", "en"] {
             settings.set("language", lang).unwrap();
             for section in catalog::SECTIONS {

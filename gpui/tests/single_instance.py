@@ -5,12 +5,49 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 from loopback import mark_release_seen, user, window
 from ssh_fixture import wait_for
 
 
+def sign_in(binary):
+    """Exercise the same launch flag as Windows without changing the user's Run key."""
+    for mode in ("normal", "minimized", "tray"):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            mark_release_seen(folder)
+            (folder / "gpui-settings.json").write_text(json.dumps({"options": {
+                "startupMode": mode, "autoUpdateCheck": False,
+                "closeAction": "quit", "restoreTabs": "never",
+            }}))
+            env = dict(os.environ, NEXSSH_DATA_DIR=tmp)
+            proc = subprocess.Popen([binary, "--autostart"], env=env)
+            try:
+                hwnd = wait_for(lambda: window(proc, include_hidden=True), "No main window")
+                def expected():
+                    if mode == "tray":
+                        return not user.IsWindowVisible(hwnd)
+                    return user.IsWindowVisible(hwnd) and bool(user.IsIconic(hwnd)) == (mode == "minimized")
+
+                wait_for(expected, f"Unexpected window state for {mode}")
+                subprocess.run([binary, "--autostart"], env=env, check=True, timeout=18)
+                time.sleep(0.4)
+                assert proc.poll() is None and expected(), f"Repeated sign-in changed {mode}"
+                subprocess.run([binary], env=env, check=True, timeout=18)
+                wait_for(lambda: window(proc) == hwnd and not user.IsIconic(hwnd),
+                         f"Manual launch failed to restore {mode}")
+                user.PostMessageW(hwnd, 0x10, 0, 0)
+                assert proc.wait(8) == 0
+                print(f"Sign-in {mode} and manual restore OK", flush=True)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait()
+
+
 def main(binary):
+    sign_in(binary)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         mark_release_seen(folder)

@@ -7,11 +7,17 @@ pub(super) struct Request {
     folders: Vec<PathBuf>,
     servers: Vec<String>,
     files: bool,
+    #[serde(default)]
+    pub(super) autostart: bool,
 }
 
 impl Request {
     pub fn parse(args: Vec<String>) -> std::io::Result<Self> {
-        let mut request = Self::default();
+        // Explicit actions from Explorer or a shortcut always open the window.
+        let mut request = Self {
+            autostart: args == ["--autostart"],
+            ..Default::default()
+        };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let folder = match arg.as_str() {
@@ -143,10 +149,12 @@ mod instance {
                     Err(e) => return Err(e.into()),
                 };
                 // A launch from Explorer can grant foreground rights to the existing UI.
-                let mut pid = 0;
-                unsafe {
-                    GetNamedPipeServerProcessId(HANDLE(client.as_raw_handle()), &mut pid)?;
-                    let _ = AllowSetForegroundWindow(pid);
+                if !request.autostart {
+                    let mut pid = 0;
+                    unsafe {
+                        GetNamedPipeServerProcessId(HANDLE(client.as_raw_handle()), &mut pid)?;
+                        let _ = AllowSetForegroundWindow(pid);
+                    }
                 }
                 let data = serde_json::to_vec(request)?;
                 anyhow::ensure!(data.len() <= MAX_REQUEST, "Launch request too large");
@@ -205,8 +213,11 @@ mod instance {
         anyhow::ensure!(len <= MAX_REQUEST, "Launch request too large");
         let mut data = vec![0; len];
         pipe.read_exact(&mut data).await?;
-        let launch = serde_json::from_slice(&data)?;
-        tx.send(Message::Launch(launch)).await?;
+        let launch: Request = serde_json::from_slice(&data)?;
+        // A delayed sign-in launch must not unhide an existing session.
+        if !launch.autostart {
+            tx.send(Message::Launch(launch)).await?;
+        }
         pipe.write_u8(1).await?;
         // DisconnectNamedPipe discards unread bytes. Let the client read the ACK first.
         let _ = pipe.read_u8().await;
@@ -217,6 +228,22 @@ mod instance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_in_only_applies_to_a_standalone_flag() {
+        assert!(
+            Request::parse(vec!["--autostart".into()])
+                .unwrap()
+                .autostart
+        );
+        for args in [
+            vec!["--connect".into(), "--autostart".into()],
+            vec!["--autostart".into(), "--cwd=.".into()],
+            vec![],
+        ] {
+            assert!(!Request::parse(args).unwrap().autostart);
+        }
+    }
 
     #[test]
     fn resolves_folders_and_preserves_multiple_tabs() {
@@ -258,6 +285,9 @@ mod tests {
             assert!(claim(&other.join(".."), &request).await.unwrap().is_none());
             assert!(matches!(rx.try_recv(), Ok(crate::Message::Launch(r)) if r == request));
         }
+        let sign_in = Request::parse(vec!["--autostart".into()]).unwrap();
+        assert!(claim(dir.path(), &sign_in).await.unwrap().is_none());
+        assert!(rx.is_empty());
         listener.abort();
         let _ = listener.await;
         assert!(claim(dir.path(), &request).await.unwrap().is_some());

@@ -12,6 +12,11 @@ pub fn command(args: &[String]) -> Option<i32> {
     match args.first().map(String::as_str)? {
         "--explorer-install" => Some(shared::install_command(args)),
         "--explorer-cleanup" => {
+            if !args.iter().any(|arg| arg == "--keep-trust")
+                && let Err(e) = crate::startup::set(false)
+            {
+                eprintln!("NexSSH startup cleanup: {e}");
+            }
             shared::uninstall_command(args);
             Some(0)
         }

@@ -567,6 +567,8 @@ impl Client {
             servers: &self.servers.servers,
             update_status: &update_status,
             keychain_status: &keychain,
+            #[cfg(windows)]
+            start_with_windows: self.start_with_windows,
         };
         let section = if m.page == CONNECTIONS {
             "connections"
@@ -822,7 +824,10 @@ impl Client {
                 8 => {
                     let mut bar = row().p(px(2.)).rounded(px(7.)).bg(self.c("hover"));
                     for (i, c) in r.choices.iter().enumerate() {
-                        if key == "closeAction" && c.value == "tray" && !self.tray_available {
+                        if matches!(key.as_str(), "closeAction" | "startupMode")
+                            && c.value == "tray"
+                            && !self.tray_available
+                        {
                             continue;
                         }
                         let k = key.clone();

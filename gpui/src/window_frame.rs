@@ -43,6 +43,17 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     }
 }
 
+#[cfg(windows)]
+pub fn show_minimized(w: &mut Window) {
+    // GPUI created a hidden window. Show it on the taskbar without taking focus.
+    if let Some(hwnd) = handle(w)
+        && unsafe { ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE) }.as_bool()
+    {
+        return;
+    }
+    w.activate_window();
+}
+
 pub fn hide(_w: &Window, _english: bool) -> bool {
     #[cfg(windows)]
     if let Some(hwnd) = handle(_w) {
@@ -61,7 +72,7 @@ pub fn hide(_w: &Window, _english: bool) -> bool {
                 *dst = ch;
             }
             if Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
-                if ShowWindowAsync(hwnd, SW_HIDE).as_bool() {
+                if !IsWindowVisible(hwnd).as_bool() || ShowWindowAsync(hwnd, SW_HIDE).as_bool() {
                     return true;
                 }
                 let _ = Shell_NotifyIconW(NIM_DELETE, &data);

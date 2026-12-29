@@ -853,6 +853,13 @@ const ru: Catalog = {
   'settings.statusBar': 'Строка состояния',
   'settings.statusBarHint':
     'Под терминалом: загрузка процессора, памяти и диска сервера. Читается раз в несколько секунд по соединению сеанса (серверы Linux).',
+  'settings.startWithWindows': 'Запускать вместе с Windows',
+  'settings.startWithWindowsHint': 'Открывать NexSSH при входе в Windows.',
+  'settings.startUnavailable': 'Автозапуск недоступен в этом профиле.',
+  'settings.startupMode': 'При автозапуске',
+  'settings.startupModeHint': 'При запуске с ярлыка окно откроется как обычно.',
+  'settings.startNormal': 'Окно',
+  'settings.startMinimized': 'Свёрнуто',
   'settings.closeAction': 'При закрытии окна',
   'settings.closeActionHint':
     'В трее NexSSH продолжает работать: сеансы остаются подключёнными, у ИИ-агентов остаётся доступ. В меню значка — серверы и выход.',

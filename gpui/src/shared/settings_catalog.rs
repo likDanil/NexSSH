@@ -17,6 +17,8 @@ pub struct Context<'a> {
     pub servers: &'a [nexssh_core::Server],
     pub update_status: &'a str,
     pub keychain_status: &'a str,
+    #[cfg(windows)]
+    pub start_with_windows: Option<bool>,
 }
 
 pub fn choices(values: &[(&str, &str)], language: &str) -> Rows<Choice> {
@@ -178,6 +180,33 @@ pub fn rows(settings: &Settings, section: &str, context: &Context<'_>) -> Rows<S
                 "settings.statusBar",
                 "settings.statusBarHint",
             ));
+            #[cfg(windows)]
+            {
+                let mut startup = toggle(
+                    "startWithWindows",
+                    "settings.startWithWindows",
+                    if context.start_with_windows.is_some() {
+                        "settings.startWithWindowsHint"
+                    } else {
+                        "settings.startUnavailable"
+                    },
+                );
+                startup.checked = context.start_with_windows == Some(true);
+                startup.enabled = context.start_with_windows.is_some();
+                rows.push(startup);
+                let mut mode = select(
+                    "startupMode",
+                    "settings.startupMode",
+                    "settings.startupModeHint",
+                    &[
+                        ("normal", "settings.startNormal"),
+                        ("minimized", "settings.startMinimized"),
+                        ("tray", "settings.closeTray"),
+                    ],
+                );
+                mode.enabled = context.start_with_windows == Some(true);
+                rows.push(mode);
+            }
             rows.push(select(
                 "closeAction",
                 "settings.closeAction",
@@ -592,6 +621,7 @@ pub fn rows(settings: &Settings, section: &str, context: &Context<'_>) -> Rows<S
     for row in &mut rows {
         if [
             "language",
+            "startupMode",
             "closeAction",
             "restoreTabs",
             "cursorStyle",

@@ -4,6 +4,7 @@ pub fn defaults() -> Value {
         "/settings_defaults.json"
     )))
     .expect("generated defaults");
+    defaults["startupMode"] = "normal".into();
     defaults["tunnelAutoStart"] = false.into();
     defaults["gpuAcceleration"] = false.into();
     defaults["connectionClick"] = "double".into();
@@ -139,6 +140,7 @@ impl Settings {
             ),
             ("cursorStyle", &["bar", "block", "underline"][..], "bar"),
             ("pasteWarning", &["auto", "always", "never"][..], "auto"),
+            ("startupMode", &["normal", "minimized", "tray"][..], "normal"),
             ("closeAction", &["ask", "tray", "quit"][..], "ask"),
             ("restoreTabs", &["ask", "always", "never"][..], "ask"),
             ("openTabClick", &["row","indicator","double"][..], "row"),

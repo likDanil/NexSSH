@@ -25,7 +25,7 @@ def mark_release_seen(folder):
     (folder / "last-release.txt").write_text(notes["version"])
 
 
-def window(proc):
+def window(proc, *, include_hidden=False):
     handles = []
 
     @c.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
@@ -33,7 +33,8 @@ def window(proc):
         pid = wt.DWORD()
         user.GetWindowThreadProcessId(hwnd, c.byref(pid))
         rect = wt.RECT()
-        if pid.value == proc.pid and user.IsWindowVisible(hwnd) and user.GetClientRect(hwnd, c.byref(rect)) and rect.right > 600:
+        if (pid.value == proc.pid and (include_hidden or user.IsWindowVisible(hwnd))
+                and user.GetClientRect(hwnd, c.byref(rect)) and rect.right > 600):
             handles.append(hwnd)
         return True
 
