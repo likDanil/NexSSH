@@ -137,6 +137,7 @@ impl Client {
         let parent = sftp::join(&path, "..");
         let title = self.current().map(|t| t.title.clone()).unwrap_or_default();
         let panel_width = self.files_width.min((width - 180.).max(260.));
+        let detach_label = self.tr("Открыть в отдельном окне", "Open in new window");
         let dates = panel_width > 340.;
         let mut panel = div()
             .relative()
@@ -177,7 +178,7 @@ impl Client {
                         self.btn("detach-files", "external", "", cx, |v, w, cx| {
                             v.detach_files(w, cx)
                         })
-                        .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Открыть в отдельном окне / Open in new window").build(w, cx))
+                        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(detach_label).build(w, cx))
                         .w(px(24.)),
                     )
                     .child(

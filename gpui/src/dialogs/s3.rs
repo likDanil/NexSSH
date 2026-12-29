@@ -1128,6 +1128,7 @@ impl Client {
         let path = s.path.to_string();
         let up = Key::parse(path.rsplit_once('/').map_or("", |v| v.0)).unwrap_or_default();
         let root = Key::parse(&p.prefix).unwrap_or_default();
+        let detach_label = self.tr("Открыть в отдельном окне", "Open in new window");
         let mut tools = row()
             .flex_shrink_0()
             .gap_2()
@@ -1199,7 +1200,7 @@ impl Client {
                         };
                         v.open_files_window(endpoint, state.path.to_string(), w, cx);
                     }
-                }).tooltip(|w, cx| Tooltip::new("Открыть в отдельном окне / Open in new window").build(w, cx)))
+                }).tooltip(move |w, cx| Tooltip::new(detach_label).build(w, cx)))
             })
             .child(self.btn("reload", "refresh", "", cx, |v, w, cx| {
                 v.refresh_bucket(w, cx)

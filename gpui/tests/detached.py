@@ -86,6 +86,14 @@ def both_windows(main, source, dest, out):
     x, y = max(0, point.x), max(0, point.y)
     width = min(point.x + rect.right, user.GetSystemMetrics(0))
     height = min(point.y + rect.bottom, user.GetSystemMetrics(1) - 48)
+    if width - x < 860 or height - y < 580:
+        return
+    # Fit both native frames inside the visible client area. Put the destination in front.
+    user.PostMessageW(main, 512, 0, (20 << 16) | 24)
+    user.SetWindowPos(source, 0, x + 18, y + 52, 548, 520, 0)
+    user.SetWindowPos(dest, 0, width - 564, height - 522, 548, 506, 0)
+    user.SetCursorPos(x + 27, y + 20)
+    time.sleep(0.75)
     for i in range(x + 4, width, 32):
         for j in range(y + 4, height, 32):
             if user.WindowFromPoint(wt.POINT(i, j)) not in (main, source, dest):
@@ -150,6 +158,7 @@ def run(binary, out, temp):
             time.sleep(0.3)
             capture(dest).save(out / "copy-direct.png")
             both_windows(main, source, dest, out)
+            image = capture(dest)
             click(dest, 196, image.height - 41)
             click(dest, image.width - 72, image.height - 41)
             time.sleep(2)

@@ -528,8 +528,9 @@ impl Render for Browser {
                 .child(div().min_w_0().flex_1().truncate().text_size(px(12.))
                     .text_color(if self.failed { c["red"] } else { c["text-2"] }).child(hint))
                 .child(self.button("copy", "copy", self.tr("Копировать", "Copy"), cx, |v, _, _| v.copy()))
-                .child(self.button("paste", "paste", self.tr("Вставить", "Paste"), cx, |v, _, _| v.paste())
-                    .bg(c["elevated"]).border_1().border_color(c["control-border"])));
+                .when(self.endpoint.writable(), |r| r.child(
+                    self.button("paste", "paste", self.tr("Вставить", "Paste"), cx, |v, _, _| v.paste())
+                        .bg(c["elevated"]).border_1().border_color(c["control-border"]))));
         }
         root
     }
