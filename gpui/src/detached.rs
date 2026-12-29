@@ -390,7 +390,10 @@ impl Browser {
             buttons = buttons.child(
                 row().id(symbol).w(px(46.)).h_full().justify_center().cursor_pointer()
                     .text_color(self.colors["text-2"])
-                    .hover(move |s| s.bg(hover).when(close, |s| s.text_color(rgb(0xffffff))))
+                    .hover(move |s| {
+                        let style = s.bg(hover);
+                        if close { style.text_color(rgb(0xffffff)) } else { style }
+                    })
                     .child(svg().path(format!("nex/{symbol}.svg")).size(px(16.)))
                     .on_click(cx.listener(move |v, _, w, cx| {
                         match symbol {
