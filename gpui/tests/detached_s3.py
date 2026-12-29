@@ -55,8 +55,9 @@ def run(binary, out, temp, port):
         click(main, image.width - 73, 72)
         hwnd = wait_for(lambda: windows(main), "Detached S3 window not found")[0]
         time.sleep(1)
-        capture(hwnd).save(out / "s3-browser.png")
-        click(hwnd, 591, 28)
+        image = capture(hwnd)
+        image.save(out / "s3-browser.png")
+        click(hwnd, image.width - 195, 23)
         wait_for(lambda: not windows(main), "Could not dock bucket")
 
 

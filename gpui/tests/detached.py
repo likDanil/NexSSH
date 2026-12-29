@@ -45,12 +45,46 @@ def detach(main, out, name):
     return hwnd
 
 
+def frame_controls(hwnd):
+    def bounds():
+        rect = wt.RECT()
+        assert user.GetClientRect(hwnd, c.byref(rect))
+        return rect
+
+    def hit(x, y, code):
+        point = wt.POINT(x, y)
+        assert user.ClientToScreen(hwnd, c.byref(point))
+        user.PostMessageW(hwnd, 512, 0, (y << 16) | x)
+        pos = (point.y << 16) | (point.x & 65535)
+        wait_for(lambda: user.SendMessageW(hwnd, 132, 0, pos) == code,
+                 f"Unexpected Windows frame target at {x}, {y}")
+
+    # Caption, resize handles and the interactive area must remain distinct.
+    rect = bounds()
+    hit(1, 1, 13)
+    hit(rect.right - 2, rect.bottom - 2, 17)
+    hit(234, 22, 2)
+    hit(rect.right - 23, 22, 1)
+    click(hwnd, rect.right - 69, 22)
+    wait_for(lambda: user.IsZoomed(hwnd), "Could not maximize file window")
+    click(hwnd, bounds().right - 69, 22)
+    wait_for(lambda: not user.IsZoomed(hwnd), "Could not restore file window")
+    wait_for(lambda: bounds().right == rect.right, "Frame size not restored")
+    click(hwnd, rect.right - 115, 22)
+    wait_for(lambda: user.IsIconic(hwnd), "Could not minimize file window")
+    user.ShowWindow(hwnd, 9)
+    wait_for(lambda: not user.IsIconic(hwnd), "Could not restore minimized file window")
+    time.sleep(0.3)
+    click(hwnd, bounds().right - 23, 22)
+    wait_for(lambda: not user.IsWindow(hwnd), "Custom close did not close file window")
+
+
 def exercise_drag(source, dest):
     # Use a native pointer only on an interactive runner with both windows visible.
     user.SetWindowPos(dest, 0, 344, 190, 0, 0, 1)
     user.SetWindowPos(source, 0, 14, 42, 0, 0, 1)
     time.sleep(0.4)
-    start, end = wt.POINT(88, 332), wt.POINT(555, 202)
+    start, end = wt.POINT(88, 329), wt.POINT(555, 202)
     user.ClientToScreen(source, c.byref(start))
     user.ClientToScreen(dest, c.byref(end))
     user.WindowFromPoint.argtypes = [wt.POINT]
@@ -147,7 +181,7 @@ def run(binary, out, temp):
                 capture(dest).save(out / "drag-result.png")
                 # Cancel the preview to exercise the keyboard-free clipboard path too.
                 click(dest, 502, 453)
-            click(source, 84, 157 + 5 * 35)
+            click(source, 84, 154 + 5 * 35)
             image = capture(source)
             click(source, image.width - 160, image.height - 26)
             image = capture(dest)
@@ -173,8 +207,9 @@ def run(binary, out, temp):
                 with Image.open(out / "drag-result.png") as preview:
                     red, green, _ = preview.getpixel((575, 443))
                     assert green > red + 20, "Drag did not produce a transfer preview"
-            for hwnd in [source, dest]:
-                user.PostMessageW(hwnd, 0x10, 0, 0)
+            frame_controls(dest)
+            assert user.IsWindow(source) and user.IsWindow(main)
+            user.PostMessageW(source, 0x10, 0, 0)
             wait_for(lambda: not windows(main), "Detached windows did not close")
     finally:
         first.close()

@@ -34,6 +34,18 @@ pub fn install(_w: &Window) -> bool {
 }
 
 #[cfg(windows)]
+const CAPTION_ONLY: usize = 2;
+
+/// File windows share the main frame's native dragging and resize borders only.
+#[cfg(windows)]
+pub(crate) fn install_caption(hwnd: HWND) {
+    // The subclass has no associated Rust data and is removed at WM_NCDESTROY.
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(events), CAPTION_ONLY, 0);
+    }
+}
+
+#[cfg(windows)]
 fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -93,21 +105,6 @@ unsafe extern "system" fn events(
 ) -> LRESULT {
     // All coordinates here are physical client pixels, including on monitors left of the primary.
     unsafe {
-        if msg == ACTIVATE {
-            show(hwnd);
-            return LRESULT(0);
-        }
-        #[cfg(test)]
-        if msg == crate::drag::drop_window::DROP {
-            if let Err(e) = crate::drag::drop_window::drop_fixture(hwnd) {
-                eprintln!("OLE fixture: {e}");
-            }
-            return LRESULT(0);
-        }
-        if msg == crate::drag::START {
-            crate::drag::start(hwnd);
-            return LRESULT(0);
-        }
         if matches!(msg, WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK) && wp.0 == HTCAPTION as usize {
             // GPUI's focus handler prevents the default mouse action. Let Windows
             // handle caption clicks directly so dragging and double-clicking work.
@@ -152,6 +149,27 @@ unsafe extern "system" fn events(
                     return LRESULT(hit as isize);
                 }
             }
+        }
+        if id == CAPTION_ONLY {
+            if msg == WM_NCDESTROY {
+                let _ = RemoveWindowSubclass(hwnd, Some(events), id);
+            }
+            return DefSubclassProc(hwnd, msg, wp, lp);
+        }
+        if msg == ACTIVATE {
+            show(hwnd);
+            return LRESULT(0);
+        }
+        #[cfg(test)]
+        if msg == crate::drag::drop_window::DROP {
+            if let Err(e) = crate::drag::drop_window::drop_fixture(hwnd) {
+                eprintln!("OLE fixture: {e}");
+            }
+            return LRESULT(0);
+        }
+        if msg == crate::drag::START {
+            crate::drag::start(hwnd);
+            return LRESULT(0);
         }
         if msg == WM_NCDESTROY {
             let _ = Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));

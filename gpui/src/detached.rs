@@ -79,7 +79,7 @@ impl Client {
         let Some(tab) = self.current() else { return };
         let title = tab.title.clone();
         let caption = format!("NexSSH Files · {title}");
-        let colors = ["surface", "text", "text-2", "text-3", "elevated", "hover", "active",
+        let colors = ["frame", "surface", "text", "text-2", "text-3", "elevated", "hover", "active",
                       "green", "red", "border", "control-border", "input"]
             .into_iter().map(|key| (key, self.c(key))).collect();
         let (tx, rx) = async_channel::unbounded();
@@ -95,7 +95,11 @@ impl Client {
         bounds.origin.x += px(shift);
         bounds.origin.y += px(shift);
         let result = cx.open_window(WindowOptions {
-            titlebar: Some(TitlebarOptions { title: Some(caption.into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions {
+                title: Some(caption.into()),
+                appears_transparent: cfg!(windows),
+                ..Default::default()
+            }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(470.), px(370.))),
             ..Default::default()
@@ -103,6 +107,7 @@ impl Client {
             let view = cx.new(|cx: &mut Context<Browser>| {
                 #[cfg(windows)]
                 if let Some(hwnd) = window_frame::handle(w) {
+                    window_frame::install_caption(hwnd);
                     browser.handle = hwnd.0 as usize;
                 }
                 #[cfg(not(windows))]
@@ -110,13 +115,7 @@ impl Client {
                 TARGETS.with(|t| { t.borrow_mut().insert(browser.handle, browser.tx.clone()); });
                 let weak = cx.weak_entity();
                 w.on_window_should_close(cx, move |_, cx| {
-                    weak.update(cx, |v, cx| {
-                        if v.job.is_some() {
-                            v.notice = v.tr("Дождитесь окончания передачи", "Wait for the transfer to finish").into();
-                            cx.notify();
-                            false
-                        } else { true }
-                    }).unwrap_or(true)
+                    weak.update(cx, |v, cx| v.can_close(cx)).unwrap_or(true)
                 });
                 browser.list(browser.path.clone());
                 cx.spawn_in(w, async move |view, cx| {
@@ -372,6 +371,43 @@ fn bytes(size: u64) -> String {
 }
 
 impl Browser {
+    fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.job.is_none() {
+            return true;
+        }
+        self.notice = self.tr("Дождитесь окончания передачи", "Wait for the transfer to finish").into();
+        cx.notify();
+        false
+    }
+
+    #[cfg(windows)]
+    fn caption_buttons(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let zoom = if w.is_maximized() { "winRestore" } else { "winMax" };
+        let mut buttons = row().flex_shrink_0();
+        for symbol in ["winMin", zoom, "winClose"] {
+            let close = symbol == "winClose";
+            let hover = if close { rgb(0xc42b1c) } else { self.colors["hover"] };
+            buttons = buttons.child(
+                row().id(symbol).w(px(46.)).h_full().justify_center().cursor_pointer()
+                    .text_color(self.colors["text-2"])
+                    .hover(move |s| s.bg(hover).when(close, |s| s.text_color(rgb(0xffffff))))
+                    .child(svg().path(format!("nex/{symbol}.svg")).size(px(16.)))
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        match symbol {
+                            "winMin" => w.minimize_window(),
+                            "winClose" => {
+                                if v.can_close(cx) {
+                                    w.remove_window();
+                                }
+                            }
+                            _ => Client::toggle_maximize(w),
+                        }
+                    })),
+            );
+        }
+        buttons.h_full()
+    }
+
     fn button(&self, id: &'static str, symbol: &'static str, text: &'static str,
               cx: &mut Context<Self>, f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static)
               -> Stateful<Div> {
@@ -394,6 +430,10 @@ impl Browser {
             .child(div().mt(px(6.)).text_size(px(12.)).text_color(c["text-2"]).truncate()
                 .child(format!("{}  →  {}", file.path, if self.path.is_empty() { "/" } else { &self.path })));
         if let Some((progress, started)) = &self.job {
+            if !self.notice.is_empty() {
+                card = card.child(div().text_size(px(12.)).text_color(c["text-2"])
+                    .child(self.notice.clone()));
+            }
             let sent = progress.sent.load(Ordering::Relaxed);
             let rate = sent as f64 / started.elapsed().as_secs_f64().max(0.1);
             let route = if self.route == Route::Relay || progress.relay.load(Ordering::Relaxed) { self.tr("Через ПК", "Via PC") }
@@ -440,26 +480,43 @@ impl Render for Browser {
         let wide = f32::from(w.viewport_size().width) >= 535.;
         let bucket = matches!(self.endpoint, Endpoint::Bucket { .. });
         let green = c["green"];
-        let mut header = row().px(px(15.)).gap(px(9.)).h(px(56.)).flex_shrink_0()
-            .child(row().size(px(33.)).justify_center().rounded(px(9.))
+        let identity = row().h_full().flex_1().min_w_0().pl(px(13.)).gap(px(9.))
+            .child(row().size(px(28.)).flex_shrink_0().justify_center().rounded(px(8.))
                 .bg(Hsla::from(green).opacity(0.12))
                 .child(icon(if bucket { "globe" } else { "server" }).text_color(green)))
-            .child(div().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD)
+            .child(div().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
                 .child(self.title.clone()))
-            .child(div().px(px(7.)).py(px(2.)).rounded(px(5.)).text_size(px(11.))
+            .child(div().flex_shrink_0().px(px(7.)).py(px(2.)).rounded(px(5.)).text_size(px(11.))
                 .text_color(green).bg(Hsla::from(green).opacity(0.10))
-                .child(if bucket { "S3" } else { "SFTP" }))
-            .child(div().flex_1());
+                .child(if bucket { "S3" } else { "SFTP" }));
+        #[cfg(windows)]
+        let identity = Client::caption_area(identity);
+        let mut header = row().h(px(46.)).flex_shrink_0().bg(c["frame"])
+            .border_b_1().border_color(c["border"]).child(identity);
         #[cfg(windows)]
         {
-            header = header.child(self.button("pin", "pin", if wide {
-                self.tr("Поверх окон", "On top") } else { "" }, cx, |v, w, _| v.toggle_pin(w))
-                .when(self.pinned, |b| b.bg(c["active"]).text_color(green)));
+            let pin = if self.pinned {
+                self.tr("Открепить окно", "Unpin window")
+            } else {
+                self.tr("Поверх всех окон", "Always on top")
+            };
+            header = header.child(self.button("pin", "pin", "", cx, |v, w, _| v.toggle_pin(w))
+                .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(pin).build(w, cx))
+                .when(self.pinned, |b| b.bg(c["active"])));
         }
-        header = header.child(self.button("dock", "enter", self.tr("Во вкладку", "Dock"), cx,
-            |v, w, cx| v.dock(w, cx)).bg(c["elevated"]).border_1().border_color(c["border"]));
+        let dock = self.tr("Во вкладку", "Dock");
+        header = header.child(self.button("dock", "enter", if wide { dock } else { "" }, cx,
+            |v, w, cx| v.dock(w, cx))
+            .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(dock).build(w, cx))
+            .ml(px(5.)).mr(px(10.)).bg(c["elevated"]).border_1().border_color(c["border"]));
+        #[cfg(windows)]
+        {
+            header = header
+                .child(div().w(px(1.)).h(px(18.)).bg(c["control-border"]))
+                .child(self.caption_buttons(w, cx));
+        }
         let path = if self.path.is_empty() { "/".to_owned() } else { self.path.clone() };
-        let nav = row().h(px(40.)).flex_shrink_0().gap(px(4.)).px(px(13.))
+        let nav = row().mt(px(6.)).h(px(40.)).flex_shrink_0().gap(px(4.)).px(px(13.))
             .child(self.button("parent", "arrowUp", "", cx, |v, _, _| v.up()))
             .child(row().h(px(32.)).min_w_0().flex_1().gap(px(9.)).px(px(11.))
                 .rounded(px(7.)).bg(c["input"]).border_1().border_color(c["border"])
@@ -512,6 +569,7 @@ impl Render for Browser {
             } else { self.tr("Папка пуста", "Empty folder") }));
         }
         let mut root = div().size_full().flex().flex_col().bg(c["surface"]).text_color(c["text"])
+            .when(cfg!(windows) && !w.is_maximized(), |d| d.border_1().border_color(c["control-border"]))
             .when(self.hovering, |d| d.border_2().border_color(if self.endpoint.writable() { green } else { c["red"] }))
             .font_family("Segoe UI Variable").text_size(px(13.)).child(header).child(nav).child(head).child(body);
         if let Some(file) = &self.pending {

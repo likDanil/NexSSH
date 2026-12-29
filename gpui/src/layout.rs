@@ -395,11 +395,10 @@ impl Client {
             .child(self.window_buttons(cx))
     }
     pub(crate) fn window_drag(&self) -> Div {
-        div()
-            .flex_1()
-            .min_w(px(18.))
-            .h_full()
-            .window_control_area(WindowControlArea::Drag)
+        Self::caption_area(div().flex_1().min_w(px(18.)).h_full())
+    }
+    pub(crate) fn caption_area(area: Div) -> Div {
+        area.window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |e, w, _| {
                 if e.click_count == 2 {
                     Self::toggle_maximize(w)
@@ -408,7 +407,7 @@ impl Client {
                 }
             })
     }
-    fn toggle_maximize(w: &Window) {
+    pub(crate) fn toggle_maximize(w: &Window) {
         // GPUI 0.2.2 on Windows only implements the maximize half of zoom_window.
         #[cfg(windows)]
         if w.is_maximized() {
