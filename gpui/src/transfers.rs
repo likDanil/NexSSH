@@ -6,7 +6,7 @@ use futures_util::TryStreamExt;
 use nexssh_core::exec::{ExecOptions, ExecStream, Exit};
 use object_store::{PutMode, WriteMultipart, path::Path as Key};
 use std::{
-    sync::{atomic::{AtomicBool, AtomicU64, Ordering}},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -88,21 +88,24 @@ impl File {
                 let mut random = [0u8; 48];
                 getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("Random source unavailable"))?;
                 let stage = sftp::join(folder, &format!(".nexssh-{}.part", hex(&random[..16])));
-                ensure!(!ssh.target_exists(&stage).await?, "Staging file exists");
+                let mut owned = false;
                 let result = async {
                     let mut verified = false;
                     if route != Route::Relay && direct {
-                        let mut marker = ssh.create(&stage).await?;
+                        let mut marker = ssh.create_private(&stage).await?;
+                        owned = true;
                         marker.write(&random[16..]).await?;
                         marker.finish().await?;
                         verified = self.direct(core, dest, &stage, &hex(&random[16..]), progress).await?;
                         if !verified {
                             ensure!(route == Route::Auto, "Direct SSH unavailable");
                             ssh.remove_file(&stage).await?;
+                            owned = false;
                         }
                     }
                     if !verified {
-                        let mut sink = ssh.create(&stage).await?;
+                        let mut sink = ssh.create_private(&stage).await?;
+                        owned = true;
                         if let Err(error) = self.relay(core, Sink::Sftp(&mut sink), progress).await {
                             sink.cancel().await;
                             return Err(error);
@@ -114,7 +117,7 @@ impl File {
                     ssh.rename(&stage, &path).await?;
                     Ok(())
                 }.await;
-                if result.is_err() {
+                if owned && result.is_err() {
                     let _ = ssh.remove_file(&stage).await;
                 }
                 result
@@ -272,7 +275,7 @@ mod tests {
     #[tokio::test]
     async fn bucket_relay_respects_prefix_size_and_existing_files() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let core = Core::with_secrets(dir.path().to_path_buf(), nexssh_core::secrets::Secrets::in_memory())?;
+        let core = Core::with_secrets(dir.path(), nexssh_core::secrets::Secrets::in_memory())?;
         let store: buckets::Store = Arc::new(InMemory::new());
         let endpoint = Endpoint::Bucket { store: store.clone(), root: Key::parse("data")?, writable: true };
         assert!(endpoint.child("outside", "file").is_err());

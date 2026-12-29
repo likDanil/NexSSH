@@ -45,6 +45,57 @@ def detach(main, out, name):
     return hwnd
 
 
+def exercise_drag(source, dest):
+    # Use a native pointer only on an interactive runner with both windows visible.
+    user.SetWindowPos(dest, 0, 344, 190, 0, 0, 1)
+    user.SetWindowPos(source, 0, 14, 42, 0, 0, 1)
+    time.sleep(0.4)
+    start, end = wt.POINT(88, 332), wt.POINT(555, 202)
+    user.ClientToScreen(source, c.byref(start))
+    user.ClientToScreen(dest, c.byref(end))
+    user.WindowFromPoint.argtypes = [wt.POINT]
+    user.WindowFromPoint.restype = wt.HWND
+    if user.WindowFromPoint(start) != source or user.WindowFromPoint(end) != dest:
+        return False
+    if not user.SetCursorPos(start.x, start.y):
+        return False
+    time.sleep(0.2)
+    user.mouse_event(2, 0, 0, 0, 0)
+    try:
+        time.sleep(0.25)
+        if user.GetAsyncKeyState(1) >= 0:
+            return False
+        for step in range(1, 11):
+            user.SetCursorPos(start.x + (end.x - start.x) * step // 10,
+                              start.y + (end.y - start.y) * step // 10)
+            time.sleep(0.04)
+    finally:
+        user.mouse_event(4, 0, 0, 0, 0)
+    time.sleep(0.45)
+    return True
+
+
+
+def both_windows(main, source, dest, out):
+    from PIL import ImageGrab
+    # Capture only the in-app desktop area on interactive runners.
+    point = wt.POINT(0, 0)
+    user.ClientToScreen(main, c.byref(point))
+    rect = wt.RECT()
+    user.GetClientRect(main, c.byref(rect))
+    x, y = max(0, point.x), max(0, point.y)
+    width = min(point.x + rect.right, user.GetSystemMetrics(0))
+    height = min(point.y + rect.bottom, user.GetSystemMetrics(1) - 48)
+    for i in range(x + 4, width, 32):
+        for j in range(y + 4, height, 32):
+            if user.WindowFromPoint(wt.POINT(i, j)) not in (main, source, dest):
+                return
+    if width - x > 850 and height - y > 570:
+        image = ImageGrab.grab(bbox=(x, y, width, height))
+        if any(hi - lo > 80 for lo, hi in image.getextrema()):
+            image.save(out / "workspace.png")
+
+
 def run(binary, out, temp):
     roots = [temp / "a", temp / "b"]
     a, b = [root / "home/test" for root in roots]
@@ -59,6 +110,8 @@ def run(binary, out, temp):
     (b / "README.md").write_bytes(b"x" * 1573)
     (b / "storage.json").write_bytes(b"x" * 722)
     first, second = [Server(root) for root in roots]
+    first.shell_output = b"test@frankfurt:~$ ls -lh\r\nassets/  configs/  docs/  releases/  backup.tar.gz\r\ntest@frankfurt:~$ "
+    second.shell_output = b"test@backup:~$ ls\r\narchive/  docs/  logs/  snapshots/\r\ntest@backup:~$ "
     try:
         path = temp / "profile"
         profile(path, None, "settings")
@@ -80,6 +133,12 @@ def run(binary, out, temp):
             click(main, 426, 20)
             dest = detach(main, out, "target")
             # Five directories (including the fixture's symlink) precede backup.tar.gz.
+            dragged = exercise_drag(source, dest)
+            print("Native drag dispatched:", dragged)
+            if dragged:
+                capture(dest).save(out / "drag-result.png")
+                # Cancel the preview to exercise the keyboard-free clipboard path too.
+                click(dest, 502, 453)
             click(source, 84, 157 + 5 * 35)
             image = capture(source)
             click(source, image.width - 160, image.height - 26)
@@ -90,6 +149,7 @@ def run(binary, out, temp):
             click(dest, 120, image.height - 41)  # Direct mode, then choose PC for the fixture.
             time.sleep(0.3)
             capture(dest).save(out / "copy-direct.png")
+            both_windows(main, source, dest, out)
             click(dest, 196, image.height - 41)
             click(dest, image.width - 72, image.height - 41)
             time.sleep(2)
@@ -97,6 +157,13 @@ def run(binary, out, temp):
             wait_for(lambda: (b / "backup.tar.gz").is_file(), "Missing transfer", 12)
             assert (b / "backup.tar.gz").read_bytes() == (a / "backup.tar.gz").read_bytes()
             assert len(first.shells) == len(second.shells) == 1
+            assert not any(b.glob(".nexssh-*.part"))
+            if dragged:
+                # Preview should contain the same green confirmation button.
+                from PIL import Image
+                with Image.open(out / "drag-result.png") as preview:
+                    red, green, _ = preview.getpixel((575, 443))
+                    assert green > red + 20, "Drag did not produce a transfer preview"
             for hwnd in [source, dest]:
                 user.PostMessageW(hwnd, 0x10, 0, 0)
             wait_for(lambda: not windows(main), "Detached windows did not close")

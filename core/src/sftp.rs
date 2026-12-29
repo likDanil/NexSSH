@@ -443,6 +443,7 @@ impl Sftp {
         Ok(())
     }
 
+    /// Unlink just one file. Never descend into a directory during staging cleanup.
     pub async fn remove_file(&self, path: &str) -> Result<()> {
         self.raw
             .remove(path)
@@ -817,6 +818,31 @@ impl Sftp {
         })
     }
 
+    /// Reserve a private, exclusive staging file. Never follow or replace a conflicting name.
+    pub async fn create_private(&self, path: &str) -> Result<Upload> {
+        let flags = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE;
+        let attrs = FileAttributes {
+            permissions: Some(0o600),
+            ..FileAttributes::empty()
+        };
+        let handle = self
+            .raw
+            .open(path, flags, attrs)
+            .await
+            .map_err(|e| fail(path, e))?
+            .handle;
+        let opened = Opened {
+            handle,
+            file: path.to_string(),
+            placement: Placement::New,
+            unused: Vec::new(),
+        };
+        Ok(Upload {
+            writer: self.writer(path, Arc::new(Flow::default()), opened).0,
+            write_len: self.write_len as usize,
+        })
+    }
+
     /// A writer for an upload to `path`, and the files opened for nothing on the way, for
     /// [`Sftp::discard`].
     async fn create_writer(
@@ -826,6 +852,10 @@ impl Sftp {
         likely_there: bool,
     ) -> Result<(Writer, Vec<Unused>)> {
         let opened = self.open_upload(path, likely_there).await?;
+        Ok(self.writer(path, flow, opened))
+    }
+
+    fn writer(&self, path: &str, flow: Arc<Flow>, opened: Opened) -> (Writer, Vec<Unused>) {
         let writer = Writer {
             raw: Arc::clone(&self.raw),
             handle: Some(opened.handle),
@@ -838,7 +868,7 @@ impl Sftp {
             mine: 0,
             flow,
         };
-        Ok((writer, opened.unused))
+        (writer, opened.unused)
     }
 
     /// Opens what an upload to `path` writes into. A new file is written where it goes. An

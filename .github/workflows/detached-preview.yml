@@ -7,12 +7,23 @@ on:
       - 'gpui/src/transfers*'
       - 'gpui/src/transfers/**'
       - 'gpui/tests/detached.py'
+      - 'gpui/tests/detached_s3.py'
+      - 'gpui/tests/direct_transfer.py'
       - '.github/workflows/detached-preview.yml'
 
 permissions:
   contents: read
 
 jobs:
+  direct:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 gpui/tests/direct_transfer.py
+
   capture:
     runs-on: windows-latest
     timeout-minutes: 25
@@ -30,6 +41,8 @@ jobs:
       - run: cargo build --release --locked --manifest-path gpui/Cargo.toml
       - run: python -m pip install Pillow paramiko
       - run: python gpui/tests/detached.py gpui/target/release/nexssh-gpui.exe target/detached
+      - run: python gpui/tests/detached_s3.py gpui/target/release/nexssh-gpui.exe target/detached
+        if: success() || failure()
       - uses: actions/upload-artifact@v4
         if: always()
         with:

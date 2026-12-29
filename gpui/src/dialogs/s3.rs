@@ -1157,19 +1157,6 @@ impl Client {
                     |v, w, cx| v.s3_browse(String::new(), w, cx),
                 ))
             })
-            .when(s.store.is_some(), |r| {
-                r.child(self.btn("detach-s3", "external", "", cx, |v, w, cx| {
-                    let state = v.bucket();
-                    if let Some(store) = state.store.clone() {
-                        let endpoint = crate::transfers::Endpoint::Bucket {
-                            store,
-                            root: Key::parse(&state.profile.prefix).unwrap_or_default(),
-                            writable: state.profile.writable(),
-                        };
-                        v.open_files_window(endpoint, state.path.to_string(), w, cx);
-                    }
-                }).tooltip(|w, cx| Tooltip::new("Открыть в отдельном окне / Open in new window").build(w, cx)))
-            })
             .when(s.store.is_some() && s.path != root, |r| {
                 r.child(self.btn("up", "arrowUp", "", cx, move |v, w, cx| {
                     v.s3_list(up.clone(), w, cx)
@@ -1201,6 +1188,19 @@ impl Client {
                     ))
                 },
             )
+            .when(s.store.is_some(), |r| {
+                r.child(self.btn("detach-s3", "external", "", cx, |v, w, cx| {
+                    let state = v.bucket();
+                    if let (Some(store), Ok(root)) = (state.store.clone(), Key::parse(&state.profile.prefix)) {
+                        let endpoint = crate::transfers::Endpoint::Bucket {
+                            store,
+                            root,
+                            writable: state.profile.writable(),
+                        };
+                        v.open_files_window(endpoint, state.path.to_string(), w, cx);
+                    }
+                }).tooltip(|w, cx| Tooltip::new("Открыть в отдельном окне / Open in new window").build(w, cx)))
+            })
             .child(self.btn("reload", "refresh", "", cx, |v, w, cx| {
                 v.refresh_bucket(w, cx)
             }));

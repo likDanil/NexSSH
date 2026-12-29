@@ -22,6 +22,7 @@ struct Item {
 
 enum Event {
     Listed(anyhow::Result<(String, Vec<Item>)>),
+    Hover(bool),
     Drop(File),
     Done(anyhow::Result<()>),
 }
@@ -40,6 +41,7 @@ struct Browser {
     selected: Option<usize>,
     tx: Sender<Event>,
     loading: bool,
+    hovering: bool,
     pinned: bool,
     en: bool,
     colors: HashMap<&'static str, Rgba>,
@@ -85,7 +87,7 @@ impl Client {
             owner: cx.weak_entity(), parent: w.window_handle(), tab: tab.id, handle: 0,
             core: self.core.clone(), runtime: self.runtime.handle().clone(), endpoint,
             title, path, items: vec![], selected: None, tx,
-            loading: false, pinned: false, en: self.english, colors, pending: None,
+            loading: false, hovering: false, pinned: false, en: self.english, colors, pending: None,
             route: Route::Auto, job: None, notice: String::new(), failed: false,
         };
         let mut bounds = Bounds::centered(None, size(px(650.), px(494.)), cx);
@@ -207,6 +209,7 @@ impl Browser {
                     Err(e) => { self.failed = true; self.notice = e.to_string(); }
                 }
             }
+            Event::Hover(active) => self.hovering = active,
             Event::Drop(file) if !self.loading && self.pending.is_none() => {
                 self.notice.clear();
                 self.failed = false;
@@ -310,18 +313,38 @@ impl Browser {
         if unsafe { GetCursorPos(&mut origin) }.is_err() { return; }
         let source = self.handle;
         cx.spawn(async move |view, _cx| {
+            let mut hovering: Option<(usize, Sender<Event>)> = None;
             loop {
                 Timer::after(Duration::from_millis(16)).await;
-                if view.upgrade().is_none() || unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0 { break; }
-                if unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0 { continue; }
                 let mut p = POINT::default();
-                if unsafe { GetCursorPos(&mut p) }.is_err() ||
-                    (p.x - origin.x).abs().max((p.y - origin.y).abs()) < 5 { break; }
-                let dest = unsafe { WindowFromPoint(p) }.0 as usize;
-                if dest != source && let Some(target) = TARGETS.with(|t| t.borrow().get(&dest).cloned()) {
-                    let _ = target.try_send(Event::Drop(file));
+                if view.upgrade().is_none()
+                    || unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0
+                    || unsafe { GetCursorPos(&mut p) }.is_err()
+                {
+                    break;
                 }
-                break;
+                let dest = unsafe { WindowFromPoint(p) }.0 as usize;
+                if hovering.as_ref().is_some_and(|(id, _)| *id != dest)
+                    && let Some((_, tx)) = hovering.take()
+                {
+                    let _ = tx.try_send(Event::Hover(false));
+                }
+                if dest != source && hovering.is_none()
+                    && (p.x - origin.x).abs().max((p.y - origin.y).abs()) >= 5
+                    && let Some(target) = TARGETS.with(|t| t.borrow().get(&dest).cloned())
+                {
+                    let _ = target.try_send(Event::Hover(true));
+                    hovering = Some((dest, target));
+                }
+                if unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } >= 0 {
+                    if let Some((_, target)) = &hovering {
+                        let _ = target.try_send(Event::Drop(file));
+                    }
+                    break;
+                }
+            }
+            if let Some((_, target)) = hovering {
+                let _ = target.try_send(Event::Hover(false));
             }
         }).detach();
     }
@@ -369,11 +392,11 @@ impl Browser {
                     .child(format!("{}   →   {}", file.title, self.title)))
                 .child(div().text_size(px(12.)).text_color(c["text-2"]).child(bytes(file.size))))
             .child(div().mt(px(6.)).text_size(px(12.)).text_color(c["text-2"]).truncate()
-                .child(format!("{}  →  {}", file.path, self.path)));
+                .child(format!("{}  →  {}", file.path, if self.path.is_empty() { "/" } else { &self.path })));
         if let Some((progress, started)) = &self.job {
             let sent = progress.sent.load(Ordering::Relaxed);
             let rate = sent as f64 / started.elapsed().as_secs_f64().max(0.1);
-            let route = if progress.relay.load(Ordering::Relaxed) { self.tr("Через ПК", "Via PC") }
+            let route = if self.route == Route::Relay || progress.relay.load(Ordering::Relaxed) { self.tr("Через ПК", "Via PC") }
                 else if sent == 0 { self.tr("Проверка SSH", "Checking SSH") }
                 else { self.tr("Напрямую", "Direct") };
             let fraction = (sent as f32 / file.size.max(1) as f32).min(1.);
@@ -489,11 +512,14 @@ impl Render for Browser {
             } else { self.tr("Папка пуста", "Empty folder") }));
         }
         let mut root = div().size_full().flex().flex_col().bg(c["surface"]).text_color(c["text"])
+            .when(self.hovering, |d| d.border_2().border_color(if self.endpoint.writable() { green } else { c["red"] }))
             .font_family("Segoe UI Variable").text_size(px(13.)).child(header).child(nav).child(head).child(body);
         if let Some(file) = &self.pending {
             root = root.child(self.transfer_panel(file, cx));
         } else {
-            let hint = if !self.notice.is_empty() { self.notice.clone() }
+            let hint = if self.hovering && self.endpoint.writable() {
+                self.tr("Отпустите, чтобы выбрать способ передачи", "Release to choose the transfer route").into()
+            } else if !self.notice.is_empty() { self.notice.clone() }
                 else if self.loading { self.tr("Загрузка…", "Loading…").into() }
                 else if !self.endpoint.writable() { self.tr("Только чтение", "Read only").into() }
                 else { self.tr("Перетащите файл из другого окна", "Drop a file from another window").into() };
