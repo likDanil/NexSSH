@@ -1,5 +1,5 @@
 {
-  "version": "2.0.2",
-  "ru": "• В разделе «Настройки → Общие» включите «Запускать вместе с Windows», чтобы NexSSH открывался при входе в систему. По умолчанию автозапуск выключен.\n\n• Выберите режим запуска — «Окно», «Свёрнуто» на панели задач или «В трей». Если значок в трее недоступен, NexSSH свернётся на панель задач.\n\n• Ярлык по-прежнему открывает окно. Если NexSSH уже запущен, вы вернётесь к своим вкладкам и подключениям.",
-  "en": "• To launch NexSSH when you sign in, open Settings → General and enable “Start with Windows”. This option is off by default.\n\n• Choose Normal, Minimized or To tray. If the tray icon is unavailable, NexSSH starts minimized on the taskbar.\n\n• Opening NexSSH from a shortcut still shows the window. If the app is already running, you return to your existing tabs and connections."
+  "version": "2.1.0",
+  "ru": "• На главном экране появился обзор серверов. Здесь можно следить за их состоянием и нагрузкой.\n\n• Открывайте SFTP и S3 в отдельных окнах. Между SSH-серверами теперь можно передавать файлы напрямую.\n\n• С NexSSH Remote можно работать с терминалом и файлами из браузера и подтверждать действия агента с телефона. Управляйте правами доверенных устройств в NexSSH.",
+  "en": "• Check server status and resource usage from the new overview on the home screen.\n\n• Open SFTP and S3 in separate windows and transfer files directly between SSH servers.\n\n• With NexSSH Remote, you can use the terminal and browse files in a browser, approve agent actions from your phone, and manage trusted device permissions in NexSSH."
 }
