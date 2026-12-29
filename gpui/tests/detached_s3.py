@@ -7,7 +7,7 @@ import tempfile
 from threading import Event, Thread
 import time
 
-from detached import windows
+from detached import check_caption_icons, windows
 from profile_ui import client
 from visual import capture, click, profile, user, wait_for
 
@@ -57,6 +57,7 @@ def run(binary, out, temp, port):
         time.sleep(1)
         image = capture(hwnd)
         image.save(out / "s3-browser.png")
+        check_caption_icons(image)
         click(hwnd, image.width - 195, 23)
         wait_for(lambda: not windows(main), "Could not dock bucket")
 

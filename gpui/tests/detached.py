@@ -41,8 +41,18 @@ def detach(main, out, name):
     new = wait_for(lambda: set(windows(main)) - before, "No detached window")
     hwnd = new.pop()
     time.sleep(1)
-    capture(hwnd).save(out / f"{name}-browser.png")
+    image = capture(hwnd)
+    image.save(out / f"{name}-browser.png")
+    check_caption_icons(image)
     return hwnd
+
+
+def check_caption_icons(image):
+    # Click targets can still work when an SVG is invisible.
+    for offset, button in [(115, "minimize"), (69, "maximize"), (23, "close")]:
+        x = image.width - offset
+        low, high = image.crop((x - 10, 13, x + 10, 33)).convert("L").getextrema()
+        assert high - low >= 32, f"Missing {button} icon in file window"
 
 
 def frame_controls(hwnd):

@@ -389,12 +389,8 @@ impl Browser {
             let hover = if close { rgb(0xc42b1c) } else { self.colors["hover"] };
             buttons = buttons.child(
                 row().id(symbol).w(px(46.)).h_full().justify_center().cursor_pointer()
-                    .text_color(self.colors["text-2"])
-                    .hover(move |s| {
-                        let style = s.bg(hover);
-                        if close { style.text_color(rgb(0xffffff)) } else { style }
-                    })
-                    .child(svg().path(format!("nex/{symbol}.svg")).size(px(16.)))
+                    .hover(move |s| s.bg(hover))
+                    .child(icon(symbol).text_color(self.colors["text-2"]))
                     .on_click(cx.listener(move |v, _, w, cx| {
                         match symbol {
                             "winMin" => w.minimize_window(),
