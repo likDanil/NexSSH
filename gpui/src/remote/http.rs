@@ -7,7 +7,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Deserialize;
 use std::{convert::Infallible, fs, io::BufReader, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinSet, time::timeout};
@@ -42,6 +42,18 @@ pub(super) struct Listener {
     tls: Option<TlsAcceptor>,
 }
 
+// Rotate persistent connections without interrupting a request in progress.
+macro_rules! serve {
+    ($server:expr, $stream:expr, $service:expr) => {{
+        let connection = $server.serve_connection(TokioIo::new($stream), $service);
+        tokio::pin!(connection);
+        if timeout(Duration::from_secs(75), &mut connection).await.is_err() {
+            connection.as_mut().graceful_shutdown();
+            let _ = timeout(Duration::from_secs(75), connection).await;
+        }
+    }};
+}
+
 impl Listener {
     pub fn bind(dir: &Path) -> Result<Self> {
         let file = dir.join("remote.json");
@@ -64,6 +76,7 @@ impl Listener {
     pub async fn run(self, tx: Sender<Message>, generation: u64) {
         let mut tasks = JoinSet::new();
         let origin: Arc<str> = self.origin.into();
+        let transfers = Arc::new(tokio::sync::Semaphore::new(2));
         loop {
             tokio::select! {
                 _ = tasks.join_next(), if !tasks.is_empty() => {}
@@ -73,25 +86,26 @@ impl Listener {
                         continue;
                     };
                     let (origin, tls, tx) = (origin.clone(), self.tls.clone(), tx.clone());
+                    let transfers = transfers.clone();
                     tasks.spawn(async move {
+                        // Reuse a browser connection across refreshes; bound idle connections.
                         let service = service_fn(move |req| {
-                            let (origin, tx) = (origin.clone(), tx.clone());
+                            let (origin, tx, transfers) = (origin.clone(), tx.clone(), transfers.clone());
                             async move {
-                                let result = handle(req, &origin, generation, peer, tx).await;
+                                let result = handle(req, &origin, generation, peer, tx, transfers).await;
                                 Ok::<_, Infallible>(response(result.unwrap_or_else(|_| Reply::Error(400))))
                             }
                         });
                         let mut server = http1::Builder::new();
-                        server.keep_alive(false).max_buf_size(32768);
-                        let _ = timeout(Duration::from_secs(75), async {
-                            if let Some(tls) = tls {
-                                if let Ok(socket) = tls.accept(stream).await {
-                                    let _ = server.serve_connection(TokioIo::new(socket), service).await;
-                                }
-                            } else {
-                                let _ = server.serve_connection(TokioIo::new(stream), service).await;
+                        server.max_buf_size(32768).timer(TokioTimer::new())
+                            .header_read_timeout(Duration::from_secs(15));
+                        if let Some(tls) = tls {
+                            if let Ok(Ok(socket)) = timeout(Duration::from_secs(8), tls.accept(stream)).await {
+                                serve!(server, socket, service);
                             }
-                        }).await;
+                        } else {
+                            serve!(server, stream, service);
+                        }
                     });
                 }
             }
@@ -133,7 +147,7 @@ fn allowed(req: &Request<impl Sized>, origin: &str) -> bool {
 }
 
 async fn handle(req: Request<Incoming>, origin: &str, generation: u64,
-                peer: SocketAddr, tx: Sender<Message>) -> Result<Reply> {
+                peer: SocketAddr, tx: Sender<Message>, transfers: Arc<tokio::sync::Semaphore>) -> Result<Reply> {
     if !allowed(&req, origin) { return Ok(Reply::Error(403)); }
     if req.method() == "GET" {
         return Ok(match req.uri().path() {
@@ -167,6 +181,7 @@ async fn handle(req: Request<Incoming>, origin: &str, generation: u64,
     match timeout(Duration::from_secs(4), recv).await?? {
         super::Action::Reply(reply) => Ok(reply),
         super::Action::Files(job) => {
+            let Ok(_permit) = transfers.try_acquire() else { return Ok(Reply::Error(429)); };
             let payload = if upload {
                 match Limited::new(body.take().unwrap(), LIMIT).collect().await {
                     Ok(data) => data.to_bytes(),

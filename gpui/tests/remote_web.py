@@ -12,7 +12,7 @@ graph = [[[i*2, v] for i, v in enumerate(
 def server(uid, name, cpu, ram, disk, rate):
     return dict(id=str(uid), name=name, type='SSH', online=True, root='', writable=True,
                 metrics=dict(cpu=f'{cpu}%', memory=['4 GB', ram], disk=['50 GB', disk],
-                             graph=graph, network=rate, uptime='12 дн. 4 ч.'))
+                             graph=graph if uid==1 else [[[x, 15-(15-y)*0.46] for x,y in graph[0][::-1]]], network=rate, uptime='12 дн. 4 ч.'))
 
 data = dict(english=False, access=dict(terminal=True, files=True, approvals=True),
             tabs=[server(1, 'Frankfurt VPS', 32, .62, .38, '↓ 2.4 MB/s  ↑ 810 KB/s'),
@@ -40,7 +40,8 @@ def route(req):
         if op == 'list':
             rows = [dict(name=name, folder=True, path='/home/test/'+name) for name in ('assets','configs','docs','releases')]
             rows += [dict(name='backup.tar.gz',folder=False,file=True,size=2872000),
-                     dict(name='<img src=x onerror=alert(1)>',folder=False,file=True,size=71)]
+                     dict(name='deploy.sh',folder=False,file=True,size=4230),
+                     dict(name='nginx.conf',folder=False,file=True,size=1350)]
             return req.fulfill(json=dict(path='/home/test',items=rows,total=len(rows)))
         if op == 'terminal':
             return req.fulfill(json={'text':'test@frankfurt:~$ uptime\n 14:32:01 up 12 days, 4:27\ntest@frankfurt:~$ '})
@@ -75,10 +76,13 @@ with sync_playwright() as p:
     shot('overview')
     go('folder')
     page.wait_for_selector('[data-a=item]')
-    assert page.locator('main img').count() == 0
     shot('files')
+    page.locator('[data-a="item"]').last.click()
+    assert page.locator('#sheet h3').inner_text() == 'nginx.conf'
+    click('close')
     go('terminal')
     page.get_by_text('test@frankfurt', exact=False).first.wait_for()
+    shot('terminal')
     page.fill('#cmd','pwd')
     page.press('#cmd','Enter')
     page.wait_for_function("document.querySelector('#cmd').value === ''")
@@ -96,6 +100,10 @@ with sync_playwright() as p:
     for width in (320, 768, 1366):
         page.set_viewport_size({'width':width,'height':805})
         assert page.evaluate('document.body.scrollWidth <= innerWidth')
+    data['tabs'][0]['name'] = '<img src=x>'
+    page.locator('nav [data-view=home]').click()
+    page.get_by_text('<img src=x>', exact=True).wait_for()
+    assert page.locator('main img').count() == 0
     click('device')
     click('logout')
     page.wait_for_selector('[data-a=pair]')

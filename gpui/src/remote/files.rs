@@ -80,3 +80,35 @@ impl Job {
         Ok(Reply::Json(json!({})))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn bucket_prefix_readonly_creation_and_revocation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let core = Arc::new(Core::open(dir.path())?);
+        let lease = Arc::new(());
+        let live = Arc::downgrade(&lease);
+        let store = Arc::new(object_store::memory::InMemory::new());
+        let job = |op: &str, path: &str, writable: bool| Job {
+            core: core.clone(),
+            endpoint: Endpoint::Bucket { store:store.clone(), root:Path::parse("team").unwrap(), writable },
+            command: Command { op:op.into(), path:path.into(), name:"read me.txt".into(), ..Default::default() },
+            lease:live.clone(),
+        };
+        let data = Bytes::from_static(b"remote");
+        assert!(matches!(job("upload", "team", false).run(data.clone()).await?, Reply::Error(403)));
+        assert!(job("upload", "team-other", true).run(data.clone()).await.is_err());
+        job("upload", "team", true).run(data.clone()).await?;
+        assert!(job("upload", "team", true).run(Bytes::new()).await.is_err());
+        let Reply::Json(list) = job("list", "team", false).run(Bytes::new()).await? else { panic!() };
+        assert_eq!(list["items"][0]["name"], "read me.txt");
+        let Reply::File(file) = job("download", "team", false).run(Bytes::new()).await? else { panic!() };
+        assert_eq!(file, data);
+        drop(lease);
+        assert!(job("download", "team", false).run(Bytes::new()).await.is_err());
+        Ok(())
+    }
+}

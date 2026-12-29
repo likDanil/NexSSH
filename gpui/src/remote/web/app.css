@@ -14,6 +14,8 @@ header{position:sticky;top:0;background:var(--bg);z-index:3;padding-top:env(safe
 .bar,.between,.title{justify-content:space-between}
 .bar{height:64px}
 .brand{font-weight:680;font-size:18px;letter-spacing:-.6px;gap:7px}
+.offline .brand span{color:var(--warn)}
+.offline .brand span::after{content:" ●"}
 .brand img{border-radius:8px;margin-right:1px}
 .brand span{color:var(--muted);font-weight:400}
 #tools{gap:3px}

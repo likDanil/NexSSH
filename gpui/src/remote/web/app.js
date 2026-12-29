@@ -71,6 +71,7 @@ async function api(op, fields={}, file=null) {
 }
 function reset(){
   epoch++; listEpoch++; clearTimeout(timer); sheet.close(); sheet.innerHTML=''
+  document.body.classList.remove('offline')
   key=''; sessionStorage.removeItem('nexssh'); state=null; view='home'; seen=false
   terminal=storage=dir=fileError=''; list=pendingFile=null; listed=false; category='all'
   localTransfers=[]; alerts=[]; retry=0; lastOffline=false; $('upload').value=''
@@ -104,9 +105,9 @@ function server(s){
 function home(){
   const live=available().length
   const req=state.requests[0]
-  const prompt=req?btn('go','<div class="row">'+tile('ai')+'<div class="flex"><h3>'+t('Ждут подтверждения','Awaiting approval')+' · '+state.requests.length+'</h3><small class="trim">'+esc(req.agent)+' · '+esc(req.server)+'</small></div>'+icon('right',17)+'</div>','prompt','data-view="ai"'):''
+  const prompt=req?btn('go','<div class="row">'+tile('ai')+'<div class="flex"><h3>'+t('Ждут решения','Awaiting approval')+' · '+state.requests.length+'</h3><small class="trim">'+esc(req.agent)+' · '+esc(req.server)+'</small></div>'+icon('right',17)+'</div>','prompt','data-view="ai"'):''
   const total=state.tabs.length
-  const filters=[['all',t('Все','All'),total],['online',t('В сети','Online'),live],['offline',t('Отключены','Offline'),total-live]]
+  const filters=[['all',t('Все','All'),total],['online',t('В сети','Online'),live],['offline',t('Не в сети','Offline'),total-live]]
   const rows=state.tabs.filter(s=>category==='all'||s.online===(category==='online'))
   return title(t('Обзор','Overview'),lastOffline?'<span class="warn">'+t('Нет связи','Reconnecting')+'</span>':badge(t('ПК на связи','PC online')))+prompt+
     section(t('Подключения','Connections'),live+' / '+total)+
@@ -142,6 +143,7 @@ async function screen(){
 async function send(text){
   const id=terminal, input=$('cmd')
   if(!input||input.disabled)return
+  if(lastOffline)return toast(t('Дождитесь восстановления связи','Wait for reconnection'))
   input.disabled=true
   try { await api('write',{tab:id,text}); if(text!=='\x03')input.value=''; await screen() }
   finally{input.disabled=false;if(input.isConnected)input.focus()}
@@ -266,6 +268,7 @@ function compare(prev,next){
 }
 function render(){
   if(!state)return
+  document.body.classList.toggle('offline',lastOffline)
   document.documentElement.lang=english?'en':'ru'
   nav.hidden=false
   set($('tools'),ib('events','bell',t('Уведомления','Notifications'),!seen&&alerts.length>0)+ib('device','shield',t('Доступ','Access')))
@@ -291,7 +294,7 @@ async function sync(){
   const start=epoch
   busy=true
   try{
-    if(!state||Date.now()>=nextState||view!=='terminal'){
+    if(lastOffline||!state||Date.now()>=nextState||view!=='terminal'){
       const data=await api('state')
       if(start!==epoch)return
       if(data.pending){showPair(data.pending);return}
@@ -304,6 +307,9 @@ async function sync(){
   }catch(e){
     if(start!==epoch)return
     if(!lastOffline)toast(errorMessage(e))
+    if(!state){
+      set(page,empty('link',t('Подключение прервано','Connection lost'),t('Повторяем попытку…','Trying again…'))+btn('logout',t('Завершить сеанс','Sign out'),'secondary wide'))
+    }
     lastOffline=true;retry=Math.min(5,retry+1)
     if(state)render()
   }finally{
@@ -327,6 +333,7 @@ async function action(b){
   if(d.a==='logout'){try{await api('logout')}finally{reset()}return}
   if(d.a==='close'){sheet.close();return}
   if(!state)return
+  if(lastOffline&&['allow','deny','transfer'].includes(d.a))return toast(t('Дождитесь восстановления связи','Wait for reconnection'))
   switch(d.a){
     case 'go': go(d.view);break
     case 'filter': category=d.filter;render();break

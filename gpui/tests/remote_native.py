@@ -57,8 +57,10 @@ def run(binary, path, out):
 
     with client(binary, path) as hwnd:
         click(hwnd, 97, 190)
-        click(hwnd, 100, 499)
-        click(hwnd, 1064, 178)
+        click(hwnd, 100, 538)
+        width = capture(hwnd).width
+        toggle = min(width - 82, (width + 246) // 2 + 346)
+        click(hwnd, toggle, 178)
         capture(hwnd).save(out / 'remote-settings.png')
         call('pair', code=403, source='https://different.invalid')
         call('state', code=401)
@@ -68,15 +70,23 @@ def run(binary, path, out):
         call('pair', code=409)
         call('write', token, 403)
         time.sleep(.4)
-        capture(hwnd).save(out / 'remote-permissions.png')
-        click(hwnd, 696, 567)
+        image = capture(hwnd)
+        image.save(out / 'remote-permissions.png')
+        # Locate the wide confirmation button using its solid background.
+        left = (width + 246) // 2 - 240
+        def primary(y):
+            line = [image.getpixel((left + dx, y)) for dx in range(0, 165, 12)]
+            return len(set(line)) == 1 and max(line[0]) > 70
+        hits = [y for y in range(410, image.height - 8) if primary(y)]
+        assert len(hits) >= 20, 'No pairing confirmation button'
+        click(hwnd, left + 40, hits[len(hits)//2])
         state = call('state', token)
         assert not any(state['access'].values()), 'Overview only by default'
         for op in ('terminal','write','list','upload','allow','deny'):
             call(op, token, 400 if op == 'upload' else 403)
         call('logout', token)
         call('state', token, 401)
-        click(hwnd, 1064, 178)
+        click(hwnd, toggle, 178)
         with socket.socket() as s:
             s.settimeout(.5)
             assert s.connect_ex((host,port)) != 0
