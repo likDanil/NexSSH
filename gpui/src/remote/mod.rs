@@ -93,6 +93,7 @@ pub(crate) struct Panel {
 
 impl Panel {
     pub fn stop(&mut self) {
+        self.error.clear();
         if let Some(task) = self.task.take() { task.abort(); }
         self.generation = self.generation.wrapping_add(1);
         self.device = None;

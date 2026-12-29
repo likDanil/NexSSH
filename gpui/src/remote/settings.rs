@@ -1,31 +1,99 @@
-use super::http::Listener;
+use super::http::{Listener, vpn_networks};
+use gpui_component::{Sizable, input::Input};
 use crate::{Client, layout::{icon, row}};
 use gpui::{prelude::*, *};
 use qrcodegen::{QrCode, QrCodeEcc};
 use std::{sync::Arc, time::Instant};
 
 impl Client {
-    fn toggle_remote(&mut self, cx: &mut Context<Self>) {
+    fn invalid_networks(&mut self) {
+        self.remote_panel.error = self.tr(
+            "Укажите частный IPv4 или адрес сети с маской, например 10.7.0.2 или 10.7.0.0/24.",
+            "Enter a private IPv4 address or network, e.g. 10.7.0.2 or 10.7.0.0/24.",
+        ).to_owned();
+    }
+
+    fn save_vpn(&mut self, enabled: bool, cx: &App) -> bool {
+        if self.remote_panel.task.is_some() { return false; }
+        let value = self.remote_networks.read(cx).value();
+        if enabled {
+            if vpn_networks(&value).is_none() {
+                self.invalid_networks();
+                return false;
+            }
+            self.options.value["remoteVpnNetworks"] = value.trim().into();
+        }
+        self.options.value["remoteVpnEnabled"] = enabled.into();
+        self.remote_panel.error.clear();
+        self.save();
+        true
+    }
+
+    pub(crate) fn start_remote(&mut self) {
+        if self.remote_panel.task.is_some() { return; }
+        let vpn = if self.options.boolean("remoteVpnEnabled") {
+            let Some(networks) = vpn_networks(self.options.text("remoteVpnNetworks")) else {
+                self.invalid_networks();
+                return;
+            };
+            networks
+        } else { Vec::new() };
         let panel = &mut self.remote_panel;
         panel.error.clear();
-        if panel.task.is_some() {
-            panel.stop();
-        } else {
-            let _guard = self.runtime.enter();
-            match Listener::bind() {
-                Err(error) => panel.error = if self.english {
-                    format!("Check your Wi-Fi or Ethernet connection and port 7423. {error}")
+        let _guard = self.runtime.enter();
+        match Listener::bind(vpn) {
+            Err(error) => panel.error = if self.english {
+                format!("Check your Wi-Fi or Ethernet connection and port 7423. {error}")
             } else {
-                    format!("Проверьте подключение к Wi-Fi или Ethernet и доступность порта 7423. {error}")
-                },
-                Ok(listener) => {
-                    panel.origin = listener.origin.clone();
-                    panel.qr = QrCode::encode_text(&panel.origin, QrCodeEcc::Medium).ok().map(Arc::new);
-                    panel.task = Some(self.runtime.spawn(listener.run(self.tx.clone(), panel.generation)));
-                }
+                format!("Проверьте подключение к Wi-Fi или Ethernet и доступность порта 7423. {error}")
+            },
+            Ok(listener) => {
+                panel.origin = listener.origin.clone();
+                panel.qr = QrCode::encode_text(&panel.origin, QrCodeEcc::Medium).ok().map(Arc::new);
+                panel.task = Some(self.runtime.spawn(listener.run(self.tx.clone(), panel.generation)));
             }
         }
+    }
+
+    fn toggle_remote(&mut self, cx: &mut Context<Self>) {
+        if self.remote_panel.task.is_some() {
+            self.remote_panel.stop();
+        } else if !self.options.boolean("remoteVpnEnabled") || self.save_vpn(true, cx) {
+            self.start_remote();
+        }
         cx.notify();
+    }
+
+    fn remote_options(&self, body: Div, cx: &mut Context<Self>) -> Div {
+        let auto = self.options.boolean("remoteAutoStart");
+        let vpn = self.options.boolean("remoteVpnEnabled");
+        let mut body = body.child(self.setting(
+            self.tr("Запускать Remote вместе с NexSSH", "Start Remote with NexSSH"),
+            self.tr("При каждом запуске, в том числе в трее. Используйте только в доверенной сети.",
+                "Includes launches to the tray. Use only on trusted networks."),
+            self.switch("remote-auto", auto, cx, move |v| {
+                v.options.value["remoteAutoStart"] = (!auto).into();
+                v.save();
+            })));
+        let title = self.tr("Доступ через VPN", "VPN access");
+        if self.remote_panel.task.is_some() {
+            let status = if vpn { self.options.text("remoteVpnNetworks") }
+                else { self.tr("Выключен", "Off") };
+            return body.child(self.setting(title,
+                self.tr("Чтобы изменить доступ, остановите Remote.", "Stop Remote to change access."),
+                div().max_w(px(210.)).truncate().child(status.to_owned())));
+        }
+        body = body.child(self.setting(title,
+            self.tr("Введите IP телефона в WireGuard или подсети через запятую. Доступ проверяется по IP.",
+                "Enter the phone’s WireGuard IP or comma-separated networks. Access is checked by source IP."),
+            self.btn("remote-vpn", "", if vpn { self.tr("Отключить", "Disable") }
+                else { self.tr("Разрешить", "Allow") }, cx, move |v, _, cx| {
+                    v.save_vpn(!vpn, cx);
+                }).bg(self.c(if vpn { "active" } else { "elevated" }))));
+        body.child(row().w_full().gap(px(8.))
+            .child(div().w(px(440.)).min_w_0().child(Input::new(&self.remote_networks).small().w_full()))
+            .when(vpn, |r| r.child(self.btn("remote-save-vpn", "", self.tr("Сохранить", "Save"),
+                cx, |v, _, cx| { v.save_vpn(true, cx); }).bg(self.c("elevated")))))
     }
 
     pub(crate) fn remote_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -33,7 +101,7 @@ impl Client {
         let on = panel.task.is_some();
         let label = if on { self.tr("Остановить", "Stop") } else { self.tr("Запустить", "Start") };
         let hint = self.tr("Локальная сеть · HTTP без шифрования", "Local network · Unencrypted HTTP");
-        let mut body = div().flex().flex_col().gap(px(10.)).child(self.setting("NexSSH Remote", hint,
+        let mut body = div().w_full().flex().flex_col().gap(px(10.)).child(self.setting("NexSSH Remote", hint,
             self.btn("remote-toggle", "", label, cx, |v, _, cx| v.toggle_remote(cx))
                 .bg(self.c(if on { "elevated" } else { "active" }))));
         if !panel.error.is_empty() {
@@ -42,8 +110,9 @@ impl Client {
         if !on {
             body = body.child(div().text_size(px(13.)).text_color(self.c("text-2"))
                 .child(self.tr(
-                    "Подключите телефон к домашней сети. Нажмите «Запустить» и отсканируйте QR-код. Используйте только доверенную сеть. Трафик можно перехватить.",
-                    "Connect your phone to the home network. Click Start and scan the QR code. Use only a trusted network. Traffic can be intercepted.")));
+                    "Подключитесь к домашней сети или VPN. Нажмите «Запустить» и отсканируйте QR-код. HTTP-трафик можно перехватить.",
+                    "Connect to your home network or VPN. Click Start and scan the QR code. HTTP traffic can be intercepted.")));
+            let body = self.remote_options(body, cx);
             return self.trusted_devices(body, cx);
         }
         body = body.child(self.setting(&panel.origin, self.tr("Адрес в домашней сети", "Home network address"),
@@ -119,11 +188,17 @@ impl Client {
                         }
                     }
                 }).size_full()))
-                .child(self.tr("Сканируйте код на телефоне в той же сети", "Scan on your phone on the same network"));
+                .child(self.tr("Откройте адрес на телефоне или отсканируйте код", "Open the address on your phone or scan the code"));
         } else {
             body = body.child(self.tr("Откройте панель и нажмите «Подключить устройство».", "Open the panel and select Pair device."));
         }
-        self.trusted_devices(body, cx)
+        if panel.device.is_some() {
+            let body = self.trusted_devices(body, cx);
+            self.remote_options(body, cx)
+        } else {
+            let body = self.remote_options(body, cx);
+            self.trusted_devices(body, cx)
+        }
     }
 
     fn remote_scopes(&self, access: super::Access) -> String {

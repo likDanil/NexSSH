@@ -179,6 +179,7 @@ struct Files {
 }
 struct Client {
     remote_panel: remote::Panel,
+    remote_networks: Entity<InputState>,
     links: connections::Controls,
     buckets: Vec<buckets::Profile>,
     s3: dialogs::s3::State,
@@ -394,6 +395,9 @@ impl Client {
             s3: Default::default(),
             hub: dialogs::activity::Hub::load(&options),
             remote_panel: remote::Panel::load(&core.data_dir),
+            remote_networks: cx.new(|cx| InputState::new(w, cx)
+                .placeholder("10.7.0.2, 172.16.4.0/24")
+                .default_value(options.text("remoteVpnNetworks").to_owned())),
             integration: agent_host::Integration::new(&core, &runtime, &tx, &options.value),
             servers,
             core,
@@ -624,6 +628,9 @@ impl Client {
         })
         .detach();
         if !smoke {
+            if v.options.boolean("remoteAutoStart") {
+                v.start_remote();
+            }
             if v.options.boolean("autoUpdateCheck") {
                 v.updater.check();
             }
@@ -782,6 +789,8 @@ impl Client {
             serde_json::Value::Null,
             &serde_json::Value::Null,
         );
+        self.remote_panel.stop();
+        self.remote_networks.update(cx, |input, cx| input.set_value("", w, cx));
         self.hub = dialogs::activity::Hub::load(&self.options);
         self.system_language = self.options.text("language") == "system";
         self.english = i18n::resolve(self.options.text("language")) == "en";

@@ -4273,6 +4273,7 @@ dependencies = [
  "hyper-util",
  "if-addrs",
  "image",
+ "ipnet",
  "log",
  "minisign-verify",
  "nexssh-core",

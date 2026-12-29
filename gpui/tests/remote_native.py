@@ -37,6 +37,28 @@ def sample(hwnd, phase):
     print(f'Remote sample {phase}: CPU {cpu:.1f}% of one core, private {process.memory_info().private / 2**20:.2f} MiB')
 
 
+def check_autostart(binary, path):
+    profile(path, None, 'settings')
+    prefs = path / 'gpui-settings.json'
+    for auto, networks, expected in [(False, '10.7.0.2', False),
+                                      (True, '0.0.0.0/0', False),
+                                      (True, '10.7.0.2, 172.16.4.0/24', True)]:
+        prefs.write_text(json.dumps({'options': dict(remoteAutoStart=auto,
+            remoteVpnEnabled=True, remoteVpnNetworks=networks)}))
+        with client(binary, path) as hwnd:
+            if not expected:
+                assert not lan_address(hwnd)
+                continue
+            host = wait_for(lambda: lan_address(hwnd), 'Remote did not start with the app')
+            conn = http.client.HTTPConnection(host, 7423, timeout=5)
+            try:
+                conn.request('GET', '/')
+                response = conn.getresponse()
+                assert response.status == 200 and b'NexSSH Remote' in response.read()
+            finally:
+                conn.close()
+
+
 def run(binary, path, out, fixture):
     profile(path, fixture, 'term')
     settings = path / 'settings.json'
@@ -172,6 +194,7 @@ def run(binary, path, out, fixture):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as directory:
+        check_autostart(Path(sys.argv[1]).resolve(), Path(directory) / 'startup')
         root = Path(directory) / 'server'
         (root / 'home/test/docs').mkdir(parents=True)
         fixture = Server(root)

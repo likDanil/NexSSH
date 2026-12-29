@@ -12,6 +12,7 @@ publish = false
 serde_json = "1"
 
 [dependencies]
+ipnet = "2"
 qrcodegen = "1.8"
 if-addrs = "0.15"
 quick-xml = { version = "0.38", features = ["serialize"] }

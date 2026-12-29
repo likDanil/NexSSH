@@ -8,9 +8,25 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use ipnet::Ipv4Net;
 use std::{convert::Infallible, net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket}, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinSet, time::timeout};
 const PORT: u16 = 7423;
+
+pub(super) fn vpn_networks(raw: &str) -> Option<Vec<Ipv4Net>> {
+    let mut networks = Vec::new();
+    for item in raw.split(',').map(str::trim) {
+        let net = item.parse::<Ipv4Net>().ok()
+            .or_else(|| item.parse::<Ipv4Addr>().ok().map(Ipv4Net::from))?;
+        // Never silently expand a host with a mistyped prefix into a larger network.
+        if net.addr() != net.network() || !net.network().is_private()
+            || !net.broadcast().is_private() || networks.len() >= 32 {
+            return None;
+        }
+        networks.push(net);
+    }
+    Some(networks)
+}
 
 #[derive(Clone, Copy)]
 struct Lan {
@@ -25,9 +41,10 @@ impl Lan {
             && (8..=31).contains(&mask.count_ones())
     }
 
-    fn permits(self, peer: IpAddr) -> bool {
+    fn permits(self, peer: IpAddr, vpn: &[Ipv4Net]) -> bool {
         let IpAddr::V4(ip) = peer else { return false; };
-        ip.is_private() && ((u32::from(ip) ^ u32::from(self.ip)) & u32::from(self.mask)) == 0
+        ip.is_private() && (((u32::from(ip) ^ u32::from(self.ip)) & u32::from(self.mask)) == 0
+            || vpn.iter().any(|net| net.contains(&ip)))
     }
 
     fn detect() -> Result<Self> {
@@ -52,10 +69,11 @@ pub(super) struct Listener {
     pub origin: String,
     socket: TcpListener,
     network: Lan,
+    vpn: Vec<Ipv4Net>,
 }
 
 impl Listener {
-    pub fn bind() -> Result<Self> {
+    pub fn bind(vpn: Vec<Ipv4Net>) -> Result<Self> {
         let network = Lan::detect()?;
         let addr = SocketAddr::from((network.ip, PORT));
         let socket = std::net::TcpListener::bind(addr)?;
@@ -64,6 +82,7 @@ impl Listener {
             origin: format!("http://{addr}"),
             socket: TcpListener::from_std(socket)?,
             network,
+            vpn,
         })
     }
 
@@ -79,7 +98,7 @@ impl Listener {
                         tokio::time::sleep(Duration::from_millis(500)).await;
                         continue;
                     };
-                    if !self.network.permits(peer.ip()) { continue; }
+                    if !self.network.permits(peer.ip(), &self.vpn) { continue; }
                     let (origin, tx) = (origin.clone(), tx.clone());
                     let transfers = transfers.clone();
                     tasks.spawn(async move {
@@ -235,16 +254,32 @@ mod tests {
         let lan = Lan { ip: Ipv4Addr::new(192, 168, 0, 8), mask: Ipv4Addr::new(255, 255, 254, 0) };
         assert!(lan.available());
         for addr in ["192.168.0.8", "192.168.0.72", "192.168.1.100"] {
-            assert!(lan.permits(addr.parse().unwrap()));
+            assert!(lan.permits(addr.parse().unwrap(), &[]));
         }
         for addr in ["192.168.2.1", "10.0.0.1", "127.0.0.1", "203.0.113.1", "::1"] {
-            assert!(!lan.permits(addr.parse().unwrap()));
+            assert!(!lan.permits(addr.parse().unwrap(), &[]));
         }
         for addr in ["0.0.0.0", "127.0.0.1", "169.254.1.1", "203.0.113.1"] {
             assert!(!Lan { ip: addr.parse().unwrap(), ..lan }.available());
         }
         for mask in ["0.0.0.0", "255.0.255.0", "255.255.255.255"] {
             assert!(!Lan { mask: mask.parse().unwrap(), ..lan }.available());
+        }
+    }
+
+    #[test]
+    fn vpn_only_adds_explicit_private_peers() {
+        let lan = Lan { ip: Ipv4Addr::new(192,168,1,60), mask: Ipv4Addr::new(255,255,255,0) };
+        let vpn = vpn_networks("10.7.0.2, 172.16.4.0/24").unwrap();
+        for ip in ["10.7.0.2", "172.16.4.23", "192.168.1.3"] {
+            assert!(lan.permits(ip.parse().unwrap(), &vpn));
+        }
+        for ip in ["10.7.0.3", "172.16.5.1", "203.0.113.1", "::1"] {
+            assert!(!lan.permits(ip.parse().unwrap(), &vpn));
+        }
+        for raw in ["", "0.0.0.0/0", "10.0.0.0/7", "10.0.0.2/24", "192.168.1.1,invalid",
+                    "127.0.0.1", "8.8.8.8", "::/0", "10.0.0.0/33"] {
+            assert!(vpn_networks(raw).is_none(), "{raw}");
         }
     }
 }

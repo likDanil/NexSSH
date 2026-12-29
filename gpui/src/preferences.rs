@@ -41,6 +41,11 @@ impl Settings {
         let mut result = Self { value, dirty: None };
         result.normalize();
         // Only a GPUI opt-in may start the GPUI listener.
+        for key in ["remoteAutoStart", "remoteVpnEnabled"] {
+            result.value[key] = prefs["options"][key].as_bool().unwrap_or(false).into();
+        }
+        result.value["remoteVpnNetworks"] = prefs["options"]["remoteVpnNetworks"]
+            .as_str().unwrap_or_default().into();
         result.value["agentsEnabled"] = prefs["options"]["agentsEnabled"]
             .as_bool()
             .unwrap_or(false)
@@ -117,6 +122,16 @@ impl Settings {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn remote_access_requires_local_opt_in() {
+        let options = json!({"remoteAutoStart":true,"remoteVpnEnabled":true,"remoteVpnNetworks":"10.1.1.2"});
+        let imported = Settings::from_profiles(options.clone(), options.clone(), &Value::Null);
+        assert!(!imported.boolean("remoteAutoStart") && !imported.boolean("remoteVpnEnabled"));
+        assert_eq!(imported.text("remoteVpnNetworks"), "");
+        let local = Settings::from_profiles(Value::Null, Value::Null, &json!({"options":options}));
+        assert!(local.boolean("remoteAutoStart") && local.boolean("remoteVpnEnabled"));
+        assert_eq!(local.text("remoteVpnNetworks"), "10.1.1.2");
+    }
     #[test]
     fn only_the_window_mode_is_portable() {
         for (raw, expected) in [
