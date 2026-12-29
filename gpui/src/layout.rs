@@ -355,11 +355,6 @@ impl Client {
             .when(!self.sidebar, |r| {
                 r.child(self.toggle(cx)).child(self.bell(cx))
             })
-            .when(!self.sidebar && self.active.is_some(), |r| {
-                r.child(self.btn("overview-home", "home", "", cx, |v, w, cx| {
-                    v.select(None, w, cx)
-                }))
-            })
             .child(tabs)
             .child(self.btn("new", "plus", "", cx, |v, w, cx| {
                 v.dialog(Kind::Quick, w, cx)

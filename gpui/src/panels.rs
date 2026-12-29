@@ -2014,6 +2014,7 @@ impl Client {
         let lang = if self.english { "en" } else { "ru" };
         let tr = |key| i18n::tr(key, lang);
         let menu = if matches!(m.kind, Kind::NewTab) {
+            let show_servers = !self.sidebar && self.active.is_some();
             self.panel(210.)
                 .absolute()
                 .left(px(m
@@ -2021,7 +2022,7 @@ impl Client {
                     .map_or(6., |p| f32::from(p.x))
                     .clamp(6., (self.viewport_width - 216.).max(6.))))
                 .top(px(40.))
-                .h(px(86.))
+                .h(px(if show_servers { 120. } else { 86. }))
                 .p(px(8.))
                 .gap(px(4.))
                 .child(self.btn(
@@ -2042,6 +2043,19 @@ impl Client {
                         v.next_prompt(w, cx)
                     },
                 ))
+                .when(show_servers, |menu| {
+                    menu.child(self.btn(
+                        "overview-home",
+                        "server",
+                        self.tr("Серверы", "Servers"),
+                        cx,
+                        |v, w, cx| {
+                            v.modal = None;
+                            v.select(None, w, cx);
+                            v.next_prompt(w, cx)
+                        },
+                    ))
+                })
         } else {
             let y = if self.compact { 79. } else { 176. };
             let mut list = div()

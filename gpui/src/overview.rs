@@ -305,6 +305,30 @@ impl Client {
         content.child(self.overview_actions(s, true, cx).w(px(120.)))
     }
 
+    fn storage_card(&self, p: &buckets::Profile, cx: &mut Context<Self>) -> Div {
+        let open = p.clone();
+        let edit = p.clone();
+        let color = self.c("primary");
+        let hover = self.c("hover");
+        row().flex_1().min_w_0().rounded(px(11.)).border_1()
+            .border_color(self.c("border")).bg(self.c("elevated")).pr(px(10.))
+            .child(row().id(SharedString::from(format!("overview-s3-{}", p.id))).flex_1().min_w_0()
+                .gap(px(10.)).px(px(14.)).py(px(10.)).rounded(px(10.))
+                .cursor_pointer().hover(move |r| r.bg(hover))
+                .child(row().justify_center().size(px(34.)).flex_shrink_0().rounded(px(9.))
+                    .bg(Hsla::from(color).opacity(0.12)).child(icon("globe").text_color(color)))
+                .child(div().min_w_0().flex_1()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(p.name.clone()))
+                    .child(div().text_size(px(12.)).text_color(self.c("text-2")).truncate()
+                        .child(p.label())))
+                .on_click(cx.listener(move |v, _: &ClickEvent, w, cx| {
+                    v.open_bucket(open.clone(), false, w, cx);
+                    cx.notify()
+                })))
+            .child(self.btn(format!("overview-edit-s3-{}", p.id), "more", "", cx,
+                move |v, w, cx| v.s3_form(edit.clone(), w, cx)))
+    }
+
     pub(super) fn overview_page(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let narrow = width < 700.;
         let view = self.options.text("overviewView");
@@ -369,6 +393,7 @@ impl Client {
             page = page.child(row().justify_between().flex_shrink_0().child(tools).child(modes));
         }
         let mut scroll = div().id("overview-scroll").min_h_0().flex_1().overflow_y_scroll();
+        let cols = ((width - 32.) / 316.).floor().clamp(1., 4.) as usize;
         if table {
             let mut header = row().gap(px(10.)).px(px(10.)).h(px(32.)).text_color(self.c("text-2"))
                 .text_size(px(12.)).child(div().flex_1().child(self.tr("Сервер", "Server")))
@@ -383,7 +408,6 @@ impl Client {
                 scroll = scroll.child(self.overview_table_row(s, width, cx));
             }
         } else {
-            let cols = ((width - 32.) / 316.).floor().clamp(1., 4.) as usize;
             for batch in servers.chunks(cols) {
                 let mut line = row().w_full().gap(px(13.)).pb(px(13.));
                 for s in batch {
@@ -400,15 +424,21 @@ impl Client {
                 .child(self.tr("Нет закреплённых серверов", "No pinned servers")));
         }
         let query = self.filter.read(cx).value().to_lowercase();
-        for p in self.buckets.iter().filter(|p| !self.overview.pinned_only && p.matches(&query)) {
-            let open = p.clone();
-            let edit = p.clone();
-            scroll = scroll.child(row().gap(px(8.)).py(px(6.))
-                .child(self.btn(format!("overview-s3-{}", p.id), "globe", &p.name, cx,
-                    move |v, w, cx| v.open_bucket(open.clone(), false, w, cx)))
-                .child(div().flex_1().truncate().text_color(self.c("text-2")).child(p.label()))
-                .child(self.btn(format!("overview-edit-s3-{}", p.id), "more", "", cx,
-                    move |v, w, cx| v.s3_form(edit.clone(), w, cx))));
+        let storage: Vec<_> = self.buckets.iter()
+            .filter(|p| !self.overview.pinned_only && p.matches(&query)).collect();
+        if !storage.is_empty() {
+            scroll = scroll.child(div().pt(px(10.)).pb(px(10.)).text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD).child(self.tr("Хранилища S3", "S3 storage")));
+        }
+        for batch in storage.chunks(cols) {
+            let mut line = row().w_full().gap(px(13.)).pb(px(13.));
+            for p in batch {
+                line = line.child(self.storage_card(p, cx));
+            }
+            for _ in batch.len()..cols {
+                line = line.child(div().flex_1());
+            }
+            scroll = scroll.child(line);
         }
         page.child(scroll)
     }
