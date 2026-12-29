@@ -30,6 +30,7 @@ struct FindStatus {
 #[cfg_attr(test, allow(dead_code))]
 mod agents;
 mod secure_tunnel;
+mod remote;
 use preferences as settings;
 mod agent_host;
 mod buckets;
@@ -84,6 +85,7 @@ impl AssetSource for Assets {
 }
 
 enum Message {
+    Remote(Box<remote::Call>),
     #[cfg(windows)]
     Launch(launch::Request),
     #[cfg(windows)]
@@ -176,6 +178,7 @@ struct Files {
     busy: bool,
 }
 struct Client {
+    remote_panel: remote::Panel,
     links: connections::Controls,
     buckets: Vec<buckets::Profile>,
     s3: dialogs::s3::State,
@@ -266,6 +269,7 @@ impl Drop for Client {
         for task in self.monitors.drain(..) {
             task.abort();
         }
+        self.remote_panel.stop();
         self.integration.shutdown();
         self.edits.stop_all();
         self.core.sessions.close_all();
@@ -389,6 +393,7 @@ impl Client {
             buckets: buckets::load(&core).unwrap_or_default(),
             s3: Default::default(),
             hub: dialogs::activity::Hub::load(&options),
+            remote_panel: Default::default(),
             integration: agent_host::Integration::new(&core, &runtime, &tx, &options.value),
             servers,
             core,
@@ -1191,6 +1196,10 @@ impl Client {
             Message::Launch(request) => {
                 window_frame::activate(w, self.tray_available);
                 self.apply_launch(request, w, cx);
+            }
+            Message::Remote(call) => {
+                self.remote_call(*call, cx);
+                return;
             }
             Message::Agents(event) => self.agent_event(event, w, cx),
             Message::CheckUi => {

@@ -28,7 +28,7 @@ pub(crate) struct State {
     error: String,
     pub profile: Profile,
     pub(super) chosen: String,
-    store: Option<Store>,
+    pub(crate) store: Option<Store>,
     pub(super) path: Key,
     rows: Vec<Entry>,
     busy: bool,

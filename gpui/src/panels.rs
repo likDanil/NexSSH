@@ -12,7 +12,8 @@ use nexssh_core::AgentAccess;
 pub(crate) const NOTIFICATIONS: usize = 6;
 pub(crate) const ABOUT: usize = 8;
 const CONNECTIONS: usize = 9;
-pub(crate) const SETTINGS_PAGES: usize = preferences::catalog::SECTIONS.len() + 2;
+pub(crate) const SETTINGS_PAGES: usize = preferences::catalog::SECTIONS.len() + 3;
+const REMOTE: usize = 10;
 impl Client {
     pub(super) fn backdrop(&self, cx: &mut Context<Self>) -> Div {
         div()
@@ -322,6 +323,7 @@ impl Client {
                 "Backup",
                 "About",
                 "Connections",
+                "NexSSH Remote",
             ]
         } else {
             [
@@ -335,6 +337,7 @@ impl Client {
                 "Резервная копия",
                 "О программе",
                 "Подключения",
+                "NexSSH Remote",
             ]
         };
         let summaries = [
@@ -378,6 +381,7 @@ impl Client {
                 "Восстановление вкладок и повторное подключение по SSH",
                 "Tab restoration and SSH reconnection",
             ),
+            self.tr("Управление с телефона или из браузера", "Access from a phone or browser"),
         ];
         let narrow = self.viewport_width < 890.;
         let mut body = div()
@@ -570,7 +574,10 @@ impl Client {
             #[cfg(windows)]
             start_with_windows: self.start_with_windows,
         };
-        let section = if m.page == CONNECTIONS {
+        let section = if m.page == REMOTE {
+            body = body.child(self.remote_settings(cx));
+            "remote"
+        } else if m.page == CONNECTIONS {
             "connections"
         } else if m.page == NOTIFICATIONS {
             "notifications"
@@ -601,7 +608,7 @@ impl Client {
                 body = body.child(self.notification_preferences(m, cx));
                 Vec::new()
             }
-            "agents" | "connections" => Vec::new(),
+            "agents" | "connections" | "remote" => Vec::new(),
             _ => catalog::rows(&self.options, section, &context),
         };
         let shortcut = &m.fields.last().unwrap().1;
@@ -1107,10 +1114,11 @@ impl Client {
             "пароль импорт экспорт password import export",
             "папка обновления версия update version",
             "ssh повтор таймер обрыв автоподключение reconnect restore",
+            "браузер телефон удалённое управление browser mobile remote qr web",
         ];
         let symbols = [
             "settings", "sidebar", "terminal", "folder", "key", "sparkle", "bell", "download",
-            "info", "refresh",
+            "info", "refresh", "globe",
         ];
         let mut nav = div()
             .id("preferences-nav")
@@ -1126,7 +1134,7 @@ impl Client {
                 self.tr("Приложение", "Application"),
                 &[0usize, 1, CONNECTIONS, 6, 4][..],
             ),
-            (self.tr("Инструменты", "Tools"), &[2, 3, 5][..]),
+            (self.tr("Инструменты", "Tools"), &[2, 3, 5, REMOTE][..]),
             (self.tr("Данные и версия", "Data and version"), &[7, 8][..]),
         ] {
             let mut first = true;
@@ -1136,7 +1144,7 @@ impl Client {
                         .to_lowercase()
                         .contains(&query)
                 {
-                    if i == NOTIFICATIONS || i == CONNECTIONS {
+                    if matches!(i, NOTIFICATIONS | CONNECTIONS | REMOTE) {
                         continue;
                     }
                     let name = catalog::SECTIONS[i - usize::from(i > NOTIFICATIONS)];

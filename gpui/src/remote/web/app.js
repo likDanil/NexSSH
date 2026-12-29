@@ -1,0 +1,394 @@
+'use strict'
+const $ = id => document.getElementById(id)
+const page = $('page'), sheet = $('sheet'), nav = $('nav')
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';')
+const icons = {
+  home:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  server:'M4 3h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M4 14h16v7H4z M7 6.5h1 M7 17.5h1',
+  terminal:'M5 5l7 7-7 7 M13 19h7',
+  folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  ai:'M10 3C9 10 8 11 2 12c6 1 7 2 8 9 1-7 2-8 8-9-6-1-7-2-8-9z M19 2v6 M16 5h6 M19 16v5 M16.5 18.5h5',
+  transfer:'M3 7h17l-4-4 M21 17H4l4 4',
+  shield:'M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M9 12l2 2 4-4',
+  bell:'M5 10a7 7 0 0 1 14 0c0 6 2 5 2 7H3c0-2 2-1 2-7 M10 20q2 2 4 0',
+  file:'M6 3h8l5 5v13H6z M14 3v6h5',
+  time:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 7v5l3 2',
+  right:'M9 6l6 6-6 6', up:'M5 11l7-7 7 7 M12 4v16',
+  upload:'M8 8l4-4 4 4 M12 4v11 M4 15v5h16v-5',
+  download:'M8 11l4 4 4-4 M12 3v12 M4 16v5h16v-5',
+  refresh:'M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5 M4 14a8 8 0 0 0 14 4l3-3m0 5v-5h-5',
+  close:'M6 6l12 12M18 6L6 18', ok:'M4 12l5 5L20 6',
+  cloud:'M6 19H5a4 4 0 1 1 0-8 7 7 0 0 1 14-1 4.5 4.5 0 1 1 0 9z',
+  phone:'M6 2h12v20H6z M11 18h2',
+  link:'M5 9l4-4a6 6 0 0 1 8 0 M8 12l2-2a4 4 0 0 1 5 0 M12 15h.1 M3 19h18'
+}
+const icon = (key,n=21) => '<svg aria-hidden="true" width="'+n+'" height="'+n+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[key]+'"/></svg>'
+const tile = (key,cls='') => '<div class="tile '+cls+'">'+icon(key)+'</div>'
+const btn = (a, label, cls='secondary', data='') => '<button type="button" data-a="'+a+'" class="'+cls+'" '+data+'>'+label+'</button>'
+const ib = (a,key,title,mark=false) => btn(a,icon(key),'ico'+(mark?' marked':''),'aria-label="'+esc(title)+'"')
+const title = (s,extra='') => '<div class="title"><h1>'+s+'</h1>'+extra+'</div>'
+const empty = (ic,s,p='') => '<div class="empty">'+tile(ic,'gray')+'<h3>'+s+'</h3><p>'+p+'</p></div>'
+const section = (s,v='') => '<div class="between section"><h2>'+s+'</h2><small>'+v+'</small></div>'
+const fmt = n => n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(1)+' MB'
+const pct = x => Math.max(0,Math.min(100,Math.round(Number(x)||0)))
+const bar = n => '<progress value="'+pct(n)+'" max="100"></progress>'
+const clock = at => new Date(at).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})
+const t = (ru,en) => english?en:ru
+let english = !navigator.language.startsWith('ru')
+let key = sessionStorage.getItem('nexssh') || ''
+let state, view='home', timer, epoch=0, busy=false, retry=0, toastTimer, seen=false
+let terminal='', storage='', dir='', list=null, listEpoch=0, listed=false, fileError='', pendingFile
+let category='all', lastOffline=false, alerts=[], localTransfers=[]
+const tab = id => state?.tabs.find(t=>t.id===id)
+const available = type => state.tabs.filter(t=>t.online && (!type || t.type===type))
+const accessName = a => ({terminal:t('Терминал','Terminal'),files:t('Файлы','Files'),approvals:t('Запросы ИИ','AI requests')})[a]
+const names = () => ({home:t('Обзор','Overview'),terminal:t('Терминал','Terminal'),folder:t('Файлы','Files'),ai:t('Агенты','Agents'),transfer:t('Передачи','Transfers')})
+const status = a => ({done:t('Готово','Done'),running:t('В работе','Running'),failed:t('Ошибка','Failed'),denied:t('Отклонено','Denied'),waiting:t('Ожидает','Waiting')})[a] || '—'
+const textStatus = a => '<span class="'+({failed:'bad',denied:'bad',waiting:'warn',done:'good'}[a]||'muted')+'">'+status(a)+'</span>'
+const set = (el,s) => { if(el && el._html!==s){el.innerHTML=s; el._html=s} }
+function toast(s) {
+  $('toast').textContent=s
+  $('toast').hidden=false
+  clearTimeout(toastTimer)
+  toastTimer=setTimeout(()=>$('toast').hidden=true,3800)
+}
+function errorMessage(e) {
+  return ({401:t('Сеанс завершён','Session ended'),403:t('Доступ закрыт','Access denied'),
+    404:t('Вкладка закрыта','Tab closed'),409:t('Запрос устарел или имя уже занято','Request expired or name taken'),
+    413:t('Максимальный размер файла — 8 МиБ','File limit is 8 MiB'),429:t('Подождите несколько секунд','Wait a few seconds'),
+    400:t('Проверьте путь, имя и права доступа','Check path, filename and permissions')})[e.status] || t('Нет ответа от NexSSH','NexSSH is unavailable')
+}
+async function api(op, fields={}, file=null) {
+  const token=key
+  const headers={'x-nexssh':'1','Authorization':'Bearer '+token}
+  const meta=JSON.stringify({op,...fields})
+  if(file) headers['x-file']=btoa(Array.from(new TextEncoder().encode(meta),b=>String.fromCharCode(b)).join(''))
+  else headers['Content-Type']='application/json'
+  const r=await fetch(file?'/upload':'/api',{method:'POST',headers,body:file||meta,redirect:'error',credentials:'omit',signal:AbortSignal.timeout(file||op==='download'?76000:14000)})
+  if(token!==key) throw new Error('session changed')
+  if(!r.ok){ if(r.status===401) reset(); throw r }
+  return op==='download'?r.blob():r.json()
+}
+function reset(){
+  epoch++; listEpoch++; clearTimeout(timer); sheet.close(); sheet.innerHTML=''
+  key=''; sessionStorage.removeItem('nexssh'); state=null; view='home'; seen=false
+  terminal=storage=dir=fileError=''; list=pendingFile=null; listed=false; category='all'
+  localTransfers=[]; alerts=[]; retry=0; lastOffline=false; $('upload').value=''
+  showPair()
+}
+function showPair(code=''){
+  nav.hidden=true; set($('tools'),'')
+  set(page,'<section class="welcome card">'+tile(code?'shield':'phone')+'<h1>'+
+    (code?t('Сверьте код','Check your code'):t('Подключение к ПК','Connect to your PC'))+'</h1>'+
+    (code?'<div class="code">'+esc(code)+'</div><p>'+t('Сверьте цифры и подтвердите устройство в настройках NexSSH Remote на ПК. Код действует 90 секунд.','Match these digits and allow the device in NexSSH Remote settings on your PC within 90 seconds.')+'</p>'+btn('logout',t('Отменить','Cancel'),'secondary wide'):
+      '<p>'+t('Откройте настройки NexSSH Remote на компьютере. После запроса вы сможете выбрать, к чему дать доступ.','Open NexSSH Remote settings on your PC. Choose which features this device can access after pairing.')+'</p>'+btn('pair',t('Подключить устройство','Pair device'),'primary wide'))+'</section>')
+}
+function badge(label){return '<span class="badge"><i class="dot"></i>'+label+'</span>'}
+function graph(lines){
+  if(!lines?.length) return ''
+  return '<svg class="graph" aria-hidden="true" viewBox="0 0 60 16" preserveAspectRatio="none">'+lines.map(line=>'<polyline stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" vector-effect="non-scaling-stroke" fill="none" points="'+line.map(([x,y])=>Number(x)+','+Number(y)).join(' ')+'"/>').join('')+'</svg>'
+}
+function metric(label,n){
+  return '<div class="metric"><small>'+label+'</small><div><strong>'+(Number.isFinite(n)?pct(n)+'%':'—')+'</strong></div>'+bar(n)+'</div>'
+}
+function stats(m){
+  if(!m)return ''
+  return '<div class="stats">'+metric('CPU',parseFloat(m.cpu.replace(',','.')))+metric('RAM',m.memory?.[1]*100)+metric(t('Диск','Disk'),m.disk?.[1]*100)+'</div>'
+}
+function server(s){
+  const m=s.metrics
+  const subtitle=s.online?(s.type==='S3'?(s.writable?t('Чтение и запись','Read and write'):t('Только чтение','Read only')):t('Подключён','Connected')):t('Отключён','Offline')
+  return btn('server','<div class="row">'+tile(s.type==='S3'?'cloud':'server',s.online?s.type==='S3'?'blue':'':'gray')+'<div class="flex"><h3 class="trim">'+esc(s.name)+'</h3><small><i class="dot '+(s.online?'good':'muted')+'"></i>'+s.type+' · '+subtitle+'</small></div>'+graph(m?.graph)+icon('right',16)+'</div>'+stats(m)+
+    (m&&(m.uptime||m.network)?'<div class="foot between"><span class="row">'+icon('time',15)+esc(m.uptime)+'</span><span>'+esc(m.network)+'</span></div>':''),'card server','data-tab="'+esc(s.id)+'"')
+}
+function home(){
+  const live=available().length
+  const req=state.requests[0]
+  const prompt=req?btn('go','<div class="row">'+tile('ai')+'<div class="flex"><h3>'+t('Ждут подтверждения','Awaiting approval')+' · '+state.requests.length+'</h3><small class="trim">'+esc(req.agent)+' · '+esc(req.server)+'</small></div>'+icon('right',17)+'</div>','prompt','data-view="ai"'):''
+  const total=state.tabs.length
+  const filters=[['all',t('Все','All'),total],['online',t('В сети','Online'),live],['offline',t('Отключены','Offline'),total-live]]
+  const rows=state.tabs.filter(s=>category==='all'||s.online===(category==='online'))
+  return title(t('Обзор','Overview'),lastOffline?'<span class="warn">'+t('Нет связи','Reconnecting')+'</span>':badge(t('ПК на связи','PC online')))+prompt+
+    section(t('Подключения','Connections'),live+' / '+total)+
+    (total?'<div class="tabs">'+filters.map(([id,n,count])=>btn('filter',n+' '+count,id===category?'active':'','data-filter="'+id+'"')).join('')+'</div>':'')+
+    (rows.length?'<div class="grid">'+rows.map(server).join('')+'</div>':empty('server',t('Нет подключений','No connections'),total?t('Попробуйте другой фильтр','Try another filter'):t('Откройте SSH или S3 на компьютере','Open an SSH or S3 tab on your PC')))
+}
+function denied(scope){
+  return empty('shield',accessName(scope)+' · '+t('нет доступа','access restricted'),t('При подключении устройства разрешите этот раздел на ПК.','Enable this permission on the PC when pairing your device.'))
+}
+function picker(items,id){
+  return '<select id="picker" aria-label="'+t('Подключение','Connection')+'">'+items.map(s=>'<option value="'+esc(s.id)+'" '+(s.id===id?'selected':'')+'>'+esc(s.name)+' · '+s.type+'</option>').join('')+'</select>'
+}
+function term(){
+  const top=title(t('Терминал','Terminal'),'<span class="tag">SSH</span>')
+  if(!state.access.terminal)return top+denied('terminal')
+  const targets=available('SSH')
+  if(!targets.length)return top+empty('terminal',t('Нет активных SSH-вкладок','No connected SSH tabs'))
+  if(!terminal)terminal=targets[0].id
+  if(!targets.some(x=>x.id===terminal))return top+empty('terminal',t('Вкладка закрыта','Tab closed'))+btn('select-term',t('Выбрать вкладку','Choose another tab'),'secondary wide')
+  return top+picker(targets,terminal)+'<pre id="screen" tabindex="0" dir="ltr"></pre><form class="row" id="send">'+
+    '<input id="cmd" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="4096" placeholder="'+t('Команда','Command')+'" aria-label="'+t('Команда','Command')+'"><button class="primary" aria-label="'+t('Отправить','Send')+'">'+icon('up')+'</button></form>'+
+    '<div class="between"><small>'+t('Ввод в открытую вкладку ПК','Typing into the live PC tab')+'</small>'+btn('interrupt','Ctrl + C','muted')+'</div>'
+}
+async function screen(){
+  const el=$('screen'), id=terminal
+  if(!el||document.hidden)return
+  const data=await api('terminal',{tab:id})
+  if(id!==terminal||!el.isConnected||el.textContent===data.text)return
+  const follow=el.scrollTop+el.clientHeight>=el.scrollHeight-18
+  el.textContent=data.text
+  if(follow)el.scrollTop=el.scrollHeight
+}
+async function send(text){
+  const id=terminal, input=$('cmd')
+  if(!input||input.disabled)return
+  input.disabled=true
+  try { await api('write',{tab:id,text}); if(text!=='\x03')input.value=''; await screen() }
+  finally{input.disabled=false;if(input.isConnected)input.focus()}
+}
+function files(){
+  const top=title(t('Файлы','Files'),ib('reload','refresh',t('Обновить','Refresh')))
+  if(!state.access.files)return top+denied('files')
+  const sources=available()
+  if(!sources.length)return top+empty('folder',t('Нет открытых вкладок','No open tabs'))
+  if(!sources.some(s=>s.id===storage)) chooseStorage(sources[0].id)
+  const s=tab(storage)
+  const root=s.type==='S3'?s.root.replace(/\/+$/,''):'/'
+  const items=list?.items||[]
+  const rows=items.map((f,i)=>btn('item',icon(f.folder?'folder':'file')+'<div class="flex"><div class="trim">'+esc(f.name)+'</div>'+
+    '<small>'+(f.folder?t('Папка','Folder'):fmt(f.size))+'</small></div>'+icon(f.folder?'right':'download',17),'item','data-i="'+i+'" '+(!f.folder&&!f.file?'disabled':''))).join('')
+  return top+picker(sources,storage)+'<div class="row path">'+(dir!==root&&dir?ib('parent','up',t('Выше','Up')):'')+
+    '<div class="mono flex">'+esc(dir||'/')+'</div>'+(s.writable?ib('upload','upload',t('Загрузить','Upload')):'')+'</div>'+
+    (fileError?empty('folder',fileError)+btn('reload',t('Обновить','Refresh'),'secondary wide'):
+    !list?empty('folder',t('Загрузка…','Loading…')):!items.length?empty('folder',t('Пустая папка','Empty folder')):
+    '<div class="list card">'+rows+'</div>'+(items.length<list.total?btn('more',t('Показать ещё','Show more'),'secondary wide'):''))
+    +'<p class="small section">'+(s.writable?t('До 8 МиБ на файл · Без перезаписи','Up to 8 MiB per file · No overwrites'):t('Только чтение','Read only'))+'</p>'
+}
+function chooseStorage(id){storage=id;dir=tab(storage)?.root||'';listEpoch++;list=null;listed=false;fileError=''}
+async function browse(path,more=false){
+  const active=++listEpoch
+  listed=true;fileError=''
+  if(!more)list=null
+  dir=path
+  render()
+  try{
+    const result=await api('list',{tab:storage,path,offset:more?list.items.length:0})
+    if(active!==listEpoch)return
+    if(more) result.items=list.items.concat(result.items)
+    list=result; dir=list.path
+  }catch(e){if(active===listEpoch)fileError=errorMessage(e)}
+  finally{if(active===listEpoch&&view==='folder'&&state)render()}
+}
+function confirmFile(file,upload){
+  if(file.size>8388608)return toast(errorMessage({status:413}))
+  pendingFile={file,upload,id:storage,path:dir}
+  const label=upload?t('Загрузить','Upload'):t('Скачать','Download')
+  dialog(label,'<h3>'+esc(file.name)+'</h3><p>'+esc(tab(storage).name)+' · '+esc(dir||'/')+' · '+fmt(file.size)+'</p>'+
+    btn('transfer',label,'primary wide'))
+}
+async function transfer(){
+  if(!pendingFile)return
+  const {file,upload,id,path}=pendingFile
+  pendingFile=null
+  sheet.close()
+  if(!tab(id)?.online)return
+  const op=upload?'upload':'download', pc=t('Браузер','Browser')
+  const record={name:file.name,from:upload?pc:tab(id).name,to:upload?tab(id).name:pc,size:file.size,status:'running',sent:0}
+  localTransfers.unshift(record); localTransfers.length=Math.min(localTransfers.length,16)
+  toast(t('Идёт передача…','Transferring…'))
+  const session=key
+  try {
+    const result=await api(op,{tab:id,path,name:file.name},upload?file:null)
+    if(key!==session)return
+    if(!upload){
+      const a=document.createElement('a')
+      a.href=URL.createObjectURL(result);a.download=file.name;a.click()
+      setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+    }
+    record.status='done';record.sent=file.size
+    toast(t('Передача завершена','Transfer complete'))
+    if(upload&&id===storage&&path===dir&&view==='folder')await browse(path)
+  }catch(e){ record.status='failed';throw e }
+  finally{if(state)render()}
+}
+function agents(){
+  const requests=state.requests.map(r=>'<article class="card"><div class="row">'+tile('ai','amber')+
+    '<div class="flex"><h3>'+esc(r.agent)+'</h3><small>'+esc(r.server)+esc(r.tab)+'</small></div><span class="tag">'+r.seconds+' '+t('сек','sec')+'</span></div>'+
+    '<div class="foot">'+esc(r.tool)+'</div><pre>'+esc(r.detail)+'</pre>'+(r.preview?'<p>'+t('Предпросмотр','Preview')+'</p><pre>'+esc(r.preview)+'</pre>':'')+
+    '<div class="end">'+btn('deny',t('Отклонить','Deny'),'secondary','data-id="'+r.id+'"')+btn('review',t('Разрешить','Allow'),'primary','data-id="'+r.id+'"')+'</div></article>').join('')
+  const log=state.activity.map(a=>'<div class="item"><div class="flex"><b>'+esc(a.agent)+'</b> · '+esc(a.tool)+'<p class="small">'+esc(a.server)+' · '+clock(a.at)+'</p></div>'+textStatus(a.status)+'</div>').join('')
+  return title(t('ИИ-агенты','AI agents'),'<span class="tag">'+state.requests.length+' '+t('в очереди','pending')+'</span>')+
+    '<div class="stack">'+(state.access.approvals?requests||empty('ok',t('Запросов нет','All caught up')):denied('approvals'))+'</div>'+
+    section(t('Журнал действий','Activity'))+(log?'<div class="card list">'+log+'</div>':empty('time',t('Здесь появятся действия ИИ','No agent activity yet')))
+}
+function transfers(){
+  const top=title(t('Передачи','Transfers'))
+  if(!state.access.files)return top+denied('files')
+  const rows=localTransfers.concat(state.transfers)
+  return top+(rows.length?'<div class="stack">'+rows.map(r=>'<article class="card"><div class="row">'+tile('transfer','blue')+
+    '<div class="flex"><h3 class="trim">'+esc(r.name)+'</h3><small>'+esc(r.from)+' → '+esc(r.to)+'</small></div>'+textStatus(r.status)+'</div>'+
+    '<div class="foot between"><span>'+fmt(r.size)+'</span><span>'+(r.status==='running'?fmt(r.sent):'')+'</span></div>'+
+    (r.status==='running'&&!r.sent?'<progress></progress>':bar(r.status==='done'?100:100*r.sent/r.size))+'</article>').join('')+'</div>':
+    empty('transfer',t('Нет передач','No transfers'),t('Здесь появятся передачи из браузера и между окнами NexSSH.','Transfers from the browser and between NexSSH file windows will appear here.')))
+}
+function dialog(label,body){
+  sheet.innerHTML='<div class="between"><h2>'+label+'</h2>'+ib('close','close',t('Закрыть','Close'))+'</div>'+body
+  if(!sheet.open)sheet.showModal()
+}
+function device(){
+  dialog(t('Доступ устройства','Device access'),'<p>'+esc(location.host)+'</p>'+
+    Object.keys(state.access).map(a=>'<div class="item"><div class="flex">'+accessName(a)+'</div>'+(state.access[a]?badge(t('Разрешено','Allowed')):'—')+'</div>').join('')+
+    '<p>'+t('Права меняются при новом подключении на ПК.','Pair again to change permissions on your PC.')+'</p>'+btn('logout',t('Завершить сеанс','Sign out'),'danger wide'))
+}
+function events(){
+  dialog(t('Уведомления','Notifications'),'<p>'+t('Новые события приходят, пока панель открыта на экране.','New events arrive while this page is visible.')+'</p>'+
+    ('Notification' in window&&Notification.permission==='default'?btn('notify',t('Разрешить уведомления','Enable notifications'),'secondary wide'):'')+
+    (alerts.map(a=>'<div class="item"><span class="flex">'+esc(a.message)+'</span><small>'+clock(a.at)+'</small></div>').join('')||empty('bell',t('Новых событий нет','No new events'))))
+  seen=true;render()
+}
+function alertUser(message){
+  alerts.unshift({message,at:Date.now()});alerts=alerts.slice(0,30);seen=false
+  toast(message)
+  if('Notification' in window&&Notification.permission==='granted'&&navigator.serviceWorker){
+    navigator.serviceWorker.ready.then(r=>r.showNotification('NexSSH Remote',{body:t('Новое событие в панели','New event in the dashboard'),tag:'nexssh',icon:'/logo.png'})).catch(()=>{})
+  }
+}
+function compare(prev,next){
+  for(const r of next.requests)if(!prev.requests.some(p=>p.id===r.id))alertUser(t('Запрос ИИ · ','AI request · ')+r.server)
+  for(const s of next.tabs){
+    const old=prev.tabs.find(a=>a.id===s.id)
+    if(!old)continue
+    if(old.online&&!s.online)alertUser(s.name+t(' · отключён',' · disconnected'))
+    if(parseFloat(s.metrics?.cpu)>=90&&!(parseFloat(old.metrics?.cpu)>=90))alertUser(s.name+' · CPU ≥ 90%')
+  }
+  for(const a of next.activity)if(a.status==='failed'&&!prev.activity.some(p=>p.id===a.id&&p.status==='failed'))alertUser(t('Ошибка · ','Error · ')+a.server)
+  if(sheet.open&&$('approve')&&!next.requests.some(r=>String(r.id)===$('approve').dataset.id))sheet.close()
+}
+function render(){
+  if(!state)return
+  document.documentElement.lang=english?'en':'ru'
+  nav.hidden=false
+  set($('tools'),ib('events','bell',t('Уведомления','Notifications'),!seen&&alerts.length>0)+ib('device','shield',t('Доступ','Access')))
+  set(nav,Object.entries(names()).map(([id,label])=>btn('go',icon(id,22)+label+
+    (id==='ai'&&state.requests.length?'<span class="count">'+state.requests.length+'</span>':''),id===view?'active':'','data-view="'+id+'"'+(id===view?' aria-current="page"':''))).join(''))
+  set(page,({home,terminal:term,folder:files,ai:agents,transfer:transfers})[view]())
+  if(view==='folder'&&!listed&&storage&&state.access.files&&available().length)browse(dir)
+}
+function go(name){
+  if(!Object.hasOwn(names(),name))return
+  view=name;window.scrollTo(0,0);render()
+  if(view==='terminal')screen().catch(e=>toast(errorMessage(e)))
+  schedule(250)
+}
+function schedule(ms){
+  clearTimeout(timer)
+  if(key&&!document.hidden)timer=setTimeout(sync,ms)
+}
+let nextState=0
+async function sync(){
+  if(!key||document.hidden)return
+  if(busy){schedule(350);return}
+  const start=epoch
+  busy=true
+  try{
+    if(!state||Date.now()>=nextState||view!=='terminal'){
+      const data=await api('state')
+      if(start!==epoch)return
+      if(data.pending){showPair(data.pending);return}
+      if(state)compare(state,data)
+      state=data;english=data.english;lastOffline=false;nextState=Date.now()+4000
+      render()
+    }
+    if(view==='terminal')await screen()
+    retry=0
+  }catch(e){
+    if(start!==epoch)return
+    if(!lastOffline)toast(errorMessage(e))
+    lastOffline=true;retry=Math.min(5,retry+1)
+    if(state)render()
+  }finally{
+    busy=false
+    if(start===epoch)schedule(retry?Math.min(30000,1000*2**retry):!state?1500:view==='terminal'&&$('screen')?1100:view==='transfer'||view==='ai'?2500:4500)
+  }
+}
+async function action(b){
+  const d=b.dataset
+  if(d.a==='pair'){
+    try{
+      const pair=await api('pair')
+      key=pair.token;sessionStorage.setItem('nexssh',key);epoch++
+      showPair(pair.code);schedule(1000)
+    }catch(e){
+      if(e.status===409)return toast(t('На ПК уже есть запрос или активный сеанс. Отключите его в настройках Remote.','Revoke the existing session or request in PC settings first.'))
+      throw e
+    }
+    return
+  }
+  if(d.a==='logout'){try{await api('logout')}finally{reset()}return}
+  if(d.a==='close'){sheet.close();return}
+  if(!state)return
+  switch(d.a){
+    case 'go': go(d.view);break
+    case 'filter': category=d.filter;render();break
+    case 'device':device();break
+    case 'events':events();break
+    case 'notify':await Notification.requestPermission();events();break
+    case 'server': {
+      const s=tab(d.tab), m=s.metrics
+      dialog(esc(s.name),'<p>'+s.type+' · '+(s.online?t('В сети','Online'):t('Отключён','Offline'))+'</p>'+stats(m)+
+        (m?'<p>RAM · '+esc(m.memory?.[0])+'<br>'+t('Диск','Disk')+' · '+esc(m.disk?.[0])+'<br>'+esc(m.network)+'</p>':'')+
+        (s.online?'<div class="end">'+(s.type==='SSH'&&state.access.terminal?btn('open-terminal',names().terminal,'secondary','data-tab="'+s.id+'"'):'')+
+        (state.access.files?btn('open-files',names().folder,'primary','data-tab="'+s.id+'"'):'')+'</div>':''))
+      break
+    }
+    case 'open-terminal':sheet.close();terminal=d.tab;go('terminal');break
+    case 'select-term':terminal='';go('terminal');break
+    case 'open-files':sheet.close();chooseStorage(d.tab);go('folder');break
+    case 'interrupt':await send('\x03');break
+    case 'item':{const f=list.items[+d.i]; if(f.folder)await browse(f.path);else confirmFile(f,false);break}
+    case 'reload':if(tab(storage)?.online)await browse(dir);break
+    case 'more':await browse(dir,true);break
+    case 'parent':await browse(dir.split('/').slice(0,-1).join('/')||(tab(storage).type==='SSH'?'/':''));break
+    case 'upload':$('upload').click();break
+    case 'transfer':await transfer();break
+    case 'review':{
+      const r=state.requests.find(x=>String(x.id)===d.id)
+      if(!r)return
+      dialog(t('Разрешить один раз?','Allow once?'),'<p>'+esc(r.agent)+' → '+esc(r.server)+esc(r.tab)+'</p><strong>'+esc(r.tool)+'</strong><pre>'+esc(r.detail)+'</pre>'+
+        (r.preview?'<pre>'+esc(r.preview)+'</pre>':'')+'<div class="end">'+btn('close',t('Отмена','Cancel'))+btn('allow',t('Разрешить один раз','Allow once'),'primary','id="approve" data-id="'+r.id+'"')+'</div>')
+      break
+    }
+    case 'deny':case 'allow':
+      sheet.close()
+      await api(d.a,{id:Number(d.id)})
+      toast(d.a==='allow'?t('Разрешено один раз','Allowed once'):t('Отклонено','Denied'))
+      schedule(80);break
+  }
+}
+document.addEventListener('click',async event=>{
+  const button=event.target.closest('button[data-a]')
+  if(!button||button.disabled)return
+  button.disabled=true
+  try{await action(button)}catch(e){toast(errorMessage(e))}
+  finally{button.disabled=false}
+})
+document.addEventListener('change',e=>{
+  if(e.target.id==='picker'){
+    if(view==='terminal'){terminal=e.target.value;go('terminal')}
+    else{chooseStorage(e.target.value);render()}
+  }
+  if(e.target.id==='upload'){
+    const file=e.target.files[0]
+    if(file)confirmFile(file,true)
+    e.target.value=''
+  }
+})
+document.addEventListener('submit',e=>{
+  e.preventDefault()
+  if(e.target.id==='send')send($('cmd').value).catch(e=>toast(errorMessage(e)))
+})
+document.addEventListener('visibilitychange',()=>{nextState=0;schedule(0)})
+window.addEventListener('online',()=>schedule(0))
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{})
+if(key) sync()
+else showPair()

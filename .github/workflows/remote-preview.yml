@@ -1,0 +1,26 @@
+name: Remote browser
+on:
+  pull_request:
+    paths:
+      - 'gpui/src/remote/**'
+      - 'gpui/tests/remote_web.py'
+      - '.github/workflows/remote-preview.yml'
+permissions:
+  contents: read
+jobs:
+  mobile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node --check gpui/src/remote/web/app.js
+      - run: python -m pip install playwright
+      - run: python gpui/tests/remote_web.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: remote-mobile
+          path: target/remote/*.png
+          if-no-files-found: error

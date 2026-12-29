@@ -11,7 +11,33 @@ thread_local! {
     static CLIP: RefCell<Option<(usize, File)>> = const { RefCell::new(None) };
 }
 
-struct Item {
+struct Report {
+    name: String,
+    from: String,
+    to: String,
+    size: u64,
+    progress: Arc<Progress>,
+    result: Arc<std::sync::atomic::AtomicU8>,
+}
+
+thread_local! {
+    static REPORTS: RefCell<VecDeque<Report>> = const { RefCell::new(VecDeque::new()) };
+}
+
+pub(crate) fn remote_transfers() -> Vec<serde_json::Value> {
+    REPORTS.with(|reports| reports.borrow().iter().map(|r| {
+        let state = match r.result.load(Ordering::Acquire) {
+            1 => "done",
+            2 => "failed",
+            _ => "running",
+        };
+        serde_json::json!({"name":r.name,"from":r.from,"to":r.to,"size":r.size,
+            "sent":r.progress.sent.load(Ordering::Relaxed),"status":state})
+    }).collect())
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct Item {
     name: String,
     path: String,
     folder: bool,
@@ -142,7 +168,7 @@ impl Client {
     }
 }
 
-async fn list(core: &Core, endpoint: Endpoint, folder: String) -> anyhow::Result<(String, Vec<Item>)> {
+pub(crate) async fn list(core: &Core, endpoint: Endpoint, folder: String) -> anyhow::Result<(String, Vec<Item>)> {
     match endpoint {
         Endpoint::Ssh { id, .. } => {
             let ssh = core.sessions.sftp(id).await?;
@@ -245,9 +271,17 @@ impl Browser {
         let path = self.path.clone();
         let route = self.route;
         let progress = Arc::new(Progress::default());
+        let state = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        REPORTS.with(|reports| {
+            let mut queue = reports.borrow_mut();
+            queue.push_front(Report { name:file.name.clone(), from:file.title.clone(), to:self.title.clone(),
+                size:file.size, progress:progress.clone(), result:state.clone() });
+            queue.truncate(16);
+        });
         self.job = Some((progress.clone(), std::time::Instant::now()));
         self.runtime.spawn(async move {
             let result = file.copy(&core, &dest, &path, route, &progress).await;
+            state.store(if result.is_ok() { 1 } else { 2 }, Ordering::Release);
             let _ = tx.send(Event::Done(result)).await;
         });
     }

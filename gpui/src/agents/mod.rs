@@ -725,6 +725,19 @@ impl Agents {
             .await
     }
 
+    /// The browser can settle only one live, non-local request. Never remember a grant.
+    pub(crate) fn answer_remote(&self, id: u64, allow: bool) -> bool {
+        let mut inner = lock(&self.inner);
+        let Some(i) = inner.requests.iter().position(|(r, _)| {
+            r.id == id && r.tool != local::TOOL && r.expires > std::time::Instant::now()
+        }) else { return false };
+        let (_, tx) = inner.requests.remove(i);
+        let sent = tx.send(Answer { allow, remember: false, all: false }).is_ok();
+        drop(inner);
+        self.changed();
+        sent
+    }
+
     /// The page's answer to a request.
     pub fn answer(&self, id: u64, allow: bool, remember: bool) {
         self.answer_scoped(id, allow, remember, false)
