@@ -126,7 +126,7 @@ def run(binary, path, out, fixture):
         tab = state['tabs'][0]['id']
         assert 'METRICS_FIXTURE_TERMINAL' in call('terminal', second, tab=tab)['text']
         call('write', second, tab=tab, text='pwd')
-        call('write', second, 400, tab=tab, text='pwd\\nexit')
+        call('write', second, 400, tab=tab, text='pwd' + chr(10) + 'exit')
         call('write', second, 404, tab='missing', text='pwd')
         files = call('list', second, tab=tab)
         assert files['path'] == '/home/test'
