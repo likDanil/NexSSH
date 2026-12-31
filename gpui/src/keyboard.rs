@@ -243,9 +243,7 @@ impl Client {
             ),
             ("off".into(), self.tr("Не показывать", "Off").to_owned()),
         ];
-        div().flex().flex_col().flex_shrink_0().w_full().mt_3()
-            .child(div().py_2().font_weight(FontWeight::SEMIBOLD)
-                .child(self.tr("Клавиатура", "Keyboard")))
+        self.settings_card()
             .child(self.setting(
                 self.tr("Предпочтительная раскладка паролей", "Preferred password layout"),
                 self.tr("Другой язык ввода подсвечивается. Раскладка не переключается автоматически.",

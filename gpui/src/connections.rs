@@ -462,7 +462,12 @@ impl Client {
         } else {
             global(&self.options.value)
         };
-        let mut b = div().flex().flex_col().flex_shrink_0().w_full().gap_1();
+        let mut groups = self.settings_stack();
+        let mut b = if edit {
+            div().flex().flex_col().flex_shrink_0().w_full().gap_1()
+        } else {
+            self.settings_card()
+        };
         let title = self.tr("Автопереподключение SSH", "SSH auto-reconnect");
         if edit {
             b = b.child(self.btn(
@@ -559,62 +564,98 @@ impl Client {
                     ),
                 );
         }
+        if !edit {
+            groups = groups.child(
+                self.settings_group(self.tr("Восстановление вкладок", "Tab restoration"), b),
+            );
+            b = self.settings_card();
+        }
         b = b.child(self.setting(
             title,
-            "",
+            if edit {
+                ""
+            } else {
+                self.tr(
+                    "Повторять подключение после обрыва связи.",
+                    "Reconnect after a connection drops.",
+                )
+            },
             self.switch("link-enabled", p.enabled, cx, move |v| {
                 v.change_link_rule(edit, "enabled", json!(!p.enabled))
             }),
         ));
         if !p.enabled {
-            return b;
+            return if edit { b } else { groups.child(b) };
         }
+        let number = |key: &'static str, value: u64, cx: &mut Context<Self>| {
+            self.dropdown(
+                key,
+                &value.to_string(),
+                105.,
+                [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300]
+                    .into_iter()
+                    .filter(|&x| key != "startup_minutes" || x <= 180)
+                    .map(|x| (x.to_string(), x.to_string()))
+                    .collect(),
+                cx,
+                move |v, s, _, _| {
+                    v.change_link_rule(edit, key, json!(s.parse::<u64>().unwrap_or(5)))
+                },
+            )
+        };
+        let mut delays = layout::row()
+            .gap(px(14.))
+            .py(px(14.))
+            .border_b_1()
+            .border_color(self.c("border-soft"));
         for (key, ru, en, value) in [
             ("first", "Первая попытка, с", "First delay, s", p.first),
             ("interval", "Интервал, с", "Interval, s", p.interval),
             ("limit", "Число попыток", "Attempts", p.limit),
-            (
-                "startup_minutes",
-                "Ожидание сети при запуске, мин",
-                "Startup retry window, min",
-                p.startup_minutes,
-            ),
         ] {
-            if key == "startup_minutes" {
-                b = b.child(self.setting(
-                    self.tr("Повторять подключение при запуске", "Retry on startup"),
-                    self.tr(
-                        "Для восстановленных SSH-вкладок при недоступности сети или VPN",
-                        "Restored SSH tabs while the network or VPN is unavailable",
-                    ),
-                    self.switch("startup-retry", p.retry_start, cx, move |v| {
-                        v.change_link_rule(edit, "retry_start", json!(!p.retry_start))
-                    }),
-                ));
-                if !p.retry_start {
-                    continue;
-                }
+            let control = number(key, value, cx);
+            if edit {
+                b = b.child(self.setting(self.tr(ru, en), "", control));
+            } else {
+                delays = delays.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(self.c("text-2"))
+                                .child(self.tr(ru, en)),
+                        )
+                        .child(control.w_full()),
+                );
             }
-            b = b.child(
-                self.setting(
-                    self.tr(ru, en),
-                    "",
-                    self.dropdown(
-                        key,
-                        &value.to_string(),
-                        105.,
-                        [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300]
-                            .into_iter()
-                            .filter(|&x| key != "startup_minutes" || x <= 180)
-                            .map(|x| (x.to_string(), x.to_string()))
-                            .collect(),
-                        cx,
-                        move |v, s, _, _| {
-                            v.change_link_rule(edit, key, json!(s.parse::<u64>().unwrap_or(5)))
-                        },
-                    ),
+        }
+        if !edit {
+            b = b.child(delays);
+        }
+        b = b.child(self.setting(
+            self.tr("Повторять подключение при запуске", "Retry on startup"),
+            self.tr(
+                "Для восстановленных SSH-вкладок при недоступности сети или VPN",
+                "Restored SSH tabs while the network or VPN is unavailable",
+            ),
+            self.switch("startup-retry", p.retry_start, cx, move |v| {
+                v.change_link_rule(edit, "retry_start", json!(!p.retry_start))
+            }),
+        ));
+        if p.retry_start {
+            b = b.child(self.setting(
+                self.tr(
+                    "Ожидание сети при запуске, мин",
+                    "Startup retry window, min",
                 ),
-            );
+                "",
+                number("startup_minutes", p.startup_minutes, cx),
+            ));
         }
         for (key, ru, en, val) in [
             (
@@ -631,6 +672,10 @@ impl Client {
             ),
             ("sound", "Звук уведомления", "Notification sound", p.sound),
         ] {
+            if !edit && key == "notify" {
+                groups = groups.child(b);
+                b = self.settings_card();
+            }
             b = b.child(self.setting(
                 self.tr(ru, en),
                 "",
@@ -639,7 +684,11 @@ impl Client {
                 }),
             ));
         }
-        b
+        if edit {
+            b
+        } else {
+            groups.child(self.settings_group(self.tr("Уведомления", "Notifications"), b))
+        }
     }
 }
 #[cfg(test)]

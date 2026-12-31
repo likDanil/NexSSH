@@ -1,5 +1,7 @@
 #[path = "agent_settings.rs"]
 mod agent_settings;
+#[path = "file_settings.rs"]
+mod file_settings;
 use super::*;
 use crate::i18n::ui;
 use gpui_component::{
@@ -98,9 +100,103 @@ impl Client {
         }
         tabs
     }
+    pub(crate) fn settings_stack(&self) -> Div {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(20.))
+    }
+
+    pub(crate) fn settings_heading(&self, label: &str) -> Div {
+        row().gap(px(9.)).mb(px(10.)).child(
+            div()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label.to_owned()),
+        )
+    }
+
+    pub(crate) fn settings_group(&self, label: &str, card: Div) -> Div {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .when(!label.is_empty(), |d| d.child(self.settings_heading(label)))
+            .child(card)
+    }
+
+    pub(crate) fn settings_intro(
+        &self,
+        symbol: &str,
+        label: &str,
+        detail: &str,
+        control: impl IntoElement,
+    ) -> Div {
+        let color = self.c("green");
+        let compact = self.viewport_width < 950.;
+        let title = row()
+            .gap(px(12.))
+            .child(
+                row()
+                    .size(px(36.))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .rounded(px(10.))
+                    .bg(Hsla::from(color).opacity(0.12))
+                    .child(icon(symbol).size(px(19.)).text_color(color)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label.to_owned()),
+                    )
+                    .when(!detail.is_empty(), |b| {
+                        b.child(
+                            div()
+                                .max_w(px(360.))
+                                .flex_shrink_0()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .text_color(self.c("text-2"))
+                                .child(detail.to_owned()),
+                        )
+                    }),
+            );
+        row()
+            .gap(px(12.))
+            .py(px(14.))
+            .flex_shrink_0()
+            .when(compact, |b| b.flex_col().items_start())
+            .child(
+                title
+                    .when(!compact, |b| b.flex_1().min_w_0())
+                    .when(compact, |b| b.w_full()),
+            )
+            .child(control)
+    }
+
     pub(crate) fn settings_card(&self) -> Div {
-        div().w_full().flex().flex_col().flex_shrink_0().px(px(16.)).rounded(px(12.))
-            .border_1().border_color(self.c("border")).bg(self.c("surface"))
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .px(px(16.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(self.c("border"))
+            .bg(self.c("surface"))
     }
 
     pub(crate) fn setting(&self, label: &str, detail: &str, control: impl IntoElement) -> Div {
@@ -303,18 +399,549 @@ impl Client {
         })
         .detach()
     }
-    fn refresh_associations(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.save();
-        let scroll = self.modal.as_ref().unwrap().scroll.clone();
-        let association = self.modal.as_ref().unwrap().association.clone();
-        let parent = self.modal.as_mut().unwrap().return_modal.take();
-        self.dialog(Kind::Settings, w, cx);
-        let m = self.modal.as_mut().unwrap();
-        m.page = 3;
-        m.association = association;
-        m.return_modal = parent;
-        m.scroll = scroll;
+    fn preference_choices(
+        &self,
+        r: &preferences::catalog::SettingRow,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut bar = row()
+            .w(px(if self.viewport_width < 820. {
+                268.
+            } else {
+                284.
+            }))
+            .flex_shrink_0()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded(px(9.))
+            .bg(self.c("hover"));
+        let enabled = r.enabled;
+        for choice in &r.choices {
+            if choice.value == "tray" && !self.tray_available {
+                continue;
+            }
+            let key = r.key.clone();
+            let value = choice.value.clone();
+            let selected = value == r.value;
+            let symbol = match (key.as_str(), value.as_str()) {
+                ("filesDoubleClick", "download") => "download",
+                ("filesDoubleClick", "edit") => "edit",
+                ("filesSortDesc", "false") => "arrowUp",
+                ("filesSortDesc", "true") => "arrowDown",
+                _ => "",
+            };
+            bar = bar.child(
+                self.btn(
+                    format!("{key}-{value}"),
+                    symbol,
+                    &choice.label,
+                    cx,
+                    move |v, _, _| {
+                        if enabled {
+                            v.patch(&key, &value)
+                        }
+                    },
+                )
+                .h(px(28.))
+                .gap(px(5.))
+                .px(px(4.))
+                .flex_grow()
+                .flex_shrink()
+                .justify_center()
+                .text_size(px(13.))
+                .text_color(self.c(if selected { "text" } else { "text-2" }))
+                .when(selected, |b| {
+                    b.bg(self.c("elevated")).font_weight(FontWeight::SEMIBOLD)
+                }),
+            );
+        }
+        bar
     }
+
+    fn preference_group(&self, section: &str, key: &str) -> &'static str {
+        match section {
+            "general" => match key {
+                "fontFamily" | "fontSize" | "lineHeight" => {
+                    self.tr("Шрифт терминала", "Terminal font")
+                }
+                "sidebarAutoHide" | "statusBar" => self.tr("Рабочее пространство", "Workspace"),
+                _ => self.tr("Запуск и закрытие", "Startup and closing"),
+            },
+            "interface" => self.tr("Навигация по серверам", "Server navigation"),
+            "terminal" => match key {
+                "cursorStyle" | "cursorBlink" | "scrollback" => {
+                    self.tr("Курсор и история", "Cursor and history")
+                }
+                "copyOnSelect" | "rightClickPaste" | "pasteWarning" => {
+                    self.tr("Буфер обмена", "Clipboard")
+                }
+                k if k.starts_with("highlight") => self.tr("Подсветка текста", "Text highlighting"),
+                _ => self.tr("Локальный терминал", "Local terminal"),
+            },
+            "keyboard" => match key {
+                "ctrlKInTerminal" => "",
+                "shortcut.find" | "shortcut.copyPaste" | "shortcut.fontSize" => {
+                    self.tr("Терминал", "Terminal")
+                }
+                "shortcut.sidebar"
+                | "shortcut.fullscreen"
+                | "shortcut.settings"
+                | "shortcut.files" => self.tr("Интерфейс", "Interface"),
+                _ => self.tr("Сеансы и вкладки", "Sessions and tabs"),
+            },
+            "about" => match key {
+                "version" | "project-home" => "",
+                "update-status" | "updates-check" | "autoUpdateCheck" => {
+                    self.tr("Обновления", "Updates")
+                }
+                _ => self.tr("Данные приложения", "Application data"),
+            },
+            _ => "",
+        }
+    }
+
+    fn catalog_settings(
+        &self,
+        section: &str,
+        m: &Modal,
+        context: &preferences::catalog::Context<'_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let lang = if self.english { "en" } else { "ru" };
+        let tr = |key: &str| i18n::tr(key, lang);
+        let mut page = self.settings_stack();
+        if section == "interface" {
+            page = page.child(
+                self.settings_card().child(
+                    self.settings_intro(
+                        "bell",
+                        self.tr("Уведомления и активность", "Notifications and activity"),
+                        self.tr(
+                            "Запросы ИИ, события терминала и оповещения Windows",
+                            "AI requests, terminal events and Windows alerts",
+                        ),
+                        self.btn(
+                            "notifications",
+                            "",
+                            self.tr("Настроить", "Configure"),
+                            cx,
+                            |v, w, cx| v.activity_settings("", w, cx),
+                        )
+                        .bg(self.c("elevated"))
+                        .border_1()
+                        .border_color(self.c("control-border"))
+                        .child(icon("chevronRight").size(px(12.))),
+                    ),
+                ),
+            );
+        }
+        let (colors, rows): (Vec<_>, Vec<_>) =
+            preferences::catalog::rows(&self.options, section, context)
+                .into_iter()
+                .partition(|r| r.kind == 5);
+        let shortcut = &m.fields.last().unwrap().1;
+        let filter = shortcut.read(cx).value().trim().to_lowercase();
+        if section == "keyboard" {
+            page = page.child(self.pref_search(shortcut, cx).mb(px(2.)));
+        }
+        let mut current: Option<&str> = None;
+        let mut card = self.settings_card();
+        for r in rows {
+            if section == "keyboard"
+                && !filter.is_empty()
+                && !format!("{} {}", r.label, r.value)
+                    .to_lowercase()
+                    .contains(&filter)
+            {
+                continue;
+            }
+            let key = r.key.clone();
+            if key == "language" {
+                continue;
+            }
+            let title = self.preference_group(section, &key);
+            if let Some(previous) = current.replace(title)
+                && (previous != title || key == "backup-import")
+            {
+                page = page.child(self.settings_group(previous, card));
+                card = self.settings_card();
+            }
+            if section == "about" {
+                match key.as_str() {
+                    "version" => {
+                        card = card.child(
+                            row()
+                                .gap(px(14.))
+                                .py(px(14.))
+                                .child(img("nex/logo.png").size(px(44.)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(16.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child("NexSSH"),
+                                        )
+                                        .child(div().text_color(self.c("text-2")).child(format!(
+                                            "{}  ·  Rust + GPUI",
+                                            env!("CARGO_PKG_VERSION")
+                                        ))),
+                                ),
+                        );
+                        continue;
+                    }
+                    "data-path" => {
+                        card = card
+                            .child(
+                                self.setting(
+                                    &r.label,
+                                    &tr("settings.dataFolderHint"),
+                                    self.btn(
+                                        "copy-path",
+                                        "copy",
+                                        &tr("settings.copyPath"),
+                                        cx,
+                                        |v, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                v.core.data_dir.display().to_string(),
+                                            ))
+                                        },
+                                    )
+                                    .justify_center()
+                                    .bg(self.c("elevated")),
+                                ),
+                            )
+                            .child(
+                                self.btn("show-dir", "folder", &r.value, cx, |v, _, cx| {
+                                    cx.reveal_path(&v.core.data_dir)
+                                })
+                                .w_full()
+                                .h(px(36.))
+                                .font_family("JetBrains Mono")
+                                .text_size(px(11.5))
+                                .bg(self.c("hover"))
+                                .my(px(8.)),
+                            );
+                        continue;
+                    }
+                    "logs-show" => {
+                        card = card.child(
+                            self.setting(
+                                &r.label,
+                                &r.hint,
+                                row()
+                                    .gap(px(6.))
+                                    .child(
+                                        self.btn("logs-show", "", &r.value, cx, |_, _, cx| {
+                                            if let Some(dir) = logger::dir() {
+                                                cx.reveal_path(&dir.join("nexssh.log"))
+                                            }
+                                        })
+                                        .bg(self.c("elevated")),
+                                    )
+                                    .child(
+                                        self.btn(
+                                            "logs-export",
+                                            "",
+                                            &tr("logs.save"),
+                                            cx,
+                                            |v, w, cx| v.export_log(w, cx),
+                                        )
+                                        .bg(self.c("elevated")),
+                                    ),
+                            ),
+                        );
+                        continue;
+                    }
+                    "updates-check" => {
+                        card = card.child(
+                            self.setting(
+                                self.tr("Статус", "Status"),
+                                context.update_status,
+                                self.btn(
+                                    "updates",
+                                    "update",
+                                    &self.updater.label(lang),
+                                    cx,
+                                    |v, w, cx| {
+                                        if !v.updater.enabled() {
+                                            return;
+                                        }
+                                        if v.updater.ready() {
+                                            let parent = v.modal.take();
+                                            v.dialog(Kind::InstallUpdate, w, cx);
+                                            v.modal.as_mut().unwrap().return_modal =
+                                                parent.map(Box::new);
+                                        } else {
+                                            v.updater.download_or_check();
+                                        }
+                                    },
+                                )
+                                .when(!self.updater.enabled(), |b| b.opacity(0.55))
+                                .justify_center()
+                                .bg(self.c("elevated")),
+                            ),
+                        );
+                        continue;
+                    }
+                    "project-home" => {
+                        card = card.child(
+                            self.btn(
+                                "project",
+                                "external",
+                                &tr("settings.license"),
+                                cx,
+                                |_, _, cx| cx.open_url("https://github.com/likDanil/NexSSH"),
+                            )
+                            .text_color(self.c("text-2"))
+                            .text_size(px(12.))
+                            .mb(px(12.))
+                            .bg(self.c("elevated")),
+                        );
+                        continue;
+                    }
+                    "keychain-status" => {
+                        card = card.child(
+                            self.setting(
+                                &r.label,
+                                "",
+                                div()
+                                    .text_color(self.c(if self.core.secrets.is_available() {
+                                        "green"
+                                    } else {
+                                        "amber"
+                                    }))
+                                    .child(r.value),
+                            ),
+                        );
+                        continue;
+                    }
+                    "autoUpdateCheck" => {}
+                    _ => continue,
+                }
+            }
+            if section == "backup" {
+                let export = key == "backup-export";
+                let mismatch = m.fields[9].1.read(cx).value() != m.fields[10].1.read(cx).value();
+                let valid = !m.remember || !mismatch && !m.fields[9].1.read(cx).value().is_empty();
+                let action = self
+                    .btn(key, "", &r.value, cx, move |v, w, cx| {
+                        v.pick_backup(export, w, cx)
+                    })
+                    .h(px(32.))
+                    .w(px(166.))
+                    .justify_center()
+                    .when(export, |b| {
+                        b.bg(self.c("primary")).text_color(self.c("primary-text"))
+                    })
+                    .when(!export, |b| {
+                        b.bg(self.c("elevated"))
+                            .border_1()
+                            .border_color(self.c("control-border"))
+                    })
+                    .when(export && !valid, |b| b.opacity(0.45).cursor_not_allowed());
+                card = card.child(self.settings_intro(
+                    if export { "download" } else { "upload" },
+                    &r.label,
+                    &r.hint,
+                    action,
+                ));
+                if !export {
+                    continue;
+                }
+                card = card.child(
+                    self.setting(
+                        &tr("backup.withPasswords"),
+                        &tr("backup.withPasswordsHint"),
+                        self.switch("with-passwords", m.remember, cx, |v| {
+                            let m = v.modal.as_mut().unwrap();
+                            m.remember = !m.remember
+                        }),
+                    )
+                    .border_t_1()
+                    .when(!m.remember, |d| d.border_b_0()),
+                );
+                if m.remember {
+                    for i in [9, 10] {
+                        let (key, _) = &m.fields[i];
+                        let hint = if i == 10 && mismatch {
+                            tr("backup.passwordMismatch")
+                        } else {
+                            String::new()
+                        };
+                        card = card.child(
+                            self.setting(
+                                &tr(key),
+                                &hint,
+                                div()
+                                    .w(px(286.))
+                                    .child(self.secret_control(m, i, false, cx)),
+                            )
+                            .when(i == 10, |d| d.border_b_0()),
+                        );
+                    }
+                }
+                continue;
+            }
+            let enabled = r.enabled;
+            let control = match r.kind {
+                1 => {
+                    let value = (!r.checked).to_string();
+                    self.switch(key.clone(), r.checked, cx, move |v| {
+                        if enabled {
+                            v.patch(&key, &value)
+                        }
+                    })
+                    .into_any_element()
+                }
+                8 => self.preference_choices(&r, cx).into_any_element(),
+                2 => {
+                    let width = if matches!(key.as_str(), "lineHeight" | "scrollback") {
+                        160.
+                    } else {
+                        260.
+                    };
+                    let options = r.choices.into_iter().map(|c| (c.value, c.label)).collect();
+                    self.dropdown(
+                        &key.clone(),
+                        &r.value,
+                        width,
+                        options,
+                        cx,
+                        move |v, value, _, _| {
+                            if enabled {
+                                v.patch(&key, value)
+                            }
+                        },
+                    )
+                    .into_any_element()
+                }
+                3 | 4 => {
+                    let input = &m.fields.iter().find(|(k, _)| k == &key).unwrap().1;
+                    div()
+                        .w(px(if r.kind == 3 { 260. } else { 90. }))
+                        .child(Input::new(input).small().disabled(!enabled))
+                        .into_any_element()
+                }
+                6 if key == "browse-shell" => self
+                    .btn(key, "folder", &r.value, cx, |v, w, cx| {
+                        v.browse_field(0, w, cx)
+                    })
+                    .border_1()
+                    .border_color(self.c("control-border"))
+                    .into_any_element(),
+                9 => (row()
+                    .gap(px(12.))
+                    .child(
+                        self.btn("smaller", "minus", "", cx, |v, _, _| {
+                            v.font = (v.font - 1.).max(9.);
+                            v.save()
+                        })
+                        .border_1()
+                        .border_color(self.c("control-border")),
+                    )
+                    .child(self.font.to_string())
+                    .child(
+                        self.btn("larger", "plus", "", cx, |v, _, _| {
+                            v.font = (v.font + 1.).min(28.);
+                            v.save()
+                        })
+                        .border_1()
+                        .border_color(self.c("control-border")),
+                    ))
+                .into_any_element(),
+                7 if section == "keyboard" => row()
+                    .gap(px(5.))
+                    .flex_shrink_0()
+                    .justify_end()
+                    .children(r.value.split(" · ").map(|keys| {
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(12.))
+                            .line_height(px(23.))
+                            .bg(self.c("elevated"))
+                            .border_1()
+                            .border_color(self.c("control-border"))
+                            .rounded(px(6.))
+                            .px(px(8.))
+                            .child(keys.to_owned())
+                    }))
+                    .into_any_element(),
+                _ => div()
+                    .text_color(self.c("text-2"))
+                    .max_w(px(390.))
+                    .child(r.value.clone())
+                    .into_any_element(),
+            };
+            card = card.child(
+                self.setting(
+                    &r.label,
+                    if r.key == "connectionClick" && self.double {
+                        self.tr("Для нового подключения дважды нажмите на сервер. Чтобы переместить его, перетащите строку.",
+                                "Double-click for a new connection. Drag a server to move it.")
+                    } else if r.key == "connectionClick" {
+                        self.tr(
+                            "При открытии одним щелчком перетаскивание серверов отключено.",
+                            "Server drag and drop is disabled in single-click mode.",
+                        )
+                    } else {
+                        &r.hint
+                    },
+                    div().when(!enabled, |el| el.opacity(0.5)).child(control),
+                )
+                .when(section == "keyboard" && r.kind == 7, |r| {
+                    r.min_h(px(46.)).py(px(9.))
+                }),
+            );
+            if r.key == "connectionClick" {
+                card = card.child(self.navigation_settings(cx));
+            }
+            if r.key == "highlightKeywords" {
+                let mut palette = div().flex().flex_col().py(px(12.)).gap(px(10.));
+                for entries in colors.chunks(if self.viewport_width < 1000. { 2 } else { 3 }) {
+                    palette =
+                        palette.child(row().gap(px(18.)).children(entries.iter().map(|color| {
+                            row()
+                                .flex_1()
+                                .gap(px(6.))
+                                .justify_between()
+                                .text_size(px(13.))
+                                .when(!color.enabled, |d| d.opacity(0.5))
+                                .child(color.label.clone())
+                                .child(self.color_button(
+                                    &color.key,
+                                    &color.label,
+                                    &color.value,
+                                    color.enabled,
+                                    cx,
+                                ))
+                        })));
+                }
+                card = card.child(palette);
+            }
+        }
+        if let Some(title) = current {
+            page = page.child(self.settings_group(title, card));
+        }
+        match section {
+            "interface" => page.child(self.settings_group(
+                self.tr("Клавиатура", "Keyboard"),
+                self.keyboard_settings(cx),
+            )),
+            "keyboard" if current.is_none() => page.child(
+                self.settings_card()
+                    .py(px(20.))
+                    .items_center()
+                    .text_color(self.c("text-2"))
+                    .child(self.tr("Команды не найдены", "No commands found")),
+            ),
+            _ => page,
+        }
+    }
+
     pub(super) fn preferences(&self, m: &Modal, cx: &mut Context<Self>) -> Div {
         let tabs = if self.english {
             [
@@ -359,8 +986,8 @@ impl Client {
                 "Shell, cursor and text highlighting",
             ),
             self.tr(
-                "Передача файлов и выбор редактора",
-                "File transfers and editor preferences",
+                "Открытие файлов, сортировка и выбор редактора",
+                "Opening files, sorting and choosing an editor",
             ),
             self.tr(
                 "Быстрые команды для работы с вкладками и терминалом",
@@ -386,12 +1013,20 @@ impl Client {
                 "Восстановление вкладок и повторное подключение по SSH",
                 "Tab restoration and SSH reconnection",
             ),
-            self.tr("Управление с телефона или из браузера", "Access from a phone or browser"),
+            self.tr(
+                "Управление с телефона или из браузера",
+                "Access from a phone or browser",
+            ),
         ];
         let narrow = self.viewport_width < 890.;
+        let rail_width = if narrow { 200. } else { 246. };
+        let gutter = if narrow { 18. } else { 40. };
+        // GPUI measures wrapped text before applying a percentage container's max width.
+        // Supply the final width up front, including both borders of the content pane.
+        let width = (self.viewport_width - rail_width - 2. * gutter - 2.).clamp(0., 780.);
         let mut body = div()
-            .w_full()
-            .max_w(px(780.))
+            .w(px(width))
+            .min_w_0()
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -413,7 +1048,7 @@ impl Client {
                     .child(summaries[m.page]),
             );
         if m.page == 0 {
-            let mut languages = row().p(px(2.)).rounded(px(7.)).bg(self.c("hover"));
+            let mut languages = row().p(px(3.)).rounded(px(9.)).bg(self.c("hover"));
             for (i, label) in [self.tr("Как в системе", "System"), "English", "Русский"]
                 .into_iter()
                 .enumerate()
@@ -441,12 +1076,13 @@ impl Client {
                     .px(px(12.)),
                 )
             }
-            body = body
+            let appearance = self
+                .settings_card()
                 .child(self.setting(self.tr("Язык", "Language"), "", languages))
                 .child(
                     div()
-                        .mt(px(20.))
-                        .mb(px(5.))
+                        .mt(px(12.))
+                        .mb(px(10.))
                         .text_size(px(14.))
                         .font_weight(FontWeight::MEDIUM)
                         .child(self.tr("Тема", "Theme")),
@@ -470,7 +1106,7 @@ impl Client {
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .h(px(92.))
+                    .h(px(if narrow { 60. } else { 78. }))
                     .w_full()
                     .rounded(px(9.))
                     .bg(rgb(bg))
@@ -500,14 +1136,26 @@ impl Client {
                             .bg(rgb(surface)),
                     );
                 if chosen {
-                    swatch = swatch.child(
-                        div()
-                            .absolute()
-                            .inset(px(-5.))
-                            .rounded(px(12.))
-                            .border_2()
-                            .border_color(self.c("text-2")),
-                    )
+                    swatch = swatch
+                        .child(
+                            div()
+                                .absolute()
+                                .inset(px(-5.))
+                                .rounded(px(12.))
+                                .border_2()
+                                .border_color(self.c("green")),
+                        )
+                        .child(
+                            row()
+                                .absolute()
+                                .right(px(6.))
+                                .bottom(px(6.))
+                                .size(px(17.))
+                                .justify_center()
+                                .rounded_full()
+                                .bg(self.c("green"))
+                                .child(icon("check").size(px(13.)).text_color(self.c("frame"))),
+                        )
                 }
                 for (len, color) in [(0.23, accent), (0.37, fg), (0.29, fg)] {
                     swatch = swatch.child(
@@ -551,7 +1199,7 @@ impl Client {
                         })),
                 )
             }
-            body = body.child(themes).child(div().h(px(19.)).flex_shrink_0());
+            body = body.child(appearance.child(themes).pb(px(14.)).mb(px(20.)));
         }
         use preferences::catalog;
         let unavailable = self.tr("Пока недоступно в GPUI", "Unavailable in GPUI");
@@ -580,7 +1228,6 @@ impl Client {
             start_with_windows: self.start_with_windows,
         };
         let section = if m.page == REMOTE {
-            body = body.child(self.remote_settings(cx));
             "remote"
         } else if m.page == CONNECTIONS {
             "connections"
@@ -589,530 +1236,22 @@ impl Client {
         } else {
             catalog::SECTIONS[m.page - usize::from(m.page > NOTIFICATIONS)]
         };
-        let tr = |key: &str| i18n::tr(key, lang);
-        let mismatch = m.fields[9].1.read(cx).value() != m.fields[10].1.read(cx).value();
-        let valid = !m.remember || !mismatch && !m.fields[9].1.read(cx).value().is_empty();
-        if section == "interface" {
-            body = body.child(
-                self.btn(
-                    "notifications",
-                    "bell",
-                    self.tr("Уведомления и активность", "Notifications and activity"),
-                    cx,
-                    |v, w, cx| v.activity_settings("", w, cx),
-                )
-                .bg(self.c("elevated"))
-                .mb_2(),
-            );
-        }
-        if section == "agents" {
-            body = body.child(self.agent_settings(m, cx));
-        }
-        let rows = match section {
-            "notifications" => {
-                body = body.child(self.notification_preferences(m, cx));
-                Vec::new()
-            }
-            "agents" | "connections" | "remote" => Vec::new(),
-            _ => catalog::rows(&self.options, section, &context),
+        let page = match section {
+            "agents" => self.agent_settings(m, cx),
+            "remote" => self.remote_settings(cx),
+            "files" => self.file_settings(m, &context, cx),
+            "connections" => self.link_settings(false, cx),
+            "notifications" => self.notification_preferences(m, cx),
+            _ => self.catalog_settings(section, m, &context, cx),
         };
-        let shortcut = &m.fields.last().unwrap().1;
-        let filter = shortcut.read(cx).value().trim().to_lowercase();
-        if section == "keyboard" {
-            body = body.child(self.pref_search(shortcut, cx).mb(px(12.)));
-        }
-        let mut found = false;
-        for r in rows {
-            if section == "keyboard"
-                && !filter.is_empty()
-                && !format!("{} {}", r.label, r.value)
-                    .to_lowercase()
-                    .contains(&filter)
-            {
-                continue;
-            }
-            found = true;
-            let key = r.key.clone();
-            if section == "about" {
-                match key.as_str() {
-                    "version" => {
-                        body = body.child(
-                            row()
-                                .gap(px(14.))
-                                .h(px(54.))
-                                .items_start()
-                                .child(img("nex/logo.png").size(px(44.)))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_size(px(16.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child("NexSSH"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_color(self.c("text-2"))
-                                                .child(env!("CARGO_PKG_VERSION")),
-                                        ),
-                                ),
-                        );
-                        continue;
-                    }
-                    "data-path" => {
-                        body = body
-                            .child(
-                                self.setting(
-                                    &r.label,
-                                    &tr("settings.dataFolderHint"),
-                                    self.btn(
-                                        "copy-path",
-                                        "",
-                                        &tr("settings.copyPath"),
-                                        cx,
-                                        |v, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                v.core.data_dir.display().to_string(),
-                                            ))
-                                        },
-                                    )
-                                    .w(px(130.))
-                                    .bg(self.c("elevated")),
-                                ),
-                            )
-                            .child(
-                                self.btn("show-dir", "", &r.value, cx, |v, _, cx| {
-                                    cx.reveal_path(&v.core.data_dir)
-                                })
-                                .w_full()
-                                .h(px(36.))
-                                .font_family("JetBrains Mono")
-                                .text_size(px(11.5))
-                                .bg(self.c("surface")),
-                            );
-                        continue;
-                    }
-                    "logs-show" => {
-                        body = body.child(
-                            self.setting(
-                                &r.label,
-                                &r.hint,
-                                row()
-                                    .gap(px(6.))
-                                    .child(
-                                        self.btn("logs-show", "", &r.value, cx, |_, _, cx| {
-                                            if let Some(dir) = logger::dir() {
-                                                cx.reveal_path(&dir.join("nexssh.log"))
-                                            }
-                                        })
-                                        .bg(self.c("elevated")),
-                                    )
-                                    .child(
-                                        self.btn(
-                                            "logs-export",
-                                            "",
-                                            &tr("logs.save"),
-                                            cx,
-                                            |v, w, cx| v.export_log(w, cx),
-                                        )
-                                        .bg(self.c("elevated")),
-                                    ),
-                            ),
-                        );
-                        continue;
-                    }
-                    "updates-check" => {
-                        body = body.child(
-                            self.setting(
-                                &r.label,
-                                &update_status,
-                                self.btn(
-                                    "updates",
-                                    "update",
-                                    &self.updater.label(lang),
-                                    cx,
-                                    |v, w, cx| {
-                                        if !v.updater.enabled() {
-                                            return;
-                                        }
-                                        if v.updater.ready() {
-                                            let parent = v.modal.take();
-                                            v.dialog(Kind::InstallUpdate, w, cx);
-                                            v.modal.as_mut().unwrap().return_modal =
-                                                parent.map(Box::new);
-                                        } else {
-                                            v.updater.download_or_check();
-                                        }
-                                    },
-                                )
-                                .when(!self.updater.enabled(), |b| b.opacity(0.55))
-                                .justify_center()
-                                .bg(self.c("elevated")),
-                            ),
-                        );
-                        continue;
-                    }
-                    "project-home" => {
-                        body = body.child(
-                            self.btn("project", "", &tr("settings.license"), cx, |_, _, cx| {
-                                cx.open_url("https://github.com/likDanil/NexSSH")
-                            })
-                            .text_color(self.c("text-3"))
-                            .text_size(px(12.))
-                            .h(px(46.))
-                            .px_0(),
-                        );
-                        continue;
-                    }
-                    "keychain-status" => {
-                        body = body.child(
-                            self.setting(
-                                &r.label,
-                                "",
-                                div()
-                                    .text_color(self.c(if self.core.secrets.is_available() {
-                                        "green"
-                                    } else {
-                                        "amber"
-                                    }))
-                                    .child(r.value),
-                            ),
-                        );
-                        continue;
-                    }
-                    "autoUpdateCheck" => {}
-                    _ => continue,
-                }
-            }
-            if key == "backup-import" {
-                body = body.child(self.setting(
-                    &tr("backup.withPasswords"),
-                    &tr("backup.withPasswordsHint"),
-                    self.switch("with-passwords", m.remember, cx, |v| {
-                        let m = v.modal.as_mut().unwrap();
-                        m.remember = !m.remember
-                    }),
-                ));
-                if m.remember {
-                    for i in [9, 10] {
-                        let (key, _) = &m.fields[i];
-                        let hint = if i == 10 && mismatch {
-                            tr("backup.passwordMismatch")
-                        } else {
-                            String::new()
-                        };
-                        body = body.child(
-                            self.setting(
-                                &tr(key),
-                                &hint,
-                                div()
-                                    .w(px(286.))
-                                    .child(self.secret_control(m, i, false, cx)),
-                            ),
-                        );
-                    }
-                }
-            }
-            if key == "language" {
-                continue;
-            }
-            let enabled = r.enabled
-                && !matches!(key.as_str(), "agentsEnabled" | "agentsPort")
-                && !key.starts_with("agents-")
-                && !key.starts_with("agent-server:");
-            let control = match r.kind {
-                1 => {
-                    let value = (!r.checked).to_string();
-                    self.switch(key.clone(), r.checked, cx, move |v| {
-                        if enabled {
-                            v.patch(&key, &value)
-                        }
-                    })
-                    .into_any_element()
-                }
-                8 => {
-                    let mut bar = row().p(px(2.)).rounded(px(7.)).bg(self.c("hover"));
-                    for (i, c) in r.choices.iter().enumerate() {
-                        if matches!(key.as_str(), "closeAction" | "startupMode")
-                            && c.value == "tray"
-                            && !self.tray_available
-                        {
-                            continue;
-                        }
-                        let k = key.clone();
-                        let value = c.value.clone();
-                        bar = bar.child(
-                            self.segment(
-                                &format!("{key}-{i}"),
-                                &c.label,
-                                value == r.value,
-                                cx,
-                                move |v, _, _| {
-                                    if enabled {
-                                        v.patch(&k, &value)
-                                    }
-                                },
-                            )
-                            .px(px(11.)),
-                        )
-                    }
-                    bar.into_any_element()
-                }
-                2 => {
-                    let width = if matches!(key.as_str(), "lineHeight" | "scrollback") {
-                        160.
-                    } else {
-                        260.
-                    };
-                    let options = r.choices.into_iter().map(|c| (c.value, c.label)).collect();
-                    self.dropdown(
-                        &key.clone(),
-                        &r.value,
-                        width,
-                        options,
-                        cx,
-                        move |v, value, _, _| {
-                            if enabled {
-                                v.patch(&key, value)
-                            }
-                        },
-                    )
-                    .into_any_element()
-                }
-                5 => self
-                    .color_button(&r.key, &r.label, &r.value, r.enabled, cx)
-                    .into_any_element(),
-                3 | 4 => {
-                    let input = &m.fields.iter().find(|(k, _)| k == &key).unwrap().1;
-                    div()
-                        .w(px(if r.kind == 3 { 260. } else { 90. }))
-                        .child(Input::new(input).small().disabled(!enabled))
-                        .into_any_element()
-                }
-                6 => {
-                    let supported = matches!(
-                        key.as_str(),
-                        "backup-export" | "backup-import" | "browse-shell" | "browse-editor"
-                    );
-                    self.btn(key.clone(), "", &r.value, cx, move |v, w, cx| {
-                        match key.as_str() {
-                            "backup-export" => v.pick_backup(true, w, cx),
-                            "backup-import" => v.pick_backup(false, w, cx),
-                            "browse-shell" | "browse-editor" => {
-                                v.browse_field(usize::from(key == "browse-editor"), w, cx)
-                            }
-                            _ => {}
-                        }
-                    })
-                    .when(section == "backup", |b| {
-                        b.w(px(156.)).bg(self.c("elevated"))
-                    })
-                    .when(!supported || r.key == "backup-export" && !valid, |b| {
-                        b.opacity(0.4)
-                    })
-                    .border_1()
-                    .border_color(self.c("control-border"))
-                    .into_any_element()
-                }
-                9 => (row()
-                    .gap(px(12.))
-                    .child(
-                        self.btn("smaller", "minus", "", cx, |v, _, _| {
-                            v.font = (v.font - 1.).max(9.);
-                            v.save()
-                        })
-                        .border_1()
-                        .border_color(self.c("control-border")),
-                    )
-                    .child(self.font.to_string())
-                    .child(
-                        self.btn("larger", "plus", "", cx, |v, _, _| {
-                            v.font = (v.font + 1.).min(28.);
-                            v.save()
-                        })
-                        .border_1()
-                        .border_color(self.c("control-border")),
-                    ))
-                .into_any_element(),
-                7 if section == "keyboard" => div()
-                    .text_size(px(12.))
-                    .line_height(px(23.))
-                    .text_color(self.c("text-2"))
-                    .bg(self.c("elevated"))
-                    .border_1()
-                    .border_color(self.c("border"))
-                    .rounded(px(4.))
-                    .px(px(5.))
-                    .child(r.value.clone())
-                    .into_any_element(),
-                _ => div()
-                    .text_color(self.c("text-2"))
-                    .max_w(px(390.))
-                    .child(r.value.clone())
-                    .into_any_element(),
-            };
-            body = body.child(
-                self.setting(
-                    &r.label,
-                    if r.key == "connectionClick" && self.double {
-                        self.tr("Для нового подключения дважды нажмите на сервер. Чтобы переместить его, перетащите строку.",
-                                "Double-click for a new connection. Drag a server to move it.")
-                    } else if r.key == "connectionClick" {
-                        self.tr(
-                            "При открытии одним щелчком перетаскивание серверов отключено.",
-                            "Server drag and drop is disabled in single-click mode.",
-                        )
-                    } else {
-                        &r.hint
-                    },
-                    div().when(!enabled, |el| el.opacity(0.5)).child(control),
-                )
-                .when(r.kind == 5, |r| r.min_h(px(40.)).h(px(40.)).pl(px(14.)))
-                .when(section == "keyboard" && r.kind == 7, |r| {
-                    r.min_h(px(48.)).py(px(9.))
-                }),
-            );
-            if r.key == "connectionClick" {
-                body = body.child(self.navigation_settings(cx));
-            }
-        }
-        if section == "interface" {
-            body = body.child(self.keyboard_settings(cx));
-        }
-        if section == "connections" {
-            body = body.child(self.link_settings(false, cx));
-        }
-        if section == "files" {
-            body = body
-                .child(
-                    div()
-                        .mt_2()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr("settings.associations")),
-                )
-                .child(
-                    div()
-                        .mt_2()
-                        .mb_2()
-                        .text_color(self.c("text-2"))
-                        .text_size(px(11.5))
-                        .child(tr("settings.associationsHint")),
-                );
-            // Per-extension associations use the system app by default.
-            let mut programs = vec![("system".to_string(), tr("settings.editorSystem"))];
-            programs.extend(self.editors.iter().cloned());
-            programs.push(("custom".to_string(), tr("settings.editorCustom")));
-            let rules = self.options.value["editorAssociations"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            for (i, rule) in rules.iter().enumerate() {
-                let extensions = rule["extensions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|s| s.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let editor = rule["editor"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("system");
-                body = body.child(
-                    row()
-                        .gap_2()
-                        .mb_1()
-                        .flex_shrink_0()
-                        .child(div().flex_1().truncate().child(extensions))
-                        .child(self.dropdown(
-                            &format!("rule-{i}"),
-                            editor,
-                            if narrow { 205. } else { 300. },
-                            programs.clone(),
-                            cx,
-                            move |v, value, _, _| {
-                                v.options.value["editorAssociations"][i]["editor"] = value.into();
-                                v.save()
-                            },
-                        ))
-                        .child(self.btn(
-                            format!("remove-association-{i}"),
-                            "x",
-                            "",
-                            cx,
-                            move |v, w, cx| {
-                                v.options.association(Some(i), "", "", "");
-                                v.refresh_associations(w, cx)
-                            },
-                        )),
-                );
-                if editor == "custom"
-                    && let Some((_, field)) = m.fields.get(15 + i)
-                {
-                    body = body.child(Input::new(field).small())
-                }
-            }
-            body = body.child(
-                row()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&m.fields[11].1).small()),
-                    )
-                    .child(self.dropdown(
-                        "association",
-                        &m.association,
-                        if narrow { 205. } else { 300. },
-                        programs,
-                        cx,
-                        |v, value, _, _| v.modal.as_mut().unwrap().association = value.to_owned(),
-                    ))
-                    .child(
-                        self.btn(
-                            "add-association",
-                            "",
-                            &tr("settings.associationAdd"),
-                            cx,
-                            |v, w, cx| {
-                                let m = v.modal.as_mut().unwrap();
-                                let extensions = m.fields[11].1.read(cx).value();
-                                let command = m.fields[12].1.read(cx).value();
-                                if extensions.trim().is_empty() {
-                                    return;
-                                }
-                                v.options
-                                    .association(None, &extensions, &m.association, &command);
-                                v.refresh_associations(w, cx)
-                            },
-                        )
-                        .bg(self.c("elevated")),
-                    ),
-            );
-            if m.association == "custom" {
-                body = body.child(Input::new(&m.fields[12].1).small())
-            }
-        }
-
-        if section == "keyboard" && !found {
-            body = body.child(
-                div()
-                    .text_color(self.c("text-2"))
-                    .child(self.tr("Команды не найдены", "No commands found")),
-            );
-        }
+        body = body.child(page);
         let search = &m.fields[m.fields.len() - 2].1;
         let query = search.read(cx).value().trim().to_lowercase();
         let keywords = [
             "тема светлая темная тёмная цвет язык theme language",
             "уведомления notifications клавиатура раскладка пароль индикаторы caps lock password keyboard layout",
             "shell powershell cmd оболочка цвет подсветка шрифт font",
-            "sftp программы расширения ассоциации editor extensions",
+            "sftp s3 передача файлов список файлов программы расширения ассоциации file transfers file list editor programs extensions associations",
             "клавиатура горячие shortcuts hotkeys",
             "mcp codex claude cursor токен порт разрешения tunnel доступ approval permissions api",
             "звук шаблоны исключения индикаторы пауза сигнал bel ввод подтверждения подсветка панель задач sound patterns exclusions taskbar prompts",
@@ -1159,6 +1298,10 @@ impl Client {
                             format!("{} {} {}", r.label, r.hint, r.key)
                                 .to_lowercase()
                                 .contains(&query)
+                                || (name == "files"
+                                    && r.choices
+                                        .iter()
+                                        .any(|c| c.label.to_lowercase().contains(&query)))
                         })
                     {
                         continue;
@@ -1237,7 +1380,7 @@ impl Client {
             .flex_col()
             .h_full()
             .flex_shrink_0()
-            .w(px(if narrow { 200. } else { 246. }))
+            .w(px(rail_width))
             .px(px(10.))
             .pb(px(10.))
             .child(
@@ -1279,7 +1422,7 @@ impl Client {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .px(px(if narrow { 18. } else { 40. }))
+                    .px(px(gutter))
                     .child(body),
             )
             .child(

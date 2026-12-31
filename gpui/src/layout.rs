@@ -158,7 +158,10 @@ impl Client {
         act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let id: SharedString = id.into();
-        let primary = matches!(id.as_str(), "submit" | "welcome-add" | "remote-qr" | "remote-confirm");
+        let primary = matches!(
+            id.as_str(),
+            "submit" | "welcome-add" | "remote-qr" | "remote-confirm" | "add-association" | "backup-export"
+        );
         let hover = if primary {
             self.c("primary")
         } else {

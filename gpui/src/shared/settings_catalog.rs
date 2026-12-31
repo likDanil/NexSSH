@@ -397,25 +397,21 @@ pub fn rows(settings: &Settings, section: &str, context: &Context<'_>) -> Rows<S
             }
         }
         "files" => {
-            let mut editor = select(
-                "editor",
-                "settings.editor",
-                "settings.editorHint",
-                &[
-                    ("", "Автоматически"),
-                    ("system", "settings.editorSystem"),
-                    ("custom", "settings.editorCustom"),
-                ],
-            );
-            let mut options = vec![(
-                "".to_string(),
-                if language == "ru" {
-                    "Автоматически"
-                } else {
-                    "Automatic"
+            let mut editor = select("editor", "settings.editor", "", &[]);
+            editor.hint = if language == "ru" {
+                "При сохранении изменения отправляются на сервер."
+            } else {
+                "Saving a file sends your changes to the server."
+            }
+            .into();
+            let automatic = match context.editors.first() {
+                Some((_, name)) => {
+                    i18n::tr("settings.editorAuto", language).replace("{name}", name)
                 }
-                .to_string(),
-            )];
+                None if language == "ru" => "Автоматически".to_string(),
+                None => "Automatic".to_string(),
+            };
+            let mut options = vec![(String::new(), automatic)];
             options.extend_from_slice(context.editors);
             options.extend([
                 ("system".into(), i18n::tr("settings.editorSystem", language)),
@@ -453,7 +449,7 @@ pub fn rows(settings: &Settings, section: &str, context: &Context<'_>) -> Rows<S
                     ("edit", "settings.doubleClickEdit"),
                 ],
             ));
-            rows.push(toggle("filesShowHidden", "files.showHidden", ""));
+            let ru = language == "ru";
             let mut sort = select(
                 "filesSort",
                 "files.name",
@@ -461,24 +457,49 @@ pub fn rows(settings: &Settings, section: &str, context: &Context<'_>) -> Rows<S
                 &[
                     ("name", "files.name"),
                     ("size", "files.size"),
-                    ("modified", "files.modified"),
+                    (
+                        "modified",
+                        if ru {
+                            "Дата изменения"
+                        } else {
+                            "Modified"
+                        },
+                    ),
                 ],
             );
-            sort.label = if language == "ru" {
+            sort.label = if ru {
                 "Сортировка"
             } else {
                 "Sort by"
             }
             .into();
             rows.push(sort);
-            let mut descending = toggle("filesSortDesc", "files.name", "");
-            descending.label = if language == "ru" {
-                "По убыванию"
-            } else {
-                "Descending"
-            }
-            .into();
-            rows.push(descending);
+            let mut order = select(
+                "filesSortDesc",
+                "files.name",
+                "",
+                &[
+                    (
+                        "false",
+                        if ru {
+                            "По возрастанию"
+                        } else {
+                            "Ascending"
+                        },
+                    ),
+                    (
+                        "true",
+                        if ru {
+                            "По убыванию"
+                        } else {
+                            "Descending"
+                        },
+                    ),
+                ],
+            );
+            order.label = if ru { "Порядок" } else { "Order" }.into();
+            rows.push(order);
+            rows.push(toggle("filesShowHidden", "files.showHidden", ""));
         }
         "keyboard" => {
             rows.push(toggle(
@@ -494,11 +515,11 @@ pub fn rows(settings: &Settings, section: &str, context: &Context<'_>) -> Rows<S
                 ("shortcut.nextPrevTab", "Ctrl+Tab · Ctrl+Shift+Tab"),
                 ("shortcut.goToTab", "Ctrl+1…9"),
                 ("shortcut.reconnect", "Ctrl+Shift+R"),
-                ("shortcut.find", "Ctrl+Shift+F"),
                 ("shortcut.files", "Ctrl+Shift+E"),
                 ("shortcut.sidebar", "Ctrl+Shift+B"),
                 ("shortcut.fullscreen", "F11"),
                 ("shortcut.settings", "Ctrl+,"),
+                ("shortcut.find", "Ctrl+Shift+F"),
                 ("shortcut.copyPaste", "Ctrl+Shift+C · Ctrl+Shift+V"),
                 ("shortcut.fontSize", "Ctrl+= · Ctrl+− · Ctrl+0"),
             ] {
@@ -588,6 +609,10 @@ pub fn rows(settings: &Settings, section: &str, context: &Context<'_>) -> Rows<S
                 "settings.about",
                 &format!("NexSSH {} · Rust + GPUI", env!("CARGO_PKG_VERSION")),
             ));
+            rows.push(action("project-home", "settings.about", "", "edit.open"));
+            rows.push(info("update-status", "update.title", context.update_status));
+            rows.push(action("updates-check", "update.title", "", "update.check"));
+            rows.push(toggle("autoUpdateCheck", "update.auto", ""));
             rows.push(info(
                 "data-path",
                 "settings.dataFolder",
@@ -607,15 +632,11 @@ pub fn rows(settings: &Settings, section: &str, context: &Context<'_>) -> Rows<S
             ));
             rows.push(action("logs-show", "logs.title", "logs.hint", "logs.show"));
             rows.push(action("logs-export", "logs.title", "", "logs.save"));
-            rows.push(info("update-status", "update.title", context.update_status));
-            rows.push(action("updates-check", "update.title", "", "update.check"));
-            rows.push(toggle("autoUpdateCheck", "update.auto", ""));
             rows.push(info(
                 "keychain-status",
                 "settings.keychain",
                 context.keychain_status,
             ));
-            rows.push(action("project-home", "settings.about", "", "edit.open"));
         }
     }
     for row in &mut rows {
@@ -628,6 +649,8 @@ pub fn rows(settings: &Settings, section: &str, context: &Context<'_>) -> Rows<S
             "rightClickPaste",
             "pasteWarning",
             "filesDoubleClick",
+            "filesSort",
+            "filesSortDesc",
             "connectionClick",
         ]
         .contains(&row.key.as_str())

@@ -8,7 +8,11 @@ import subprocess
 import tempfile
 import time
 
-from visual import ROOT, c, wt, Fixture, click, payload, profile, user, wait_for, window
+from visual import PANELS, ROOT, c, wt, Fixture, click, payload, profile, user, wait_for, window
+
+
+def section(hwnd, name):
+    click(hwnd, 100, PANELS[name][2])
 
 
 @contextmanager
@@ -109,14 +113,27 @@ def settings(binary, path):
     profile(path, None, "settings")
     with client(binary, path) as hwnd:
         click(hwnd, 97, 190)
-        click(hwnd, 100, 385)
-        click(hwnd, 951, 180)
-        click(hwnd, 1084, 233)
-        click(hwnd, 1084, 349)
+        section(hwnd, "terminal")
+        click(hwnd, 914, 214)
+        click(hwnd, 1069, 270)
+        click(hwnd, 1069, 442)
+        section(hwnd, "files")
+        click(hwnd, 998, 255)
+        click(hwnd, 910, 366)
+        click(hwnd, 1018, 422)
+        click(hwnd, 1069, 478)
+        click(hwnd, 420, 645)
+        for letter in "txt, log":
+            user.PostMessageW(hwnd, 0x102, ord(letter), 1)
+            time.sleep(0.025)
+        click(hwnd, 1030, 645)
     prefs = path / "gpui-settings.json"
     values = json.loads(prefs.read_text(encoding="utf-8"))["options"]
     assert values["cursorStyle"] == "block"
     assert values["cursorBlink"] and values["copyOnSelect"]
+    assert values["filesDoubleClick"] == "edit" and values["filesShowHidden"]
+    assert values["filesSort"] == "size" and values["filesSortDesc"]
+    assert values["editorAssociations"][0]["extensions"] == ["log", "txt"]
     assert "gpuAcceleration" not in values
     with client(binary, path):
         pass
@@ -132,19 +149,24 @@ def pickers(binary, path):
     f.write_text(json.dumps(cfg))
     with client(binary, path) as hwnd:
         click(hwnd, 97, 190)
-        click(hwnd, 1010, 523)
-        click(hwnd, 1010, 420)
-        click(hwnd, 100, 423)
-        click(hwnd, 930, 546)
+        click(hwnd, 1010, 562)
+        click(hwnd, 1010, 459)
+        section(hwnd, "files")
+        click(hwnd, 930, 588)
         # Select Other regardless of which programs are installed.
         for key in (0x23, 0x0D):
             user.PostMessageW(hwnd, 0x100, key, 1)
             user.PostMessageW(hwnd, 0x101, key, 0xC0000001)
             time.sleep(0.12)
-        click(hwnd, 100, 385)
-        click(hwnd, 1074, 665)
-        click(hwnd, 909, 569)
-        click(hwnd, 520, 306)
+        section(hwnd, "terminal")
+        point = wt.POINT(560, 410)
+        assert user.ClientToScreen(hwnd, c.byref(point))
+        user.PostMessageW(hwnd, 0x200, 0, (410 << 16) | 560)
+        user.PostMessageW(hwnd, 0x20A, (-2400 & 0xFFFF) << 16, (point.y << 16) | (point.x & 0xFFFF))
+        time.sleep(0.4)
+        click(hwnd, 549, 457)
+        click(hwnd, 386, 360)
+        click(hwnd, 800, 306)
     opts = json.loads((path / "gpui-settings.json").read_text(encoding="utf-8"))["options"]
     assert abs(opts["lineHeight"] - 1.3) < 1e-5
     assert opts["editorAssociations"][0]["editor"] == "custom"
@@ -186,22 +208,21 @@ def navigation(binary, path, output):
 
             click(hwnd, 282, 20)
             shot("newtabs")
-            click(hwnd, 265, 64)
+            click(hwnd, 345, 64)
             expanded = shot("groupsearch")
             click(hwnd, 326, 163)
             folded = shot("folded")
             assert expanded.getpixel((850, 200)) != folded.getpixel((850, 200))
             click(hwnd, 900, 570)
-            click(hwnd, 217, 68)
-            click(hwnd, 151, 59)
+            click(hwnd, 217, 159)
             menu = shot("shellchoose")
             # Find the separator above the settings row for any shell count.
             y = next(y for y in range(120, 650) if menu.getpixel((29, y)) == (28, 30, 33))
             click(hwnd, 94, y + 20)
             settings_screen = shot("shellcfg")
-            assert sum(settings_screen.getpixel((205, 385))) > sum(settings_screen.getpixel((205, 186)))
+            assert sum(settings_screen.getpixel((205, PANELS["terminal"][2]))) > sum(settings_screen.getpixel((205, 186)))
             key(27)
-            click(hwnd, 97, 59)
+            click(hwnd, 97, 128)
             # Only the ungrouped fixture is visible after collapsing Dev.
             key(13)
             wait_for(lambda: fixture.shells, "Quick Connect failed to open the local fixture", 8)
@@ -242,21 +263,21 @@ def activity(binary, path):
                 def selected():
                     image = capture(hwnd)
                     return (image.width > 205 and image.height > 262
-                            and sum(image.getpixel((205, 262))) > sum(image.getpixel((205, 186))))
+                            and sum(image.getpixel((205, PANELS["notifications"][2]))) > sum(image.getpixel((205, 186))))
 
                 wait_for(selected, "Notification preferences tab did not open", 4)
 
             check_notifications()
-            click(hwnd, 100, 225)  # Interface shortcut
-            click(hwnd, 430, 168)
+            section(hwnd, "interface")
+            click(hwnd, 1020, 190)
             check_notifications()
-            click(hwnd, 100, 460)  # Agent approval shortcut
-            click(hwnd, 430, 371)
+            section(hwnd, "agents")
+            click(hwnd, 985, 255)
             check_notifications()
-            click(hwnd, 100, 385)
-            click(hwnd, 100, 262)  # Direct tab
+            section(hwnd, "terminal")
+            section(hwnd, "notifications")
             check_notifications()
-            click(hwnd, 990, 430)
+            click(hwnd, 990, 462)
             click(hwnd, 772, 177)  # Duplicate the first built-in and discard the draft.
             click(hwnd, 706, 565)
             click(hwnd, 783, 665)

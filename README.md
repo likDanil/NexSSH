@@ -15,7 +15,7 @@
 
 ## Getting started
 
-[**NexSSH 2.1.0**](https://github.com/likDanil/NexSSH/releases/tag/v2.1.0) is the latest stable release of the native Rust and GPUI client.
+[**NexSSH 2.1.1**](https://github.com/likDanil/NexSSH/releases/tag/v2.1.1) is the latest stable release of the native Rust and GPUI client.
 Download the Windows x64 installer from [Releases](https://github.com/likDanil/NexSSH/releases/latest) and run it.
 Each release includes a `SHA256SUMS.txt` file for verifying the download.
 
@@ -73,6 +73,6 @@ Set-Location NexSSH
 
 The script builds `gpui\target\release\nexssh-gpui.exe`, runs unit tests and opens a test window with a temporary profile. `-Run` launches the client after the checks pass. See the [GPUI guide](gpui/README.md) for isolated profiles, SSH loopback tests and screenshot checks.
 
-[NexSSH 2.1.0](docs/releases/2.1.0.md) adds a server dashboard, separate SFTP and S3 windows, and NexSSH Remote for browser access from your phone.
+[NexSSH 2.1.1](docs/releases/2.1.1.md) refreshes the settings layout, makes file associations easier to review and fixes long commands overflowing the AI agent activity log.
 
 [Legacy 1.x documentation](https://github.com/likDanil/NexSSH/blob/v1.5.1/README.md) · [Report an issue](https://github.com/likDanil/NexSSH/issues/new) · [MIT license](LICENSE)

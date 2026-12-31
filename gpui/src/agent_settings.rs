@@ -942,6 +942,9 @@ impl Client {
                 .unwrap_or_default();
             log = log.child(
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
                     .py(px(12.))
                     .border_t_1()
                     .border_color(self.c("border-soft"))
@@ -961,7 +964,14 @@ impl Client {
                             .child(note(at))
                             .child(badge(&tr(key), self.c(color))),
                     )
-                    .child(note(format!("{}  ·  {}", a.tool, a.detail))),
+                    .child(
+                        note(format!("{}  ·  {}", a.tool, a.detail))
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .font_family("JetBrains Mono")
+                            .line_height(px(18.)),
+                    ),
             );
         }
         body.child(log)

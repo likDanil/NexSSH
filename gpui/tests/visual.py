@@ -40,12 +40,15 @@ def capture(hwnd):
 
 PANELS = {
     "interface": ("settings", "Интерфейс", 225),
-    "terminal": ("settings", "Терминал", 385),
-    "files": ("settings", "Файлы", 423),
-    "keyboard": ("settings", "Клавиатура", 300),
-    "agents": ("settings", "ИИ-агенты", 460),
-    "backup": ("settings", "Резервная копия", 547),
-    "about": ("settings", "О программе", 585),
+    "connections": ("settings", "Подключения", 262),
+    "notifications": ("settings", "Уведомления", 300),
+    "keyboard": ("settings", "Сочетания клавиш", 339),
+    "terminal": ("settings", "Терминал", 423),
+    "files": ("settings", "Файлы", 461),
+    "agents": ("settings", "ИИ-агенты", 499),
+    "remote": ("settings", "NexSSH Remote", 537),
+    "backup": ("settings", "Резервная копия", 622),
+    "about": ("settings", "О программе", 660),
     "login": ("editor", "Вход", 428),
     "connection": ("editor", "Подключение", 506),
     "ports": ("editor", "Порты", 590),
@@ -89,6 +92,11 @@ def gpui(binary, path, screen):
                 time.sleep(0.20)
         assert ready() == hwnd, "GPUI window changed during capture"
         shot = capture(hwnd)
+        if screen == "settings":
+            # At 1180 px the centered 780 px column ends at x=1103. Long text
+            # must wrap before the gutter between the card and the scrollbar.
+            gutter = shot.crop((1105, 151, 1158, 749))
+            assert gutter.getcolors(1), f"Settings content overflowed the card: {tab}"
         if tab and screen == "settings":
             assert sum(shot.getpixel((205, x))) > sum(shot.getpixel((205, 186))), tab
         elif tab:

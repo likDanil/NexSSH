@@ -204,8 +204,7 @@ impl Client {
         .into_iter()
         .map(|(key, label)| (key.to_string(), label.to_string()))
         .collect();
-        let mut block = div().flex().flex_col().flex_shrink_0().w_full().mt_3()
-            .child(div().py_2().font_weight(FontWeight::SEMIBOLD).child(self.tr("Навигация по серверам","Server navigation")))
+        let mut block = div().flex().flex_col().flex_shrink_0().w_full()
             .child(self.setting(
                 self.tr("Переход к открытой вкладке","Switch to an open tab"),
                 self.tr("В боковой панели. Для нового подключения действует настройка открытия сервера.",

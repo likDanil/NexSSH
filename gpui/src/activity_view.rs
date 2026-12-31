@@ -715,14 +715,8 @@ impl Client {
         let r = !self.english;
         let c = &self.hub.config;
         let scope = &m.notification_scope;
-        let mut body = div().flex().flex_col().flex_shrink_0();
-        let heading = |label: &'static str| {
-            div()
-                .mt(px(12.))
-                .mb(px(4.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(label)
-        };
+        let mut groups = self.settings_stack();
+        let mut body = self.settings_card();
         if !self.servers.servers.is_empty() {
             let mut scopes = vec![(
                 String::new(),
@@ -754,7 +748,8 @@ impl Client {
                 move |v, w, cx| v.notification_rules(&target, w, cx),
             )
             .bg(self.c("elevated"))
-            .mt_2();
+            .border_1()
+            .border_color(self.c("control-border"));
         if !scope.is_empty() {
             let mode = c.profiles.get(scope).map_or(0, |p| p.mode);
             let choices = [
@@ -785,7 +780,13 @@ impl Client {
                         },
                     ),
                 ))
-                .when(mode == 2, |b| b.child(row().child(rules_button)));
+                .when(mode == 2, |b| {
+                    b.child(row().py(px(12.)).child(rules_button))
+                });
+        }
+        if !self.servers.servers.is_empty() {
+            groups = groups.child(body);
+            body = self.settings_card();
         }
         macro_rules! flag {
             ($key:ident,$ru:literal,$en:literal) => {
@@ -829,7 +830,6 @@ impl Client {
                 ));
             }};
         }
-        body = body.child(heading(tr(r, "ИИ-агенты", "AI agents")));
         focus!(ai_focus, "Запросы подтверждения", "Approval requests");
         flag!(badges, "Значки ИИ на вкладках", "AI badges on tabs");
         flag!(
@@ -837,12 +837,13 @@ impl Client {
             "Индикаторы в списке серверов",
             "Indicators in server list"
         );
-        body = body.child(
-            row()
-                .justify_between()
-                .child(heading(tr(r, "Терминал пользователя", "User terminal")))
-                .when(c.enabled, |r| r.child(rules_button)),
-        );
+        groups = groups.child(self.settings_group(tr(r, "ИИ-агенты", "AI agents"), body));
+        body = self.settings_card();
+        let terminal = self
+            .settings_heading(tr(r, "Терминал пользователя", "User terminal"))
+            .justify_between()
+            .flex_wrap()
+            .when(c.enabled, |row| row.child(rules_button));
         flag!(
             enabled,
             "Распознавать запросы ввода",
@@ -876,11 +877,15 @@ impl Client {
                 ),
             ));
         }
-        body = body.child(heading(tr(
-            r,
-            "Оповещения Windows",
-            "Windows notifications",
-        )));
+        groups = groups.child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .child(terminal)
+                .child(body),
+        );
+        body = self.settings_card();
         flag!(flash, "Подсветка на панели задач", "Flash taskbar icon");
         flag!(ai_sound, "Звук при запросе ИИ", "AI request sound");
         flag!(
@@ -890,7 +895,8 @@ impl Client {
         );
         flag!(done_sound, "Звук завершения команды", "Completion sound");
         flag!(error_sound, "Звук ошибки команды", "Error sound");
-        body
+        groups
+            .child(self.settings_group(tr(r, "Оповещения Windows", "Windows notifications"), body))
     }
 }
 
