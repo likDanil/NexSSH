@@ -405,7 +405,7 @@ impl Agents {
     pub fn apply(&self, settings: &Value) {
         let config = Config::from_settings(settings);
         let mut inner = lock(&self.inner);
-        let local_mode =
+        let local_mode: AgentAccess =
             serde_json::from_value(settings["localAgentAccess"].clone()).unwrap_or_default();
         if self.local.scope().mode != local_mode {
             self.local.choose(local_mode);
