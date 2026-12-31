@@ -40,6 +40,11 @@ impl Settings {
         }
         let mut result = Self { value, dirty: None };
         result.normalize();
+        if result.text("localAgentAccess") == "allow"
+            && prefs["options"]["localAgentAccess"].as_str() != Some("allow")
+        {
+            result.value["localAgentAccess"] = "off".into();
+        }
         // Only a GPUI opt-in may start the GPUI listener.
         for key in ["remoteAutoStart", "remoteVpnEnabled"] {
             result.value[key] = prefs["options"][key].as_bool().unwrap_or(false).into();
@@ -122,6 +127,22 @@ impl Settings {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn local_full_access_is_restored_from_saved_gpui_options() {
+        let mut settings = Settings::from_profiles(Value::Null, Value::Null, &Value::Null);
+        assert_eq!(settings.text("localAgentAccess"), "off");
+        for mode in ["allow", "ask", "off"] {
+            settings.set("localAgentAccess", mode).unwrap();
+            let prefs = json!({"options": settings.value});
+            let reloaded = Settings::from_profiles(Value::Null, Value::Null, &prefs);
+            assert_eq!(reloaded.text("localAgentAccess"), mode);
+        }
+        let imported = json!({"localAgentAccess": "allow"});
+        let settings = Settings::from_profiles(imported, Value::Null, &Value::Null);
+        assert_eq!(settings.text("localAgentAccess"), "off");
+    }
+
     #[test]
     fn remote_access_requires_local_opt_in() {
         let options = json!({"remoteAutoStart":true,"remoteVpnEnabled":true,"remoteVpnNetworks":"10.1.1.2"});

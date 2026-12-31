@@ -417,7 +417,7 @@ fn list_servers(app: &Host) -> Outcome {
     text.push_str("\nFor an interactive SSH command, use the `nexssh:pty ` command prefix. NexSSH asks for approval unless this agent has permission for the current tab.\n");
     if local_shared {
         let access = match local_access {
-            AgentAccess::Allow => "full access until the local tab closes",
+            AgentAccess::Allow => "full access",
             _ => "every command needs the user's approval",
         };
         let _ = write!(

@@ -1,6 +1,6 @@
 # NexSSH на GPUI
 
-Стабильная версия **[2.1.1](../docs/releases/2.1.1.md)** для Windows x64. Клиент использует GPUI, nexssh-core и локальный форк vt100.
+Стабильная версия **[2.1.2](../docs/releases/2.1.2.md)** для Windows x64. Клиент использует GPUI, nexssh-core и локальный форк vt100.
 
 ## Сборка
 

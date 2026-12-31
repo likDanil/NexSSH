@@ -969,7 +969,7 @@ const en = {
   'agents.tabByName': 'For connections without an MCP session, this permission is shared by agents using the same name.',
   'agents.localAccess': 'AI access to this PC',
   'agents.localHint': 'NexSSH opens a local tab on the first request if needed. Commands use that tab’s shell and your Windows account.',
-  'agents.localFullHint': 'Agents can run commands without confirmation until the local tab closes.',
+  'agents.localFullHint': 'Agents can run commands without confirmation. This setting persists across restarts.',
   'agents.localRevoke': 'Revoke AI access',
   'agents.localRun': 'Run a command on this Windows PC',
   'agents.running': 'Waiting for agents at {url}',

@@ -1,5 +1,4 @@
-//! Permission to execute commands on this computer. A full grant exists only in this process
-//! and is tied to the first local tab it uses.
+//! Permission to execute commands on this computer. Each command is tied to its local tab.
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -23,7 +22,6 @@ pub(crate) struct Scope {
     pub mode: AgentAccess,
     pub tab: Option<SessionId>,
     pub revision: u64,
-    saved: AgentAccess,
 }
 
 impl Scope {
@@ -58,9 +56,6 @@ impl Access {
     pub fn choose(&self, mode: AgentAccess) {
         self.0.send_modify(|state| {
             let s = &mut state.scope;
-            if mode != AgentAccess::Allow {
-                s.saved = mode;
-            }
             s.mode = mode;
             s.tab = None;
             s.revision += 1;
@@ -71,7 +66,6 @@ impl Access {
     pub fn reset(&self) {
         self.0.send_modify(|state| {
             let s = &mut state.scope;
-            s.mode = s.saved;
             s.revision += 1;
             state.trusted_agents.clear();
         });
@@ -84,7 +78,6 @@ impl Access {
                 return false;
             }
             s.tab = None;
-            s.mode = s.saved;
             s.revision += 1;
             state.trusted_agents.clear();
             true
@@ -393,7 +386,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn closing_the_only_granted_tab_revokes_full_access() {
+    fn closing_the_bound_tab_revokes_its_scope_and_preserves_the_mode() {
         let access = Access::default();
         assert_eq!(access.scope().mode, AgentAccess::Off);
         assert!(access.claim(0, 1).is_err());
@@ -405,9 +398,12 @@ mod tests {
         access.close(2);
         assert_eq!(access.scope().mode, AgentAccess::Allow);
         access.close(1);
-        assert_eq!(access.scope().mode, AgentAccess::Ask);
+        assert_eq!(access.scope().mode, AgentAccess::Allow);
         assert_eq!(access.scope().tab, None);
         assert!(access.claim(scope.revision, 1).is_err());
+        let next = access.scope().revision;
+        access.claim(next, 2).unwrap();
+        assert!(!access.requires_confirmation(next, 2, None).unwrap());
     }
 
     #[test]
@@ -423,7 +419,7 @@ mod tests {
         access.close(1);
         assert_eq!(access.scope().tab, Some(2));
         access.close(2);
-        assert_eq!(access.scope().mode, AgentAccess::Ask);
+        assert_eq!(access.scope().mode, AgentAccess::Allow);
     }
 
     #[test]

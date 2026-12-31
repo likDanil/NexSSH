@@ -398,16 +398,18 @@ impl Agents {
     /// Starts serving agents if the settings say so.
     pub fn init(&self, app: &Host, settings: &Value) {
         let _ = self.app.set(app.clone());
-        if settings["localAgentAccess"].as_str() == Some("ask") {
-            self.local.choose(AgentAccess::Ask);
-        }
         self.apply(settings);
     }
 
-    /// Follows the settings: starts, stops, or moves to another port.
+    /// Applies local permissions and starts, stops, or moves the listener.
     pub fn apply(&self, settings: &Value) {
         let config = Config::from_settings(settings);
         let mut inner = lock(&self.inner);
+        let local_mode =
+            serde_json::from_value(settings["localAgentAccess"].clone()).unwrap_or_default();
+        if self.local.scope().mode != local_mode {
+            self.local.choose(local_mode);
+        }
         if inner.config == Some(config) {
             return;
         }

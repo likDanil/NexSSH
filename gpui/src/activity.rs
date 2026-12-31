@@ -957,8 +957,8 @@ impl Client {
                         &format!("local-all:{id}"),
                         tr(
                             r,
-                            "Отозвать полный доступ к вкладке",
-                            "Revoke full access to tab",
+                            "Отозвать полный доступ к ПК",
+                            "Revoke full access to this PC",
                         ),
                     ));
                 }
@@ -1625,8 +1625,12 @@ impl Client {
             "local-all" | "sudo-all" | "local-off" | "sudo-off" | "pty-off" | "ssh-off" => {
                 let ctl = &self.integration.controller;
                 if key == "local-all" && ctl.local.scope().tab == Some(id) {
-                    ctl.local.reset();
-                } else if key == "sudo-all" {
+                    h.dirty = true;
+                    self.local_mode("ask");
+                    self.close_activity(win, cx);
+                    return;
+                }
+                if key == "sudo-all" {
                     self.core.sessions.revoke_sudo(id);
                 } else if let Some(a) = h.principals.iter().find(|p| p.tab == subject && p.id == id)
                 {

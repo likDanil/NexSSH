@@ -104,16 +104,13 @@ impl Client {
             Err(e) => self.modal.as_mut().unwrap().error = e.to_string(),
         }
     }
-    fn local_mode(&mut self, value: &str) {
+    pub(crate) fn local_mode(&mut self, value: &str) {
         if !self.options.boolean("agentsEnabled") {
             return;
         }
         let mode = mode(value);
-        if mode != AgentAccess::Allow {
-            self.patch("localAgentAccess", value)
-        }
+        self.patch("localAgentAccess", key(mode));
         let access = &self.integration.controller.local;
-        access.choose(mode);
         let live = |t: &&Tab| {
             t.local_shell.is_some()
                 && matches!(
@@ -713,10 +710,10 @@ impl Client {
                         .border_color(self.c("control-border"))
                         .px(px(10.))
                         .opacity(0.5)
-                        .child(div().flex_1().child(tr(if access == AgentAccess::Ask {
-                            "editor.agentsAsk"
-                        } else {
-                            "editor.agentsOff"
+                        .child(div().flex_1().child(tr(match access {
+                            AgentAccess::Ask => "editor.agentsAsk",
+                            AgentAccess::Allow => "editor.agentsAllow",
+                            AgentAccess::Off => "editor.agentsOff",
                         })))
                         .child(icon("chevronDown"))
                         .into_any_element()

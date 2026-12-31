@@ -1,5 +1,5 @@
 {
-  "version": "2.1.1",
-  "ru": "• Обновили оформление настроек. Связанные параметры собраны в карточки, а в узком окне элементы управления занимают меньше места.\n\n• В разделе «Файлы» теперь видно, какой редактор выбран автоматически. Сортировка и показ скрытых файлов собраны вместе, а расширения для каждой программы показаны отдельными метками.\n\n• В журнале ИИ-агентов длинные команды и пути без пробелов теперь переносятся по ширине карточки. Переносы строк в скриптах сохраняются.",
-  "en": "• Settings now group related options in cards and use a more compact layout in narrow windows.\n\n• File settings now show which editor NexSSH selected automatically. Sorting and hidden files are grouped together, and each extension appears as a separate label next to its program.\n\n• Long commands and paths without spaces now wrap inside the AI agent activity log. Scripts keep their original line breaks."
+  "version": "2.1.2",
+  "ru": "• Режим «Полный доступ» в настройке «Доступ ИИ к этому ПК» теперь сохраняется после перезапуска NexSSH. Закрытие локальной вкладки останавливает запущенные в ней команды ИИ.",
+  "en": "• Full access for AI agents on this PC now persists after restarting NexSSH. Closing a local tab stops AI commands running in that tab."
 }

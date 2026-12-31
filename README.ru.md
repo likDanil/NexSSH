@@ -15,7 +15,7 @@
 
 ## Начало работы
 
-[**NexSSH 2.1.1**](https://github.com/likDanil/NexSSH/releases/tag/v2.1.1) — текущая стабильная версия нативного клиента на Rust и GPUI.
+[**NexSSH 2.1.2**](https://github.com/likDanil/NexSSH/releases/tag/v2.1.2) — текущая стабильная версия нативного клиента на Rust и GPUI.
 Скачайте установщик для Windows x64 со [страницы релизов](https://github.com/likDanil/NexSSH/releases/latest) и запустите его.
 Сверить контрольную сумму можно по файлу `SHA256SUMS.txt` из того же выпуска.
 
@@ -73,6 +73,6 @@ Set-Location NexSSH
 
 Скрипт собирает `gpui\target\release\nexssh-gpui.exe`, запускает модульные тесты и открывает тестовое окно с временным профилем. С флагом `-Run` после успешных проверок откроется клиент. В [руководстве по GPUI](gpui/README.md) описаны отдельные профили, тесты с локальным SSH-сервером и проверка снимков экрана.
 
-В [NexSSH 2.1.1](docs/releases/2.1.1.md) обновили оформление настроек, упростили выбор программ для разных типов файлов и исправили перенос длинных команд в журнале ИИ-агентов.
+В [NexSSH 2.1.2](docs/releases/2.1.2.md) исправили сброс режима «Полный доступ» для ИИ-агентов после перезапуска приложения.
 
 [Документация 1.x](https://github.com/likDanil/NexSSH/blob/v1.5.1/README.ru.md) · [Сообщить об ошибке](https://github.com/likDanil/NexSSH/issues/new) · [Лицензия MIT](LICENSE)

@@ -135,7 +135,7 @@ impl Settings {
         }
         for (key, choices, fallback) in [
             ("language", &["system", "ru", "en"][..], "system"),
-            ("localAgentAccess", &["off", "ask"][..], "off"),
+            ("localAgentAccess", &["off", "ask", "allow"][..], "off"),
             (
                 "theme",
                 &["system", "light", "graphite", "black", "navy"][..],
