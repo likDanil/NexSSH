@@ -1,5 +1,8 @@
 #[path = "agent_settings.rs"]
 mod agent_settings;
+#[path = "extension_settings.rs"]
+mod extension_settings;
+pub(crate) use extension_settings::ExtensionList;
 #[path = "file_settings.rs"]
 mod file_settings;
 use super::*;
@@ -14,7 +17,8 @@ use nexssh_core::AgentAccess;
 pub(crate) const NOTIFICATIONS: usize = 6;
 pub(crate) const ABOUT: usize = 8;
 const CONNECTIONS: usize = 9;
-pub(crate) const SETTINGS_PAGES: usize = preferences::catalog::SECTIONS.len() + 3;
+pub(crate) const SETTINGS_PAGES: usize = preferences::catalog::SECTIONS.len() + 4;
+const EXTENSIONS: usize = 11;
 const REMOTE: usize = 10;
 impl Client {
     pub(super) fn backdrop(&self, cx: &mut Context<Self>) -> Div {
@@ -876,10 +880,7 @@ impl Client {
                     .child(r.value.clone())
                     .into_any_element(),
             };
-            card = card.child(
-                self.setting(
-                    &r.label,
-                    if r.key == "connectionClick" && self.double {
+            let hint = if r.key == "connectionClick" && self.double {
                         self.tr("Для нового подключения дважды нажмите на сервер. Чтобы переместить его, перетащите строку.",
                                 "Double-click for a new connection. Drag a server to move it.")
                     } else if r.key == "connectionClick" {
@@ -889,13 +890,16 @@ impl Client {
                         )
                     } else {
                         &r.hint
-                    },
-                    div().when(!enabled, |el| el.opacity(0.5)).child(control),
-                )
-                .when(section == "keyboard" && r.kind == 7, |r| {
-                    r.min_h(px(46.)).py(px(9.))
-                }),
-            );
+                    };
+            let control = div().when(!enabled, |el| el.opacity(0.5)).child(control);
+            let line = if let Some((owner,tree))=self.extension_bus.tree(nexssh_extensions::Slot::Setting) {
+                let item=serde_json::json!({"id":r.key,"label":r.label,"hint":hint,"checked":r.checked,"enabled":enabled,"kind":r.kind});
+                self.tree_for_item(owner,&format!("pref-{}",r.key),tree,&mut Some(control),&item,cx)
+            } else {
+                self.setting(&r.label,hint,control)
+                    .when(section == "keyboard" && r.kind == 7, |r| r.min_h(px(46.)).py(px(9.)))
+            };
+            card=card.child(line);
             if r.key == "connectionClick" {
                 card = card.child(self.navigation_settings(cx));
             }
@@ -942,8 +946,8 @@ impl Client {
         }
     }
 
-    pub(super) fn preferences(&self, m: &Modal, cx: &mut Context<Self>) -> Div {
-        let tabs = if self.english {
+    pub(crate) fn ui_settings_titles(&self)->[&'static str;12] {
+        if self.english {
             [
                 "General",
                 "Interface",
@@ -956,6 +960,7 @@ impl Client {
                 "About",
                 "Connections",
                 "NexSSH Remote",
+                "Extensions",
             ]
         } else {
             [
@@ -970,8 +975,27 @@ impl Client {
                 "О программе",
                 "Подключения",
                 "NexSSH Remote",
+                "Расширения",
             ]
-        };
+        }
+    }
+
+    pub(crate) fn ui_open_settings_page(&mut self, page:usize,w:&mut Window,cx:&mut Context<Self>){
+        if page>=self.ui_settings_titles().len(){return;}
+        if self.modal.is_none(){self.dialog(Kind::Settings,w,cx);}
+        if let Some(m)=self.modal.as_mut().filter(|m|matches!(m.kind,Kind::Settings)){
+            m.page=page;
+            m.scroll=ScrollHandle::new();
+            m.pick=None;
+            m.error.clear();
+            w.focus(&self.focus);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn preferences(&self, m: &Modal, cx: &mut Context<Self>) -> Div {
+        use nexssh_extensions::Slot;
+        let tabs=self.ui_settings_titles();
         let summaries = [
             self.tr(
                 "Язык, тема и поведение приложения",
@@ -1017,6 +1041,7 @@ impl Client {
                 "Управление с телефона или из браузера",
                 "Access from a phone or browser",
             ),
+            self.tr("Темы, команды и панели для NexSSH", "Themes, commands and panels for NexSSH"),
         ];
         let narrow = self.viewport_width < 890.;
         let rail_width = if narrow { 200. } else { 246. };
@@ -1032,21 +1057,23 @@ impl Client {
             .flex_col()
             .pt(px(28.))
             .pb(px(44.))
-            .child(
-                div()
-                    .text_size(px(24.))
-                    .line_height(px(32.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tabs[m.page]),
-            )
-            .child(
-                div()
-                    .mt(px(5.))
-                    .mb(px(24.))
-                    .text_size(px(14.))
-                    .text_color(self.c("text-2"))
-                    .child(summaries[m.page]),
-            );
+            .when(m.page != EXTENSIONS, |body| {
+                body.child(
+                    div()
+                        .text_size(px(24.))
+                        .line_height(px(32.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tabs[m.page]),
+                )
+                .child(
+                    div()
+                        .mt(px(5.))
+                        .mb(px(24.))
+                        .text_size(px(14.))
+                        .text_color(self.c("text-2"))
+                        .child(summaries[m.page]),
+                )
+            });
         if m.page == 0 {
             let mut languages = row().p(px(3.)).rounded(px(9.)).bg(self.c("hover"));
             for (i, label) in [self.tr("Как в системе", "System"), "English", "Русский"]
@@ -1227,7 +1254,9 @@ impl Client {
             #[cfg(windows)]
             start_with_windows: self.start_with_windows,
         };
-        let section = if m.page == REMOTE {
+        let section = if m.page == EXTENSIONS {
+            "extensions"
+        } else if m.page == REMOTE {
             "remote"
         } else if m.page == CONNECTIONS {
             "connections"
@@ -1237,6 +1266,7 @@ impl Client {
             catalog::SECTIONS[m.page - usize::from(m.page > NOTIFICATIONS)]
         };
         let page = match section {
+            "extensions" => self.extension_settings(width, cx),
             "agents" => self.agent_settings(m, cx),
             "remote" => self.remote_settings(cx),
             "files" => self.file_settings(m, &context, cx),
@@ -1259,10 +1289,11 @@ impl Client {
             "папка обновления версия update version",
             "ssh повтор таймер обрыв автоподключение reconnect restore",
             "браузер телефон удалённое управление browser mobile remote qr web",
+            "расширения плагины темы команды extensions plugins themes wasm rust nexext",
         ];
         let symbols = [
             "settings", "sidebar", "terminal", "folder", "key", "sparkle", "bell", "download",
-            "info", "refresh", "globe",
+            "info", "refresh", "globe", "extensions",
         ];
         let mut nav = div()
             .id("preferences-nav")
@@ -1278,7 +1309,7 @@ impl Client {
                 self.tr("Приложение", "Application"),
                 &[0usize, 1, CONNECTIONS, 6, 4][..],
             ),
-            (self.tr("Инструменты", "Tools"), &[2, 3, 5, REMOTE][..]),
+            (self.tr("Инструменты", "Tools"), &[2, 3, 5, REMOTE, EXTENSIONS][..]),
             (self.tr("Данные и версия", "Data and version"), &[7, 8][..]),
         ] {
             let mut first = true;
@@ -1288,7 +1319,7 @@ impl Client {
                         .to_lowercase()
                         .contains(&query)
                 {
-                    if matches!(i, NOTIFICATIONS | CONNECTIONS | REMOTE) {
+                    if matches!(i, NOTIFICATIONS | CONNECTIONS | REMOTE | EXTENSIONS) {
                         continue;
                     }
                     let name = catalog::SECTIONS[i - usize::from(i > NOTIFICATIONS)];
@@ -1477,7 +1508,12 @@ impl Client {
                     .child(self.window_drag())
                     .child(self.window_buttons(cx)),
             )
-            .child(row().min_h_0().flex_1().child(rail).child(content))
+            .child({
+                let rail=self.compose_extensions(Slot::SettingsNav,rail,cx);
+                let content=self.compose_extensions(Slot::SettingsPage,content,cx);
+                let page=row().min_h_0().flex_1().child(rail).child(content);
+                self.compose_extensions(Slot::Settings,page,cx)
+            })
     }
 
     fn pref_search(&self, field: &Entity<InputState>, cx: &mut Context<Self>) -> Div {

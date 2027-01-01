@@ -40,7 +40,7 @@ pub(super) fn timestamp(t: Option<u64>, english: bool) -> String {
     )
 }
 impl Client {
-    fn file_entries<'a>(&self, files: &'a Files) -> Vec<&'a sftp::Entry> {
+    pub(crate) fn file_entries<'a>(&self, files: &'a Files) -> Vec<&'a sftp::Entry> {
         let mut entries: Vec<_> = files
             .entries
             .iter()
@@ -59,7 +59,7 @@ impl Client {
         });
         entries
     }
-    fn open_file(&mut self, path: String, dir: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_file(&mut self, path: String, dir: bool, w: &mut Window, cx: &mut Context<Self>) {
         if dir {
             self.list_files(path, None);
         } else if self.options.text("filesDoubleClick") == "edit" {
@@ -129,7 +129,7 @@ impl Client {
         );
         cx.notify();
     }
-    pub fn drawer(&self, files: &Files, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn drawer(&self, files: &Files, width: f32, cx: &mut Context<Self>) -> Div {
         let muted = self.c("text-2");
         let dim = self.c("text-3");
         let hover = self.c("hover");

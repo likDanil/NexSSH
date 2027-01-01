@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="318" height="156" viewBox="0 0 318 156">
+  <defs>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#bfffd8"/><stop offset=".48" stop-color="#6ce8bc"/><stop offset="1" stop-color="#25b6a4"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#3dc694"/><stop offset=".48" stop-color="#25a17b"/><stop offset=".55" stop-color="#167769"/><stop offset="1" stop-color="#16a894"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#9dcbff"/><stop offset="1" stop-color="#5360c1"/>
+    </linearGradient>
+    <linearGradient id="deep">
+      <stop stop-color="#4f739f"/><stop offset=".49" stop-color="#415486"/><stop offset=".55" stop-color="#303d71"/><stop offset="1" stop-color="#464e87"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#3cd8ad" stop-opacity=".29"/><stop offset="1" stop-color="#3cd8ad" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="50" height="26" patternUnits="userSpaceOnUse">
+      <path d="M0 13 25 0 50 13 25 26Z" stroke="#52c2aa" stroke-width=".8" opacity=".23" fill="none"/>
+    </pattern>
+    <path id="face" d="M-59 -5 -10 -30 Q0 -35 10 -30L59 -5 Q68 0 59 5L10 30Q0 35 -10 30L-59 5Q-68 0 -59 -5Z"/>
+    <path id="wall" d="M-63.5 0V12Q-63.5 15 -59 17L-10 42Q0 47 10 42L59 17Q63.5 15 63.5 12V0L0 29Z"/>
+    <g id="light"><path d="M0 -7Q.9 -.9 7 0Q.9 .9 0 7Q-.9 .9 -7 0Q-.9 -.9 0 -7" fill="#a0f4dc"/></g>
+    <g id="cube">
+      <path d="M-12 0 0-6 12 0 0 6Z" fill="url(#top)"/>
+      <path d="M-12 0 0 6V20L-12 14Z" fill="#36bb95"/>
+      <path d="M12 0 0 6V20L12 14Z" fill="#167f75"/>
+    </g>
+  </defs>
+  <ellipse cx="176" cy="79" rx="157" ry="110" fill="url(#halo)"/>
+  <path d="M15 102 207 2 345 74 345 159 131 161Z" fill="url(#grid)"/>
+  <g transform="translate(176 100)">
+    <use xlink:href="#face" y="16" fill="#081d32" opacity=".21"/>
+    <use xlink:href="#wall" fill="url(#deep)"/>
+    <use xlink:href="#face" fill="url(#blue)" stroke="#bbcaff" stroke-width="1"/>
+    <use xlink:href="#face" y="-3" fill="#232e6d" opacity=".35" transform="scale(.88)"/>
+  </g>
+  <g transform="translate(176 75)">
+    <use xlink:href="#wall" fill="url(#edge)"/>
+    <use xlink:href="#face" fill="url(#top)" stroke="#a1fee1"/>
+    <use xlink:href="#face" fill="#126c70" opacity=".55" transform="scale(.89)"/>
+  </g>
+  <g transform="translate(176 47)">
+    <use xlink:href="#wall" fill="url(#edge)"/>
+    <use xlink:href="#face" fill="url(#top)" stroke="#baffea" stroke-width="1.3"/>
+    <path d="M-20-10 -3 0 -20 10 M0 12 21 1" stroke="#104e4b" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M32 22 47 14" stroke="#9affda" stroke-width="2.5" stroke-linecap="round"/>
+  </g>
+  <use xlink:href="#cube" x="83" y="70"/>
+  <use xlink:href="#cube" transform="translate(267 32) scale(.73)"/>
+  <g transform="translate(259 98)">
+    <path d="M-14 0 0-7 14 0 0 7Z" fill="#bccfff"/>
+    <path d="M-14 0 0 7V22L-14 15Z" fill="#839ce9"/>
+    <path d="M14 0 0 7V22L14 15Z" fill="#636aba"/>
+  </g>
+  <use xlink:href="#light" x="106" y="28"/><use xlink:href="#light" x="278" y="78"/>
+  <use xlink:href="#light" transform="translate(62 111) scale(.7)"/>
+  <circle cx="92" cy="119" r="2" fill="#6bc8ba"/><circle cx="241" cy="19" r="2" fill="#87baff"/>
+</svg>

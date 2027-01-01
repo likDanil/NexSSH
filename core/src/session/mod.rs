@@ -397,6 +397,18 @@ impl SessionManager {
         lock(&self.shared.live).get(&id).map(|live| live.instance)
     }
 
+    /// Execute only on the transport for which the user approved this request.
+    pub async fn exec_on_instance(
+        &self,
+        id: SessionId,
+        instance: u64,
+        command: &str,
+        options: ExecOptions,
+    ) -> Result<ExecOutput> {
+        let handle = self.ssh_handle(id, Some(instance))?;
+        exec::run(&handle, command, options, |_, _| {}).await
+    }
+
     fn ssh_handle(
         &self,
         id: SessionId,

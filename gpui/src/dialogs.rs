@@ -6,6 +6,7 @@ pub(crate) mod panels;
 pub(crate) mod pickers;
 pub(crate) mod s3;
 mod secret;
+mod extension_dialog;
 #[path = "server_form.rs"]
 mod server_form;
 mod session_tools;
@@ -15,6 +16,7 @@ use gpui::prelude::*;
 use layout::{icon, row};
 #[derive(Clone)]
 pub enum Kind {
+    Extension(String,String,Vec<(String,String,bool)>),
     S3(s3::Page),
     RemoteEdit(files::EditRequest),
     Permission(Box<agents::Request>),
@@ -57,6 +59,7 @@ pub enum Kind {
     RestoreTabs,
 }
 pub struct Modal {
+    native_view: bool,
     pub(crate) remote_qr: bool,
     pub kind: Kind,
     title: String,
@@ -185,7 +188,7 @@ impl Client {
         self.next_prompt(w, cx);
         cx.notify()
     }
-    pub fn dialog(&mut self, kind: Kind, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn dialog(&mut self, kind: Kind, w: &mut Window, cx: &mut Context<Self>) {
         self.hide_secret(w, cx);
         self.add_hover = false;
         self.sync_keyboard(w, cx);
@@ -212,6 +215,10 @@ impl Client {
         let mut can_remember = false;
         let lang = if self.english { "en" } else { "ru" };
         let title = match &kind {
+            Kind::Extension(_,_,inputs) => {
+                for (id,value,_) in inputs {field(id,value,false);}
+                "Extension"
+            }
             Kind::RemoteEdit(req) => {
                 body = req.description();
                 if req.password {
@@ -890,10 +897,12 @@ impl Client {
             })
             .detach();
         }
+        let focus_index=match &kind {
+            Kind::Extension(_,_,inputs)=>inputs.iter().position(|f|!f.2).unwrap_or(usize::MAX),
+            _=>usize::from(edit || matches!(kind,Kind::Auth(_,Prompt::Sudo{..})))
+        };
         if !matches!(kind, Kind::Settings)
-            && let Some((_, f)) = fields.get(usize::from(
-                edit || matches!(kind, Kind::Auth(_, Prompt::Sudo { .. })),
-            ))
+            && let Some((_, f)) = fields.get(focus_index)
         {
             let f = if matches!(kind, Kind::Forward) {
                 &fields[2].1
@@ -911,6 +920,7 @@ impl Client {
         }
         let remember = matches!(kind, Kind::Quit) && self.options.text("restoreTabs") != "never";
         self.modal = Some(Modal {
+            native_view:false,
             remote_qr: false,
             kind,
             title: title.into(),
@@ -1061,6 +1071,7 @@ impl Client {
         cx.notify()
     }
     pub fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.submit_extension_form(w,cx) {return;}
         self.hide_secret(w, cx);
         if let Some(Kind::S3(page)) = self.modal.as_ref().map(|m| &m.kind) {
             return self.s3_submit(page.clone(), w, cx);
@@ -1196,6 +1207,7 @@ impl Client {
 
         let remember = m.remember && m.can_remember;
         match &m.kind {
+            Kind::Extension(..)=>{},
             Kind::Quick => {
                 let q = val(0);
                 let server = match self
@@ -1436,7 +1448,7 @@ impl Client {
         }
         Ok(())
     }
-    pub fn list_files(&mut self, path: String, action: Option<(Kind, String)>) {
+    pub(crate) fn list_files(&mut self, path: String, action: Option<(Kind, String)>) {
         self.request_files(path, action, None);
     }
     pub(crate) fn request_files(
@@ -1513,7 +1525,7 @@ impl Client {
     }
 }
 impl Client {
-    pub fn overlay(&self, m: &Modal, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn overlay(&self, m: &Modal, cx: &mut Context<Self>) -> Div {
         match &m.kind {
             Kind::S3(page) => return self.bucket_panel(m, page, cx),
             Kind::Search => return self.find_bar(m, cx),
@@ -1829,6 +1841,11 @@ impl Client {
                     .border_1()
                     .border_color(self.c("border"))
                     .bg(self.c("elevated"))
+                    .when_some(self.protected_frame(m),|d,style|{
+                        let border=Rgba::try_from(style.border.as_str()).unwrap_or_else(|_|self.c("border"));
+                        d.rounded(px(style.radius.min(32) as f32)).border_color(border)
+                            .when(style.width>0,|d|d.w(px(style.width.clamp(460,760) as f32)).max_w(relative(0.95)))
+                    })
                     .child(
                         div()
                             .text_size(px(17.))

@@ -558,7 +558,7 @@ impl Client {
         }
         list
     }
-    fn pick_ssh_config(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn pick_ssh_config(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.add_hover = false;
         let mut picker = rfd::AsyncFileDialog::new()
             .set_title(self.tr("Выберите файл конфигурации SSH", "Select SSH config file"));
@@ -896,7 +896,9 @@ impl Client {
                         ),
                 )
             })
-            .child(
+            .child(self.sidebar_resize_handle(cx))
+    }
+    pub(crate) fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> Div {
                 div()
                     .absolute()
                     .right_0()
@@ -915,8 +917,7 @@ impl Client {
                                 v.resize_from = Some((e.position.x.into(), v.sidebar_width))
                             }
                         }),
-                    ),
-            )
+                    )
     }
     pub fn home(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let narrow = width < 740.;

@@ -765,6 +765,14 @@ impl Client {
             cx.notify();
         }
     }
+    pub(crate) fn notification_items(&self)->Vec<serde_json::Value>{
+        if !matches!(self.modal.as_ref().map(|m|&m.kind),Some(dialogs::Kind::Activity)) || self.hub.page!="center" {return vec![];}
+        self.event_rows("center").1.into_iter().map(|r|serde_json::json!({"id":r.id,"name":r.title,"detail":r.detail,"level":r.level,"section":r.section})).collect()
+    }
+    pub(crate) fn notification_choose(&mut self,key:&str,w:&mut Window,cx:&mut Context<Self>){
+        if self.notification_items().iter().any(|item|item["id"]==key && item["section"]==false){self.hub_action("choose",key,w,cx);}
+    }
+    pub(crate) fn notification_center(&self)->bool { self.hub.page=="center" }
     fn event_rows(&self, page: &str) -> (String, Vec<EventRow>) {
         let h = &self.hub;
         let r = !self.english;
@@ -1273,7 +1281,7 @@ impl Client {
         w.focus(&self.focus);
         cx.notify();
     }
-    fn activity_page(&mut self, page: &str, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn activity_page(&mut self, page: &str, w: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.modal.as_ref().map(|m| &m.kind), Some(Kind::Activity)) {
             self.hub.parent = self.modal.take();
             self.dialog(Kind::Activity, w, cx);

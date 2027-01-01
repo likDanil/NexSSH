@@ -239,6 +239,13 @@ impl Client {
                     .overflow_y_scroll()
                     .track_scroll(&menu.scroll);
                 for (i, (_, label)) in menu.options.iter().enumerate() {
+                    if let Some((id,n))=self.extension_bus.tree(nexssh_extensions::Slot::MenuItem){
+                        let item=serde_json::json!({"label":label,"selected":i==menu.selected,"focused":i==menu.focus});
+                        let view=self.tree_for_item(id,&format!("menu-option-{i}"),n,&mut None,&item,cx);
+                        list=list.child(div().id(("ext-option",i)).w_full().h(px(30.)).overflow_hidden().cursor_pointer()
+                            .child(view).on_click(cx.listener(move|v,_,w,cx|v.choose_item(i,w,cx))));
+                        continue;
+                    }
                     list = list.child(
                         self.btn(format!("option-{i}"), "", label, cx, move |v, w, cx| {
                             v.choose_item(i, w, cx)
@@ -275,6 +282,9 @@ impl Client {
             }
             Content::Color(c) => self.palette(c, cx),
         };
+        let body=if let Some((id,n))=self.extension_bus.tree(nexssh_extensions::Slot::Popup){
+            self.tree_with_original(id,"extension-popup",n,&mut Some(body.size_full()),cx)
+        }else{body};
         let right = f32::from(p.anchor.right());
         let top = f32::from(p.anchor.top());
         let below = f32::from(p.anchor.bottom()) + 4.;

@@ -246,6 +246,26 @@ async fn approve_sudo(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn extension_exec_requires_approved_instance() {
+    let server = LocalServer::start(Options::default()).await;
+    let session = connected(&server, "").await;
+    let sessions = &session.core.sessions;
+    let instance = sessions.ssh_instance(session.id).unwrap();
+    assert!(
+        sessions
+            .exec_on_instance(session.id, instance.wrapping_add(1), "echo stale", ExecOptions::default())
+            .await
+            .is_err()
+    );
+    let out = sessions
+        .exec_on_instance(session.id, instance, "echo approved", ExecOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(stdout(&out), "approved\n");
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn runs_commands_next_to_the_terminal() {
     let server = LocalServer::start(Options::default()).await;
     let session = connected(&server, "").await;

@@ -275,7 +275,7 @@ impl Client {
         self.tick_links(w, cx);
         cx.notify()
     }
-    pub fn dot_color(&self, t: &Tab, pulse: bool) -> Rgba {
+    pub(crate) fn dot_color(&self, t: &Tab, pulse: bool) -> Rgba {
         let l = &t.link;
         let (mut color, anim) = match t.status {
             SessionStatus::Connected => (self.c("green"), false),

@@ -1,6 +1,7 @@
 use super::*;
 use dialogs::Kind;
 use gpui::prelude::*;
+use native_extensions::{Slot, compose};
 
 pub const THEMES: [&str; 4] = ["light", "graphite", "black", "navy"];
 pub fn row() -> Div {
@@ -119,6 +120,9 @@ impl Client {
     }
 
     pub fn c(&self, key: &str) -> Rgba {
+        if let Some(color) = self.extensions.color(key) {
+            return rgb(color);
+        }
         static COLORS: std::sync::LazyLock<Vec<std::collections::HashMap<&str, u32>>> =
             std::sync::LazyLock::new(|| {
                 THEMES
@@ -160,7 +164,12 @@ impl Client {
         let id: SharedString = id.into();
         let primary = matches!(
             id.as_str(),
-            "submit" | "welcome-add" | "remote-qr" | "remote-confirm" | "add-association" | "backup-export"
+            "submit"
+                | "welcome-add"
+                | "remote-qr"
+                | "remote-confirm"
+                | "add-association"
+                | "backup-export"
         );
         let hover = if primary {
             self.c("primary")
@@ -585,7 +594,7 @@ impl Client {
                         r.child(div().text_color(color).truncate().child(info.clone()))
                     })
                     .when(info.is_empty() && !self.notice.is_empty(), |r| {
-                        r.child(div().truncate().child(self.notice.clone()))
+                        r.child(self.extension_notice(cx))
                     })
                     .on_click(cx.listener(|v, _, w, cx| v.dialog(Kind::Log, w, cx))),
             );
@@ -730,6 +739,14 @@ impl Render for Client {
         let width = f32::from(w.viewport_size().width)
             - if self.sidebar { self.sidebar_width } else { 0. }
             - 12.;
+        use nexssh_extensions::Dock;
+        let dock = self.panel_dock();
+        self.extension_bus.home = self.current().is_none() && dock!=Some(Dock::Workspace);
+        self.extension_bus.empty_tabs = self.tabs.is_empty();
+        self.extension_bus.terminal=self.current().is_some_and(|t|t.bucket.is_none() && t.pending_target.is_none());
+        self.extension_bus.focused=w.is_window_active();
+        self.extension_bus.page=self.modal.as_ref().filter(|m|matches!(m.kind,Kind::Settings)).map(|m|m.page);
+        let full_bleed = self.extension_bus.home && self.extension_bus.tree(Slot::Home).is_some_and(|(_,ui)|ui.full_bleed);
         let mut pane = row()
             .mx(px(6.))
             .h_full()
@@ -740,10 +757,12 @@ impl Render for Client {
             .bg(self.c("surface"))
             .border_1()
             .border_color(self.c("border"))
-            .rounded(px(10.));
+            .rounded(px(10.))
+            .when(full_bleed, |p| p.mx_0().rounded_none().border_0());
         if let Some(tab) = self.current() {
             if let Some(b) = &tab.bucket {
-                pane = pane.child(self.bucket_view(b, cx))
+                let storage=self.bucket_view(b,cx);
+                pane=pane.child(compose(Slot::Storage,storage,self,cx))
             } else if tab.pending_target.is_some() {
                 let lang = if self.english { "en" } else { "ru" };
                 pane = pane.child(
@@ -753,42 +772,66 @@ impl Render for Client {
                         .child(i18n::tr("restore.pressEnter", lang)),
                 )
             } else {
-                pane = pane.child(self.pane(
+                let terminal=self.pane(
                     tab,
                     w.is_window_active() && self.focus.is_focused(w),
                     cx,
-                ));
+                );
+                pane=pane.child(compose(Slot::Terminal,terminal,self,cx));
             }
-        } else {
-            pane = pane.child(self.home(width, cx))
+        } else if dock != Some(Dock::Workspace) {
+            let home = if self.extension_bus.replaces(Slot::Home) && !self.extension_bus.tree(Slot::Home).is_some_and(|(_,u)|u.contains_widget("original")) { div() } else { self.home(width, cx) };
+            pane = pane.child(compose(Slot::Home, home, self, cx))
         }
+        let pane = compose(Slot::Pane, pane, self, cx);
+        let title = self.title(cx);
+        let integrated = self.extension_bus.tree(Slot::Title).filter(|(_,tree)| tree.has_click("panel")).map(|(id,_)|id.to_owned());
         let body = div()
             .flex()
             .flex_col()
             .min_w_0()
             .flex_1()
             .h_full()
-            .child(self.title(cx))
+            .child(compose(Slot::Title, title, self, cx))
+            .when_some(self.extension_bar(integrated.as_deref(), cx), |d, bar| d.child(bar))
             .child(
                 row()
                     .flex_1()
                     .min_h_0()
-                    .pb(px(6.))
-                    .child(pane)
+                    .pb(px(if full_bleed {0.} else {6.}))
+                    .when(matches!(dock, Some(Dock::Left | Dock::Workspace)), |d| {
+                        d.child(self.extension_view(cx))
+                    })
+                    .when(dock != Some(Dock::Workspace), |d| d.child(pane))
+                    .when(dock == Some(Dock::Right), |d| {
+                        d.child(self.extension_view(cx))
+                    })
                     .when_some(self.files.as_ref(), |r, f| {
-                        r.child(self.drawer(f, width, cx))
+                        let files=self.drawer(f,width,cx);
+                        r.child(compose(Slot::Files,files,self,cx))
                     }),
             )
-            .when_some(self.command_panel(cx), |r, p| r.child(p))
+            .when(dock == Some(Dock::Bottom), |d| {
+                d.child(self.extension_view(cx))
+            })
+            .when_some(self.command_panel(cx), |r, p| r.child(compose(Slot::Commands,p,self,cx)))
             .when(
                 self.current().is_some_and(|t| t.bucket.is_none()) && self.show_status,
-                |r| r.child(self.status(width > 760., cx).mx(px(6.))),
+                |r| {
+                    let status = self.status(width > 760., cx).mx(px(6.));
+                    r.child(compose(Slot::Status, status, self, cx))
+                },
             );
         let mut root = row()
             .relative()
             .track_focus(&self.focus)
             .on_modifiers_changed(cx.listener(|v, _, w, cx| v.sync_keyboard(w, cx)))
             .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+                if v.extension_key(e,w,cx){
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    return;
+                }
                 if let Some(m) = v.modal.as_mut().filter(|m| m.remote_qr) {
                     if e.keystroke.key == "escape" {
                         m.remote_qr = false;
@@ -871,12 +914,13 @@ impl Render for Client {
             );
         if !matches!(self.modal.as_ref().map(|m| &m.kind), Some(Kind::Settings)) {
             if self.sidebar {
-                root = root.child(self.side(cx))
+                let side = if self.extension_bus.replaces(Slot::Sidebar) && !self.extension_bus.tree(Slot::Sidebar).is_some_and(|(_,u)|u.contains_widget("original")) { div() } else { self.side(cx) };
+                root = root.child(compose(Slot::Sidebar, side, self, cx))
             }
-            root = root.child(body);
+            root = root.child(compose(Slot::Body, body, self, cx));
         }
         if let Some(m) = &self.modal {
-            root = root.child(self.overlay(m, cx));
+            root = root.child(self.extension_overlay(m, cx));
             if let Some(popup) = &m.pick {
                 root = root.child(self.popup(popup, w, cx))
             }

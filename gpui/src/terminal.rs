@@ -21,7 +21,7 @@ impl Color {
         self.0 as u8
     }
 }
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TerminalCell {
     pub row: i32,
     pub col: i32,
@@ -395,13 +395,16 @@ impl Terminal {
     }
 
     pub fn frame(&mut self) -> Vec<TerminalCell> {
+        self.frame_with_palette(PALETTES[self.theme])
+    }
+
+    pub fn frame_with_palette(&mut self,palette:[u32;18]) -> Vec<TerminalCell> {
         self.dirty = false;
         let screen = self.parser.screen();
         let (rows, cols) = screen.size();
         let first = screen.scrollback_len() - screen.scrollback();
         let links = web_links(screen);
         let mut cells: Vec<TerminalCell> = Vec::new();
-        let palette = PALETTES[self.theme];
         let background = rgb(palette[0]);
         let selection = self.selection.map(|(a, b)| (a.min(b), a.max(b)));
         // Scratch storage is shared by all rows of this frame instead of allocating
@@ -826,6 +829,23 @@ mod tests {
         terminal.select(1, 4, true);
         terminal.scroll_selection(2, 0, 0);
         assert_eq!(terminal.selected(), "ab界cdefgh\nthird\nlast");
+    }
+
+    #[test]
+    fn extension_palette_is_frame_local() {
+        let mut t = Terminal::new(3, 10);
+        t.set_theme(3);
+        t.process(b"text\x1b[31mred");
+        let normal = t.frame();
+        let mut colors = PALETTES[3];
+        colors[0] = 0x121314;
+        colors[1] = 0xabcdef;
+        colors[3] = 0xf24845;
+        let styled = t.frame_with_palette(colors);
+        assert_eq!(styled[0].background, rgb(colors[0]));
+        assert_eq!(styled[0].foreground, rgb(colors[1]));
+        assert_eq!(styled[1].foreground, rgb(colors[3]));
+        assert_eq!(normal, t.frame());
     }
 
     #[test]
