@@ -816,7 +816,9 @@ pub(crate) mod tests {
                 .count(),
             10
         );
-        assert_eq!(tools.len(), 20);
+        assert_eq!(tools.len(), 22);
+        assert!(tools.iter().any(|t| t["name"] == "server_knowledge"));
+        assert!(tools.iter().any(|t| t["name"] == "run_server_tool"));
         assert!(tools.iter().any(|t| t["name"] == "read_command_output"));
         assert!(tools.iter().any(|t| t["name"] == "run_local_command"));
     }

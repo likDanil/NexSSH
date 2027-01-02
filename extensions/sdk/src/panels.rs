@@ -69,6 +69,9 @@ pub struct AppContext {
     pub settings_page: Option<usize>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub dialog: Option<String>,
+    /// Current SSH profile, only for the opted-in owner with data permission.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub server_profile: Option<serde_json::Value>,
     #[serde(default)]
     pub files_open: bool,
     #[serde(default)]

@@ -361,6 +361,7 @@ struct Answer {
 
 #[derive(Default)]
 pub struct Agents {
+    profiles: Mutex<nexssh_extensions::knowledge::Catalog>,
     inner: Mutex<Inner>,
     app: OnceLock<Host>,
     pub(crate) local: local::Access,
@@ -399,6 +400,10 @@ impl Agents {
     pub fn init(&self, app: &Host, settings: &Value) {
         let _ = self.app.set(app.clone());
         self.apply(settings);
+    }
+
+    pub(crate) fn publish_profiles(&self, profiles: nexssh_extensions::knowledge::Catalog) {
+        *lock(&self.profiles) = profiles;
     }
 
     /// Applies local permissions and starts, stops, or moves the listener.
@@ -732,9 +737,17 @@ impl Agents {
         let mut inner = lock(&self.inner);
         let Some(i) = inner.requests.iter().position(|(r, _)| {
             r.id == id && r.tool != local::TOOL && r.expires > std::time::Instant::now()
-        }) else { return false };
+        }) else {
+            return false;
+        };
         let (_, tx) = inner.requests.remove(i);
-        let sent = tx.send(Answer { allow, remember: false, all: false }).is_ok();
+        let sent = tx
+            .send(Answer {
+                allow,
+                remember: false,
+                all: false,
+            })
+            .is_ok();
         drop(inner);
         self.changed();
         sent
@@ -1261,15 +1274,32 @@ mod remote_decisions {
     #[tokio::test]
     async fn only_live_nonlocal_requests_can_be_approved_once() {
         let agents = Agents::default();
-        for (id, tool, expired) in [(1, "run_command", false), (2, local::TOOL, false), (3, "upload", true)] {
+        for (id, tool, expired) in [
+            (1, "run_command", false),
+            (2, local::TOOL, false),
+            (3, "upload", true),
+        ] {
             let (tx, mut rx) = oneshot::channel();
             let mut expires = std::time::Instant::now();
-            if !expired { expires += std::time::Duration::from_secs(30); }
-            lock(&agents.inner).requests.push((Request {
-                id, expires, tool:tool.into(), tab:None, agent:"fixture".into(),
-                server_id:"server".into(), server_name:"Example".into(), detail:"sample".into(),
-                preview:None, can_remember:true, remembers_by_name:false,
-            }, tx));
+            if !expired {
+                expires += std::time::Duration::from_secs(30);
+            }
+            lock(&agents.inner).requests.push((
+                Request {
+                    id,
+                    expires,
+                    tool: tool.into(),
+                    tab: None,
+                    agent: "fixture".into(),
+                    server_id: "server".into(),
+                    server_name: "Example".into(),
+                    detail: "sample".into(),
+                    preview: None,
+                    can_remember: true,
+                    remembers_by_name: false,
+                },
+                tx,
+            ));
             assert_eq!(agents.answer_remote(id, true), id == 1);
             if id == 1 {
                 let result = rx.try_recv().unwrap();

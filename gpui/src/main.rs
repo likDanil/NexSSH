@@ -57,6 +57,7 @@ mod monitor;
 mod overview;
 mod navigation;
 mod native_extensions;
+mod server_extensions;
 mod pane;
 mod preferences;
 mod reorder;
@@ -702,6 +703,7 @@ impl Client {
             })
             .detach();
         }
+        v.publish_profiles();
         native_extensions::start(&mut v,w,cx);
         if !smoke && !std::env::args().skip(1).any(|arg|arg=="--no-native") {
             v.restore_native(w,cx);

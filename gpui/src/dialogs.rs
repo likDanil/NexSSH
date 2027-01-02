@@ -59,6 +59,7 @@ pub enum Kind {
     RestoreTabs,
 }
 pub struct Modal {
+    pub(crate) profiles:nexssh_extensions::knowledge::Bindings,
     native_view: bool,
     pub(crate) remote_qr: bool,
     pub kind: Kind,
@@ -920,6 +921,7 @@ impl Client {
         }
         let remember = matches!(kind, Kind::Quit) && self.options.text("restoreTabs") != "never";
         self.modal = Some(Modal {
+            profiles:match &kind {Kind::Edit(s) if !s.id.is_empty()=>self.profile_bindings(&s.id),_=>Default::default()},
             native_view:false,
             remote_qr: false,
             kind,
@@ -1097,6 +1099,7 @@ impl Client {
             ) {
                 Ok((saved, warning, access_changed)) => {
                     self.set_marker("server", &saved.id);
+                    self.options.value["agentProfiles"][&saved.id]=serde_json::json!(&m.profiles);
                     self.options.value["connectionRules"]["agentStartup"][&saved.id] =
                         self.links.allow_ai_start.into();
                     if self.links.editing.mode != 0 {
@@ -1118,6 +1121,7 @@ impl Client {
                         self.core.sessions.forget_server_shells(&saved.id);
                     }
                     self.servers = self.core.store.snapshot();
+                    self.publish_profiles();
                     // Apply just the monitoring policy to live tabs, without rebinding a
                     // connection to any other edited address, credential or port.
                     let mut refresh = false;
@@ -1257,6 +1261,9 @@ impl Client {
             Kind::Edit(_) => unreachable!(),
             Kind::Delete(id) => {
                 self.core.delete_server(id)?;
+                if let Some(map)=self.options.value["agentProfiles"].as_object_mut(){map.remove(id);}
+                self.save();
+                self.publish_profiles();
                 self.integration.controller.forget_server(id);
                 self.core.sessions.revoke_server_sudo(Some(id));
                 self.servers = self.core.store.snapshot();

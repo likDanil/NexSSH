@@ -122,6 +122,7 @@ impl Client {
                 focused: self.extension_bus.focused,
                 settings_page: self.extension_bus.page,
                 dialog: self.public_dialog_name(),
+                server_profile: self.active_agent_profile(owner),
                 files_open: self.files.is_some(),
                 data: self
                     .extensions

@@ -605,6 +605,13 @@ impl Tree<'_> {
             d = d.child(vector(n, ink));
         }
         d = match n.widget.as_str() {
+            "agent_profiles" if self.dialog => {
+                if let Some(m) = v.modal.as_ref().filter(|m| matches!(m.kind, Kind::Edit(_))) {
+                    d.child(v.profile_controls(m, cx))
+                } else {
+                    d
+                }
+            }
             "dialog_body" | "dialog_field" | "form_input" | "form_toggle" if self.dialog => {
                 let key = expand(&n.field, item, &self.vars);
                 d.child(v.extension_field(self.owner, &n.widget, &key, cx))

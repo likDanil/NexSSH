@@ -35,6 +35,7 @@ fn validate_tree(node: &Ui, depth: usize, count: &mut usize, repeated: bool) -> 
                 | "drag"
                 | "original"
                 | "dialog_field"
+                | "agent_profiles"
                 | "dialog_body"
                 | "form_input"
                 | "form_toggle"

@@ -1,4 +1,5 @@
 //! Local packages. The registry retains metadata only, never a live guest.
+pub mod knowledge;
 mod native;
 mod panels;
 pub use native::StableHandler;
@@ -72,6 +73,9 @@ pub struct Manifest {
     pub version: semver::Version,
     pub api: u32,
     pub native: Option<DirectSpec>,
+    pub agent: Option<knowledge::AgentSpec>,
+    #[serde(default)]
+    resources: BTreeMap<String, String>,
     #[serde(default)]
     pub permissions: BTreeSet<String>,
     #[serde(default)]
@@ -101,6 +105,26 @@ fn parse<R: Read + Seek>(source: R, load_code: bool) -> Result<(Manifest, Vec<u8
         !m.permissions.contains("canvas") || (stable && m.permissions.contains("ui")),
         "Canvas requires ui and Stable DLL"
     );
+    let standalone = m.agent.is_some() && m.native.is_none();
+    ensure!(
+        m.agent.is_some() == m.permissions.contains("agents")
+            && (m.agent.is_some() || m.resources.is_empty()),
+        "Agent profile and agents permission required together"
+    );
+    if let Some(profile) = &mut m.agent {
+        ensure!(
+            m.api == 1
+                && (standalone || stable)
+                && zip.len() == 1 + usize::from(stable) + m.resources.len(),
+            "Invalid agent package"
+        );
+        profile.load(
+            &mut zip,
+            &raw,
+            &m.resources,
+            stable && m.permissions.contains("ssh"),
+        )?;
+    }
     // Normalize the unpublished type numbers without changing approval fingerprints.
     match (m.api, m.native.is_some(), m.dock.is_some()) {
         (1, _, _) => {}
@@ -120,7 +144,8 @@ fn parse<R: Read + Seek>(source: R, load_code: bool) -> Result<(Manifest, Vec<u8
         "Panel requires a command"
     );
     ensure!(
-        m.dock.is_some()
+        standalone
+            || m.dock.is_some()
             || (m.permissions.is_empty() && m.events.is_empty() && m.shortcut.is_none()),
         "Panel required"
     );
@@ -131,7 +156,7 @@ fn parse<R: Read + Seek>(source: R, load_code: bool) -> Result<(Manifest, Vec<u8
     ensure!(
         m.permissions.iter().all(|p| matches!(
             p.as_str(),
-            "ui" | "canvas" | "data" | "ssh" | "https" | "read_file" | "save_file"
+            "ui" | "canvas" | "agents" | "data" | "ssh" | "https" | "read_file" | "save_file"
         )),
         "Unknown permission"
     );
@@ -175,6 +200,18 @@ fn parse<R: Read + Seek>(source: R, load_code: bool) -> Result<(Manifest, Vec<u8
             "Invalid label"
         );
     }
+    if standalone {
+        ensure!(
+            m.command.is_none()
+                && m.dock.is_none()
+                && m.colors.is_empty()
+                && m.permissions.len() == 1
+                && m.events.is_empty()
+                && m.shortcut.is_none(),
+            "Knowledge packages contain only agent data"
+        );
+        return Ok((m, Vec::new()));
+    }
     if let Some(spec) = &mut m.native {
         use sha2::{Digest, Sha256};
         // The raw manifest includes the digest of the only executable member.
@@ -184,7 +221,7 @@ fn parse<R: Read + Seek>(source: R, load_code: bool) -> Result<(Manifest, Vec<u8
             m.colors.is_empty()
                 && m.command.is_some() == stable
                 && m.dock.is_some() == stable
-                && zip.len() == 2
+                && zip.len() == 2 + m.resources.len()
                 && zip.index_for_name(DIRECT_ENTRY).is_some(),
             "Invalid Direct package"
         );
@@ -309,12 +346,14 @@ impl Registry {
             let read = || -> Result<Manifest> {
                 ensure!(
                     path.symlink_metadata()?.is_file()
-                        && path.metadata()?.len() <= DIRECT_LIMIT + 32768,
+                        && path.metadata()?.len() <= DIRECT_LIMIT + knowledge::BUDGET + 32768,
                     "Invalid package"
                 );
                 let (m, _) = parse(fs::File::open(&path)?, false)?;
                 ensure!(
-                    m.native.is_some() || path.metadata()?.len() <= PACKAGE_LIMIT,
+                    m.native.is_some()
+                        || m.agent.is_some()
+                        || path.metadata()?.len() <= PACKAGE_LIMIT,
                     "Package too large"
                 );
                 ensure!(self.path(&m.id) == path, "Package name mismatch");
@@ -336,7 +375,7 @@ impl Registry {
                     if m.native.is_some() {
                         continue;
                     }
-                    if m.command.is_none() && std::mem::replace(&mut theme, true) {
+                    if !m.colors.is_empty() && std::mem::replace(&mut theme, true) {
                         continue;
                     }
                     self.enabled.insert(id);
@@ -371,20 +410,20 @@ impl Registry {
     pub fn install(&mut self, path: &Path) -> Result<()> {
         let info = path.metadata()?;
         ensure!(
-            info.is_file() && info.len() <= DIRECT_LIMIT + 32768,
+            info.is_file() && info.len() <= DIRECT_LIMIT + knowledge::BUDGET + 32768,
             "Expected a bounded package"
         );
         let mut bytes = Vec::new();
         fs::File::open(path)?
-            .take(DIRECT_LIMIT + 32769)
+            .take(DIRECT_LIMIT + knowledge::BUDGET + 32769)
             .read_to_end(&mut bytes)?;
         ensure!(
-            bytes.len() as u64 <= DIRECT_LIMIT + 32768,
+            bytes.len() as u64 <= DIRECT_LIMIT + knowledge::BUDGET + 32768,
             "Package too large"
         );
         let (m, code) = parse(Cursor::new(&bytes), true)?;
         ensure!(
-            m.native.is_some() || bytes.len() as u64 <= PACKAGE_LIMIT,
+            m.native.is_some() || m.agent.is_some() || bytes.len() as u64 <= PACKAGE_LIMIT,
             "Package too large"
         );
         ensure!(!self.items.contains_key(&m.id), "Already installed");
@@ -417,7 +456,7 @@ impl Registry {
             .context("Unknown Direct extension")?;
         let file = fs::File::open(self.path(id))?;
         ensure!(
-            file.metadata()?.len() <= DIRECT_LIMIT + 32768,
+            file.metadata()?.len() <= DIRECT_LIMIT + knowledge::BUDGET + 32768,
             "Package too large"
         );
         let (actual, image) = parse(file, true)?;
@@ -449,8 +488,8 @@ impl Registry {
                     "Shortcut already in use"
                 );
             }
-            if item.command.is_none() {
-                next.retain(|other| self.items[other].command.is_some());
+            if !item.colors.is_empty() {
+                next.retain(|other| self.items[other].colors.is_empty());
             }
             next.insert(id.to_owned());
         }

@@ -194,6 +194,7 @@ impl Client {
         if mods.control && mods.alt && mods.shift {
             if matches!(k.key.as_str(), "escape" | "f12") {
                 self.extension_bus.suspended = !self.extension_bus.suspended;
+                self.publish_profiles();
                 self.extension_bus.interactions.clear();
                 if matches!(
                     self.modal.as_ref().map(|m| &m.kind),
@@ -232,6 +233,7 @@ impl Client {
         if self.extension_bus.hidden_terminal() && self.focus.is_focused(w) {
             if k.key == "escape" {
                 self.extension_bus.suspended = true;
+                self.publish_profiles();
                 cx.notify();
             }
             if mods.control && k.key == "," {
@@ -382,6 +384,7 @@ impl Client {
                         cx,
                         |v, w, _| {
                             v.extension_bus.suspended = true;
+                            v.publish_profiles();
                             w.focus(&v.focus)
                         },
                     ))

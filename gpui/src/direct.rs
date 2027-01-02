@@ -99,6 +99,7 @@ impl Client {
                 (hooks.deactivate)(self, w, cx);
             }
             self.extension_bus.reconcile(&self.extensions);
+            self.publish_profiles();
             if self.extension_panel.as_ref().is_some_and(|p| p.id == id) {
                 self.extension_panel = None;
                 w.focus(&self.focus);
@@ -220,6 +221,7 @@ impl Client {
                 let active=self.extensions.items().any(|m|m.id==id && m.permissions.contains("canvas"));
                 ensure!(!active || painter.is_some(),"Missing nexssh_paint_v1 export");
                 self.extensions.attach_stable(&id, stable_handler(entry))?;
+                self.publish_profiles();
                 if active && let Some(paint)=painter {self.extension_bus.painters.insert(id,paint);}
             }
         }

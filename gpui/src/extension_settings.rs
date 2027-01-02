@@ -14,6 +14,11 @@ impl Client {
         }
         self.extension_busy = true;
         self.extension_result = None;
+        let removed = if let Action::Remove(id) = &action {
+            Some(id.clone())
+        } else {
+            None
+        };
         let mut registry = self.extensions.clone();
         let installed = self.tr(
             "Установлено. Включите расширение для использования.",
@@ -46,6 +51,19 @@ impl Client {
             let _ = this.update(cx, |v, cx| {
                 v.extensions = registry;
                 v.extension_bus.reconcile(&v.extensions);
+                if let Some(id) = removed
+                    && !v.extensions.items().any(|m| m.id == id)
+                {
+                    if let Some(map) = v.options.value["agentProfiles"].as_object_mut() {
+                        for bindings in map.values_mut() {
+                            if let Some(row) = bindings.as_object_mut() {
+                                row.remove(&id);
+                            }
+                        }
+                    }
+                    v.save();
+                }
+                v.publish_profiles();
                 if v.extension_panel
                     .as_ref()
                     .is_some_and(|p| !v.extensions.enabled(&p.id))
@@ -348,6 +366,13 @@ impl Client {
             ("layers", "Stable 1", 0x6bd8c3, 0x087b70)
         } else if native {
             ("zap", "Direct 1", 0xf4af77, 0xac571d)
+        } else if m.agent.is_some() {
+            (
+                "layers",
+                self.tr("Знания для ИИ", "AI knowledge"),
+                0x6bd8c3,
+                0x087b70,
+            )
         } else if m.dock.is_some() {
             (
                 "tiles",
@@ -571,6 +596,21 @@ impl Client {
             }
             .to_owned(),
         ));
+        if let Some(agent) = &m.agent {
+            detail = detail
+                .child(line(
+                    self.tr("Профиль ИИ", "AI profile"),
+                    agent.title.clone(),
+                ))
+                .child(line(
+                    self.tr("Материалы", "Documents"),
+                    agent.documents.len().to_string(),
+                ))
+                .child(line(
+                    self.tr("Инструменты SSH", "SSH tools"),
+                    agent.tools.len().to_string(),
+                ));
+        }
         if let Some(command) = &m.command {
             detail = detail.child(line(self.tr("Команда", "Command"), command.clone()));
         }
@@ -588,7 +628,11 @@ impl Client {
                 let names = values
                     .iter()
                     .map(|s| match s.as_str() {
-                        "canvas" => self.tr("Отрисовка и ввод в виджетах", "Custom drawing and widget input"),
+                        "agents" => self.tr("Профиль знаний для ИИ", "AI knowledge profile"),
+                        "canvas" => self.tr(
+                            "Отрисовка и ввод в виджетах",
+                            "Custom drawing and widget input",
+                        ),
                         "ui" => self.tr("Интерфейс", "Interface"),
                         "settings" => self.tr("Настройки", "Settings"),
                         "files" => self.tr("Панель файлов", "Files panel"),

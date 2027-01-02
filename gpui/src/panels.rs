@@ -3128,6 +3128,9 @@ impl Client {
                             el.child(note(editor("agentsDisabled")).text_color(self.c("amber")))
                         })
                 }
+                if self.extensions.agent_profiles().next().is_some() {
+                    body=body.child(self.profile_controls(m,cx));
+                }
             }
         }
         let mut footer = row()

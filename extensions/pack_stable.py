@@ -26,8 +26,12 @@ abi = "stable-1"
 target = "{target}"
 dll_sha256 = "{digest}"
 '''
+from resources import collect
+manifest, resources = collect(folder, manifest)
 package = args.output or folder.with_suffix(".nexext")
 with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as archive:
     archive.writestr("manifest.toml", manifest)
     archive.writestr("native/windows-x64.dll", dll)
+    for key, data in resources.items():
+        archive.writestr(key, data)
 print(package, digest)
