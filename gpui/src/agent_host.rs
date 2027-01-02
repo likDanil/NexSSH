@@ -261,7 +261,7 @@ impl Client {
             }
         }
     }
-    pub fn agent_event(&mut self, event: Event, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn agent_event(&mut self, event: Event, w: &mut Window, cx: &mut Context<Self>) {
         match event {
             Event::Status(status) => {
                 self.hub.dirty = true;

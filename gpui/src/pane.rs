@@ -1,4 +1,5 @@
 use super::*;
+mod stable_canvas;
 use dialogs::Kind;
 use gpui::prelude::*;
 use terminal::{PALETTES, TerminalCell};
@@ -136,12 +137,21 @@ impl Client {
             (f32::from(d.x) / cw).floor() as i32,
         )
     }
-    pub fn pane(&self, tab: &Tab, focused: bool, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn pane(&self, tab: &Tab, focused: bool, cx: &mut Context<Self>) -> Div {
         let (cw, ch) = self.metrics();
         let font_size = self.font;
         let family: SharedString = self.terminal_font.clone().into();
         let theme = self.theme;
-        let palette = PALETTES[theme];
+        let mut palette = PALETTES[theme];
+        let mut cursor = self.options.text("cursorStyle");
+        if let Some((_, style)) = self.extension_bus.tree(nexssh_extensions::Slot::Terminal) {
+            for (dst, src) in palette.iter_mut().zip(&style.palette) { *dst = *src; }
+            if !style.cursor.is_empty() { cursor = style.cursor.as_str(); }
+        }
+        let painter=self.extension_bus.tree(nexssh_extensions::Slot::Terminal).and_then(|(owner,ui)|{
+            if !ui.paint_terminal{return None;}
+            self.extension_bus.painters.get(owner).map(|entry|(*entry,ui.canvas_data.clone()))
+        });
         let term = tab.term.clone();
         let id = tab.id;
         let core = self.core.clone();
@@ -156,7 +166,7 @@ impl Client {
             )
         });
         let show_cursor = !self.options.boolean("cursorBlink") || self.cursor_visible;
-        let (offset, width, height) = match self.options.text("cursorStyle") {
+        let (offset, width, height) = match cursor {
             "underline" => (ch - 2., cw, 2.),
             "block" => (0., cw, ch),
             _ => (0., 2., ch),
@@ -186,7 +196,7 @@ impl Client {
                         .contents()
                         .lines()
                         .any(|line| line.trim() == "gpui74");
-                let cells = t.frame();
+                let cells = t.frame_with_palette(palette);
                 drop(t);
                 let style = GridStyle {
                     cw,
@@ -195,10 +205,14 @@ impl Client {
                     family,
                     bg: palette[0],
                 };
-                for c in cells {
-                    paint_cell(c, bounds.origin, &style, w, cx);
+                let custom=painter.as_ref().is_some_and(|(entry,data)|{
+                    let grid=stable_canvas::Grid{style:&style,cells:&cells,cursor:cursor.filter(|_|show_cursor).map(|(r,c)|(r as i32,c as i32)),session:id};
+                    stable_canvas::paint(*entry,"terminal",data,Some(grid),focused,bounds,w,cx)
+                });
+                if !custom {
+                    for c in cells {paint_cell(c,bounds.origin,&style,w,cx);}
                 }
-                if show_cursor && let Some((r, c)) = cursor {
+                if !custom && show_cursor && let Some((r, c)) = cursor {
                     w.paint_quad(fill(
                         Bounds::new(
                             bounds.origin + point(px(c as f32 * cw), px(r as f32 * ch + offset)),

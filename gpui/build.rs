@@ -13,6 +13,16 @@ fn block<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
 #[path = "../explorer/build_support.rs"]
 mod explorer_package;
 fn main() {
+    // Unoptimized GPUI builders have large frames for nested Stable UI elements.
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref()==Ok("msvc") && env::var("PROFILE").as_deref()==Ok("debug") {
+        println!("cargo:rustc-link-arg-bin=nexssh-gpui=/STACK:16777216");
+    }
+    // Both sides of the Rust ABI must use this very build of the host rlib.
+    for path in ["src", "Cargo.lock", "Cargo.toml", "../core/src", "../extensions/engine/src", "../extensions/sdk/src"] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("direct_stamp.rs"), format!("{stamp}u128")).unwrap();
     explorer_package::embed(env!("CARGO_PKG_VERSION"));
     println!("cargo:rustc-check-cfg=cfg(nexssh_s3)");
     println!("cargo:rustc-cfg=nexssh_s3");
@@ -62,6 +72,10 @@ fn main() {
     fs::create_dir_all(out.join("icons")).unwrap();
     let mut assets = String::new();
     for (name, contents) in icons.iter().chain([
+        &("extensions", r#"<path d="M4 5h5a3 3 0 1 1 6 0h4v5a3 3 0 1 1 0 6v4h-5a3 3 0 1 0-6 0H4v-5a3 3 0 1 0 0-6Z"/>"#),
+        &("layers", r#"<path d="m3 7 9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/>"#),
+        &("tiles", r#"<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>"#),
+        &("play", r#"<path d="M6 4.5q0-2 2-1l12 7.5q1.5 1 0 2L8 20.5q-2 1-2-1Z"/>"#),
         &(
             "info",
             r#"<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5h.01"/>"#,

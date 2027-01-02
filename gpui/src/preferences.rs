@@ -40,6 +40,8 @@ impl Settings {
         }
         let mut result = Self { value, dirty: None };
         result.normalize();
+        // Agent profile grants are local and cannot be inherited from legacy settings.
+        result.value["agentProfiles"]=prefs["options"]["agentProfiles"].as_object().cloned().unwrap_or_default().into();
         if result.text("localAgentAccess") == "allow"
             && prefs["options"]["localAgentAccess"].as_str() != Some("allow")
         {

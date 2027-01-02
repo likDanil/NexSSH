@@ -7,6 +7,7 @@ use layout::{icon, row};
 use nexssh_core::model::ResourceMonitoring;
 use std::collections::HashMap;
 use std::time::Instant;
+mod extension_tree;
 
 #[derive(Default)]
 pub(super) struct Overview {
@@ -138,7 +139,7 @@ impl Client {
         }
     }
 
-    fn overview_summary(&self, servers: &[&Server], width: f32) -> Div {
+    fn overview_stats(&self, servers: &[&Server]) -> (usize, usize, String) {
         let (mut online, mut down, mut total, mut count) = (0, 0, 0u64, 0);
         for s in servers {
             let check = self.overview.result(s);
@@ -157,6 +158,11 @@ impl Client {
         } else {
             "—".into()
         };
+        (online, down, avg)
+    }
+
+    fn overview_summary(&self, servers: &[&Server], width: f32) -> Div {
+        let (online, down, avg) = self.overview_stats(servers);
         let items = [
             ("server", "text-2", self.tr("Серверы", "Servers"), servers.len().to_string()),
             ("check", "green", self.tr("Онлайн", "Online"), online.to_string()),
@@ -188,6 +194,15 @@ impl Client {
                     .child(format!("{}:{}", s.host, s.port))))
     }
 
+    fn open_overview_server(&mut self, server: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let live = self.core.store.get(server).and_then(|s| self.live_slot(&s)).map(|i| self.tabs[i].id);
+        if let Some(id) = live.or_else(|| self.preferred_tab(server)) {
+            self.switch_to_server_tab(id, w, cx);
+        } else if let Some(profile) = self.core.store.get(server) {
+            self.connect(Some(profile), None, w, cx);
+        }
+    }
+
     fn overview_actions(&self, s: &Server, compact: bool, cx: &mut Context<Self>) -> Div {
         let server = s.id.clone();
         let edit = s.id.clone();
@@ -196,11 +211,7 @@ impl Client {
         let mut bar = row().gap(px(2.)).flex_shrink_0()
             .child(self.btn(format!("ssh-{server}"), "terminal",
                 if compact { "" } else { self.tr("Терминал", "Terminal") }, cx, move |v, w, cx| {
-                    if let Some(id) = live.or_else(|| v.preferred_tab(&server)) {
-                        v.switch_to_server_tab(id, w, cx);
-                    } else if let Some(profile) = v.core.store.get(&server) {
-                        v.connect(Some(profile), None, w, cx);
-                    }
+                    v.open_overview_server(&server, w, cx);
                 }));
         if let Some(id) = live {
             bar = bar.child(self.btn(format!("files-{id}"), "folder",

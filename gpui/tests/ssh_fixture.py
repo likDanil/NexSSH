@@ -171,8 +171,9 @@ class Filesystem(paramiko.SFTPServerInterface):
 
     def local(self, path):
         remote = self.canonicalize(path)
-        if remote == "/home/test/current":
-            remote = "/home/test/docs"
+        alias = "/home/test/current"
+        if remote == alias or remote.startswith(alias + "/"):
+            remote = "/home/test/docs" + remote[len(alias):]
         result = (self.root / remote.lstrip("/")).resolve()
         if not result.is_relative_to(self.root.resolve()):
             raise PermissionError(errno.EACCES, "Outside fixture")

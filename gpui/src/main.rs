@@ -1,7 +1,5 @@
-#![cfg_attr(
-    all(windows, not(debug_assertions), not(test)),
-    windows_subsystem = "windows"
-)]
+//! Client implementation and matching Rust API for trusted Direct extensions.
+pub mod direct;
 use crate::i18n::ui;
 use async_channel::Sender;
 use gpui::*;
@@ -41,6 +39,9 @@ mod dialogs;
 mod drag;
 mod editor;
 mod explorer;
+mod extension_ui;
+mod extension_host;
+mod extension_slots;
 mod files;
 mod detached;
 mod transfers;
@@ -55,6 +56,8 @@ mod logger;
 mod monitor;
 mod overview;
 mod navigation;
+mod native_extensions;
+mod server_extensions;
 mod pane;
 mod preferences;
 mod reorder;
@@ -69,6 +72,9 @@ mod window_frame;
 struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if path == "nex/extensions-banner.svg" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("extensions.svg"))));
+        }
         if path == "nex/logo.png" {
             return Ok(Some(Cow::Borrowed(include_bytes!(
                 "../../ui/src/assets/logo.png"
@@ -177,7 +183,7 @@ struct Files {
     last_error: Option<String>,
     busy: bool,
 }
-struct Client {
+pub struct Client {
     remote_panel: remote::Panel,
     remote_networks: Entity<InputState>,
     links: connections::Controls,
@@ -204,9 +210,17 @@ struct Client {
     pending: VecDeque<(SessionId, u64, Prompt)>,
     notice: String,
     theme: usize,
+    extensions: nexssh_extensions::Registry,
+    extension_result: Option<Result<String, String>>,
+    extension_busy: bool,
+    extension_panel: Option<extension_ui::Panel>,
+    extension_bus: extension_slots::Bus,
+    extension_list: dialogs::panels::ExtensionList,
+    direct_modules: std::collections::BTreeMap<String, direct::Hooks>,
+    direct_cache: std::collections::BTreeMap<String, direct::Loaded>,
     font: f32,
-    sidebar: bool,
-    compact: bool,
+    pub sidebar: bool,
+    pub compact: bool,
     compact_search: bool,
     english: bool,
     double: bool,
@@ -260,7 +274,7 @@ struct Client {
     epoch: usize,
     metrics: monitor::History,
     metric_hover: Option<usize>,
-    show_status: bool,
+    pub show_status: bool,
     auto_hide: bool,
     scrollback: usize,
     line_height: f32,
@@ -388,6 +402,7 @@ impl Client {
         })
         .detach();
         let installed = window_frame::install(w);
+        direct::clean_cache(&core.data_dir);
         #[cfg(windows)]
         let zones = drag::incoming::register(w, tx.clone());
         let mut v = Self {
@@ -395,6 +410,14 @@ impl Client {
             s3: Default::default(),
             hub: dialogs::activity::Hub::load(&options),
             remote_panel: remote::Panel::load(&core.data_dir),
+            extensions: nexssh_extensions::Registry::load(&core.data_dir),
+            extension_result: None,
+            extension_busy: false,
+            extension_panel: None,
+            extension_bus: Default::default(),
+            extension_list: Default::default(),
+            direct_modules: Default::default(),
+            direct_cache: Default::default(),
             remote_networks: cx.new(|cx| InputState::new(w, cx)
                 .placeholder("10.7.0.2, 172.16.4.0/24")
                 .default_value(options.text("remoteVpnNetworks").to_owned())),
@@ -596,6 +619,7 @@ impl Client {
                         v.tick_links(w, cx);
                         v.overview_tick(w, cx);
                         v.activity_tick(w, cx);
+                        v.tick_extensions(w,cx);
                         if v.modal.is_none()
                             && w.is_window_active()
                             && let Some(notes) = news.take()
@@ -678,6 +702,11 @@ impl Client {
                 });
             })
             .detach();
+        }
+        v.publish_profiles();
+        native_extensions::start(&mut v,w,cx);
+        if !smoke && !std::env::args().skip(1).any(|arg|arg=="--no-native") {
+            v.restore_native(w,cx);
         }
         v
     }
@@ -1222,6 +1251,49 @@ impl Client {
                 }
                 cx.spawn_in(w, async move |view, cx| {
                     use dialogs::Kind;
+                    #[cfg(debug_assertions)]
+                    if let Ok(hash) = std::env::var("NEXSSH_TEST_STABLE_SHA256") {
+                        view.update_in(cx, |v,w,cx|v.smoke_restore_stable(&hash,w,cx)).unwrap();
+                        for _ in 0..100 {
+                            Timer::after(Duration::from_millis(30)).await;
+                            if view.update_in(cx, |v,_,_| !v.extension_busy).unwrap(){break}
+                        }
+                        view.update_in(cx, |v,w,cx|{
+                            let id="nexssh.stable-focus";
+                            assert!(v.extension_bus.has_mounts(id),"{:?} {:?}",v.extensions.warnings,v.extension_result);
+                            v.toggle_direct(id,w,cx);
+                            assert!(!v.extension_bus.has_mounts(id));
+                            assert!(!nexssh_extensions::Registry::load(&v.core.data_dir).approved(id));
+                            println!("STABLE_AUTOSTART_OK");
+                        }).unwrap();
+                    }
+                    #[cfg(debug_assertions)]
+                    if let Ok(hash) = std::env::var("NEXSSH_TEST_DIRECT_SHA256") {
+                        for _ in 0..2 {
+                            view.update_in(cx, |v,w,cx|v.smoke_direct(&hash,w,cx)).unwrap();
+                            Timer::after(Duration::from_millis(250)).await;
+                            view.update_in(cx, |v,w,cx| {
+                                let before=v.compact;
+                                v.toggle_direct("nexssh.direct-demo",w,cx);
+                                assert_ne!(before,v.compact);
+                                println!("GPUI_DIRECT_DEACTIVATED");
+                            }).unwrap();
+                        }
+                    }
+                    #[cfg(debug_assertions)]
+                    if std::env::var_os("NEXSSH_SMOKE_EXTENSIONS").is_some() {
+                        for step in 0..4 {
+                            view.update_in(cx, |v, w, cx| v.exercise_panel(step, w, cx)).unwrap();
+                            Timer::after(Duration::from_millis(130)).await;
+                            for _ in 0..100 {
+                                if view.update_in(cx, |v, _, _| !v.extension_busy).unwrap() {
+                                    break;
+                                }
+                                Timer::after(Duration::from_millis(30)).await;
+                            }
+                        }
+                        view.update_in(cx, |v, _, _| v.verify_panel()).unwrap();
+                    }
                     for kind in [
                         Kind::Settings,
                         Kind::Shell,
@@ -1529,7 +1601,7 @@ impl Client {
         cx.notify()
     }
 }
-fn main() -> anyhow::Result<()> {
+pub fn run() -> anyhow::Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args.first().is_some_and(|a| a == "--verify-update") {
         let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -1568,7 +1640,7 @@ fn main() -> anyhow::Result<()> {
         .map(|d| d.path().to_owned())
         .or_else(nexssh_core::default_data_dir)
         .ok_or_else(|| anyhow::anyhow!(ui("gpui.noData")))?;
-    let launch = launch::Request::parse(args)?;
+    let launch = launch::Request::parse(args.into_iter().filter(|a|a!="--no-native").collect())?;
     let runtime = tokio::runtime::Runtime::new()?;
     #[cfg(windows)]
     let listener = if smoke {
